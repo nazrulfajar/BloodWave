@@ -452,8 +452,8 @@ pub fn play_live(video_id: str) -> i64 needs { http.Client, BwOpus, BwAac, blood
     }
     let manifest_url = info.manifest_url.clone()
     let device = 0u64
-    let mut processed_seq = 0u64
-    let mut started = false
+    let processed_seq = 0u64
+    let started = false
     loop (round: u64 = 0) {
         let playlist = match fetch_hls_playlist(manifest_url.clone()) {
             .Some(p) => p,
@@ -518,13 +518,13 @@ pub fn compare_best_lag(a: Vec<u8>, b: Vec<u8>) -> (u64, u64, u64, i64) {
     let nb = (b.len() / 2).to_i64()
     let best_lag = 0i64
     let best_sum = 0u64
-    let mut have_best = false
+    let have_best = false
     for cand0 in 0..512u64 {
         let lag: i64 = cand0.to_i64() - 4096
         let start = if lag < 0 { -lag } else { 0i64 }
         let nb_lag = nb - lag
         let stop = if nb_lag < na { nb_lag } else { na }
-        let mut sum = 0u64
+        let sum = 0u64
         let _done = loop (idx: u64 = 0) {
             let pos = start + idx.to_i64() * 16
             if pos >= stop {
