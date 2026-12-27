@@ -28,3 +28,12 @@ test "cancelling loading invalidates pending ticks and clears stream state" {
     assert s.dl_buf.is_empty()
     assert !s.live_mode && s.next_seq == 0
 }
+
+test "desktop starts empty and derives local track duration from PCM" {
+    let s = initial_state()
+    assert s.player.tracks.is_empty()
+    let pcm = bloodwave.audiofile.PcmSource { data: [0, 0, 0, 0], sample_rate: 2, channels: 1, bits: 16 }
+    let track = local_track("Audio Files/test.wav", pcm)
+    assert track.duration_ms == 1000
+    assert track.video_id.is_empty()
+}

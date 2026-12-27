@@ -7,6 +7,8 @@ enum Msg {
     ToggleShuffle,
     CycleRepeat,
     Search,
+    OpenLocal,
+    PathChanged(str),
     Tick(u64),
     TrackPicked(u64),
     QueryChanged(str),
@@ -17,6 +19,8 @@ enum Phase { Idle, Webm, Hls }
 
 struct State {
     query: str = ""
+    path: str = ""
+    local_file: bool = false
     player: bloodwave.queue.Player,
     status: str = ""
     lines: Vec<bloodwave.lrc.LrcLine>,
@@ -53,13 +57,9 @@ fn initial_state() -> State {
         pcm: bloodwave.audiofile.PcmSource { data: [] },
         dl_buf: [],
         hls_segments: [],
-        player: bloodwave.queue.Player.new([
-            demo_track("demo-wave", "Midnight Wave (demo)", "BloodWave", 225000),
-            demo_track("demo-signal", "Quiet Signal (demo)", "BloodWave", 198000),
-            demo_track("demo-harbor", "Harbor Lights (demo)", "BloodWave", 241000),
-        ]),
-        status: "Demo queue loaded. Search YouTube Music, then press Play.",
-        lines: bloodwave.lrc.parse_lrc("[00:00.00]A quiet wave on the midnight shore\n[00:04.00]It carries every song we made\n[00:08.00]And folds them into light\n[00:12.00]While the harbor sleeps below\n", 225000),
+        player: bloodwave.queue.Player.new([]),
+        status: "Search YouTube Music or open a local audio file.",
+        lines: [],
     }
 }
 
@@ -131,8 +131,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.text("title", "BloodWave", v.style(ui.Style { font: ui.Font { scale: 1.8, face: ui.FACE_USER } }))
         v.text("status", s.status, ui.StyleId.none())
         v.field("search", "Search YouTube Music", s.query, ui.FieldSpec { style: field_style }, |move text| .QueryChanged(move text))
+        v.field("path", "Local WAV or FLAC path", s.path, ui.FieldSpec { style: field_style }, |move text| .PathChanged(move text))
         v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
             v.button("searchbtn", "Search", .Search)
+            v.button("openbtn", "Open file", .OpenLocal)
             v.button("prevbtn", "Prev", .Prev)
             v.button("playbtn", if s.phase != .Idle { "Cancel" } else if s.player.playing { "Pause" } else { "Play" }, .PlayPause)
             v.button("nextbtn", "Next", .Next)
@@ -149,8 +151,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.text("lyricnext", lyric_up, ui.StyleId.none())
-        v.text("lyric", if lyric.is_empty() { "(no lyric line yet)" } else { lyric }, v.style(ui.Style { font: ui.Font { scale: 1.4, face: ui.FACE_USER } }))
+        if !s.lines.is_empty() {
+            v.text("lyricnext", lyric_up, ui.StyleId.none())
+            v.text("lyric", lyric, v.style(ui.Style { font: ui.Font { scale: 1.4, face: ui.FACE_USER } }))
+        }
         v.text("now", "Now: $now_title  ${bloodwave.track.fmt_ms(s.player.position_ms)} / ${bloodwave.track.fmt_ms(now_dur)}", ui.StyleId.none())
     }
 }

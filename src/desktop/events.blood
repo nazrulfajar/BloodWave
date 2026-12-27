@@ -1,6 +1,32 @@
 namespace bloodwave
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
+fn local_track(path: str, src: bloodwave.audiofile.PcmSource) -> bloodwave.track.Track {
+    let fb = src.channels * (src.bits / 8)
+    let duration = if fb > 0 && src.sample_rate > 0 {
+        (src.data.len() / fb) * 1000 / src.sample_rate
+    } else {
+        0
+    }
+    bloodwave.track.Track { title: path.clone(), artist: "Local file", duration_ms: duration }
+}
+
+fn load_local(mut s: State) needs { std.sys.Fs, bloodwave.audioengine.BwAudio } {
+    let path = s.path.trim().clone()
+    let source = try { bloodwave.audiofile.load_source(path)? } catch { e => .None }
+    match source {
+        .None => s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file.",
+        .Some(pcm) => {
+            stop_playback(mut s)
+            s.player = bloodwave.queue.Player.new([local_track(path, pcm)])
+            s.local_file = true
+            s.pcm = pcm
+            s.lines = []
+            s.status = "Local audio ready. Press Play."
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
     match msg {
         .PlayPause => {
             if s.phase != .Idle {
@@ -12,6 +38,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             } else if s.handle == 0 {
                 if !s.pcm.data.is_empty() {
                     start_playback(mut s, mut cmds)
+                } else if s.player.tracks.is_empty() {
+                    s.status = "Open a file or search for a track first."
                 } else if start_loading(mut s) {
                     s.status = "Loading stream..."
                     cmds.after(std.time.millis(50), .Tick(s.generation))
@@ -50,12 +78,18 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .QueryChanged(text) => {
             s.query = text
         }
+        .PathChanged(text) => {
+            s.path = text
+        }
+        .OpenLocal => load_local(mut s),
         .Search => {
             let found = try { bloodwave.ytmusic.search(s.query.clone())? } catch { e => bloodwave.ytmusic.empty_tracks() }
             if found.is_empty() {
                 s.status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
             } else {
                 stop_playback(mut s)
+                s.local_file = false
+                s.pcm = bloodwave.audiofile.PcmSource { data: [] }
                 s.lines = []
                 s.player.tracks = found
                 s.player.index = 0

@@ -12,7 +12,9 @@ fn close_device(mut s: State) needs { bloodwave.audioengine.BwAudio } {
 fn stop_playback(mut s: State) needs { bloodwave.audioengine.BwAudio } {
     close_device(mut s)
     reset_loading(mut s)
-    s.pcm = bloodwave.audiofile.PcmSource { data: [] }
+    if !s.local_file {
+        s.pcm = bloodwave.audiofile.PcmSource { data: [] }
+    }
     s.segment_start_ms = 0
     s.engine_pos = 0
 }
@@ -233,6 +235,8 @@ fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
     stop_playback(mut s)
     if !s.player.finish_natural() {
         s.status = "End of queue"
+    } else if s.local_file {
+        start_playback(mut s, mut cmds)
     } else if start_loading(mut s) {
         s.status = "Loading stream..."
         cmds.after(std.time.millis(50), .Tick(s.generation))
