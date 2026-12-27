@@ -9,6 +9,7 @@ cp staging/{LICENSE,COPYING-opus,COPYING-faad} "$mac/Contents/Resources/"
 codesign --force --sign - "$mac"
 codesign --verify --strict "$mac"
 "$mac/Contents/MacOS/BloodWave" --self-test
+python scripts/ci/desktop-smoke.py "$mac/Contents/MacOS/BloodWave"
 ditto -c -k --keepParent "$mac" dist/bloodwave-macos-arm64.app.zip
 
 build_app() {

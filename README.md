@@ -15,12 +15,12 @@ Views on Android and UIKit on iOS.
 ## Run an app
 
 Download the artifact for your platform from a successful [CI run](https://github.com/nazrulfajar/BloodWave/actions/workflows/ci.yml).
-Unpack GitHub's outer ZIP first. GitHub Releases also offer individual files.
+Unpack GitHub's outer ZIP first. Tagged releases publish the individual files.
 
 | Platform | Application | Requirements |
 | --- | --- | --- |
 | Windows | `bloodwave-windows-x86_64.zip` → `bloodwave.exe` | x86_64; unsigned |
-| Linux | `bloodwave-linux-x86_64.tar.gz` → `./bloodwave` | x86_64, Vulkan/wgpu and a graphical session |
+| Linux | `bloodwave-linux-x86_64.tar.gz` → `./bloodwave` | x86_64, Vulkan and a graphical session; keep the bundled `libwgpu_native.so` beside the binary |
 | macOS | `bloodwave-macos-arm64.app.zip` → `BloodWave.app` | Apple silicon; ad hoc signature, no notarization. The `.tar.gz` contains the CLI binary. |
 | Android | `bloodwave-android-arm64.apk` | Android 9+ (API 28), `arm64-v8a`. Install the test-signed APK. Each build uses a fresh disposable key; replacing a different build requires removing the previous install and its data. |
 | iOS Simulator | `bloodwave-ios-simulator-arm64.zip` → `BloodWave.app` | Apple silicon, Xcode with iOS 17.4+ simulator. Install by dragging the extracted app onto a running simulator. |
@@ -49,7 +49,8 @@ CI has no production signing credentials.
 
 BloodWave sources are MIT licensed. See `native/vendor/opus/COPYING` and
 `native/vendor/faad/COPYING` for third-party licenses. Binaries including
-FAAD2 are subject to GPLv2.
+FAAD2 are subject to GPLv2. The Linux package includes wgpu-native v29.0.1.1
+under the MIT license (see `platforms/linux/LICENSE-wgpu-native`).
 
 
 ## Layout
@@ -87,7 +88,8 @@ select the branch, or `gh workflow run ci.yml --ref <branch>`.
 - The first job runs actionlint and generates one two-second test tone,
   encoded as WebM/Opus and HLS/TS/AAC. All three desktop runners run both
   self-tests and compare decoded audio against the reference WAV. Paths
-  include spaces to exercise CLI argument handling. CI also checks that
+  include spaces to exercise CLI argument handling. Desktop startup checks
+  require a visible window on Windows, macOS and Linux (Xvfb with Mesa). CI also checks that
   at least 90% of the reference samples were compared.
 - Android builds the APK from a validated App Bundle, checks native library
   alignment and APK signatures, installs it on a Google APIs emulator

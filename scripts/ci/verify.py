@@ -56,6 +56,14 @@ def build_desktop(target):
         count = re.search(r"frames=(\d+)", decoded.stdout)
         if not count or int(count[1]) < 172800:
             raise SystemExit(f"Incomplete decode: {sample}")
+    if target == "linux-x86_64":
+        lib = DIST / "libwgpu_native.so"
+        shutil.copy2(Path(os.environ["RUNNER_TEMP"]) / "wgpu/lib" / lib.name, lib)
+        run("patchelf", "--set-rpath", "$ORIGIN", exe)
+        linked = run("ldd", exe, capture_output=True, text=True).stdout
+        if str(lib.resolve()) not in linked or "not found" in linked:
+            raise SystemExit(f"Linux renderer did not link to the bundled library:\n{linked}")
+        return [exe, lib, Path("platforms/linux/LICENSE-wgpu-native")]
     return [exe]
 
 
@@ -132,3 +140,7 @@ if __name__ == "__main__":
         package(target, build_desktop(target))
         if target == "macos-arm64":
             build_mobile("ios-arm64")
+        elif target == "linux-x86_64":
+            run("xvfb-run", "-a", sys.executable, "scripts/ci/desktop-smoke.py", "staging/bloodwave")
+        else:
+            run(sys.executable, "scripts/ci/desktop-smoke.py", "staging/bloodwave.exe")
