@@ -5,10 +5,12 @@ namespace bloodwave.webm
 // file order plus OpusHead channel count and preskip. Timestamps
 // are irrelevant for sequential decoding and are ignored.
 
+@derive(Eq)
 pub struct Packet {
     pub data: Vec<u8>,
 }
 
+@derive(Eq)
 pub struct WebmAudio {
     pub channels: u64 = 0
     pub preskip: u64 = 0

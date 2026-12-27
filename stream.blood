@@ -59,7 +59,7 @@ fn jtext(v: std.json.Value) -> Option<str> {
 
 fn jnum(v: std.json.Value) -> Option<u64> {
     match v {
-        .Number { text } => .Some(bloodwave.track.parse_u64_or(text, 0)),
+        .Number { value } => .Some(bloodwave.track.parse_u64_or(value.text, 0)),
         _ => .None,
     }
 }

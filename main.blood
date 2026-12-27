@@ -388,7 +388,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             }
         } else if args.contains("--play-url") {
             let vid = arg_after(args.clone(), "--play-url")
-            let r = provide { std.sys.Host, http.Client.Host, bloodwave.stream.BwOpus, bloodwave.audioengine.BwAudio } {
+            let r = provide { http.Client.Host, bloodwave.stream.BwOpus, bloodwave.audioengine.BwAudio } {
                 match try { bloodwave.stream.load_stream_pcm(vid.clone())? } catch { e => .None } {
                     .Some(src) => {
                         let eng = bloodwave.audioengine.Engine.new(src)
