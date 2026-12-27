@@ -13,7 +13,7 @@ pub struct Track {
 
 /// Parses a decimal u64, or returns `fallback` instead of failing.
 pub fn parse_u64_or(text: str, fallback: u64) -> u64 {
-    try { std.num.parse_u64(text) } catch { e => fallback }
+    try { std.num.parse_u64(text)? } catch { e => fallback }
 }
 
 /// Parses "3:45", "1:02:03" or plain seconds into milliseconds.

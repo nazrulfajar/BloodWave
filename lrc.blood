@@ -57,16 +57,35 @@ pub fn parse_tag_ms(tag: str) -> Option<u64> {
     if parts.len() != 2 {
         return .None
     }
-    if !all_digits(parts.get(0).trim()) {
+    let mm_text = match parts.get_cloned(0) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let sec_full = match parts.get_cloned(1) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    if !all_digits(mm_text.trim()) {
         return .None
     }
-    let sec_parts = parts.get(1).trim().split(".")
-    if !all_digits(sec_parts.get(0).trim()) {
+    let sec_parts = sec_full.trim().split(".")
+    let sec_text = match sec_parts.get_cloned(0) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    if !all_digits(sec_text.trim()) {
         return .None
     }
-    let mm = bloodwave.track.parse_u64_or(parts.get(0).trim(), 0)
-    let sec = bloodwave.track.parse_u64_or(sec_parts.get(0).trim(), 0)
-    let frac = if sec_parts.len() > 1 { frac_to_ms(sec_parts.get(1).trim()) } else { 0 }
+    let mm = bloodwave.track.parse_u64_or(mm_text.trim(), 0)
+    let sec = bloodwave.track.parse_u64_or(sec_text.trim(), 0)
+    let frac = if sec_parts.len() > 1 {
+        match sec_parts.get_cloned(1) {
+            .Some(f) => frac_to_ms(f.trim()),
+            .None => 0,
+        }
+    } else {
+        0
+    }
     .Some(mm * 60000 + sec * 1000 + frac)
 }
 
@@ -79,6 +98,27 @@ fn find_byte(s: str, b: u8) -> Option<u64> {
         } else {
             continue(i + 1)
         }
+    }
+}
+
+pub fn line_at(lines: Vec<LrcLine>, i: u64) -> LrcLine {
+    match lines.get_cloned(i) {
+        .Some(l) => l,
+        .None => LrcLine { start_ms: 0, text: "", words: [] },
+    }
+}
+
+fn word_text_at(texts: Vec<str>, i: u64) -> str {
+    match texts.get_cloned(i) {
+        .Some(s) => s,
+        .None => "",
+    }
+}
+
+fn word_at(words: Vec<Word>, i: u64) -> Word {
+    match words.get_cloned(i) {
+        .Some(w) => w,
+        .None => Word { text: "", start_ms: 0, end_ms: 0 },
     }
 }
 
@@ -107,10 +147,10 @@ pub fn parse_lrc(text: str, song_ms: u64) -> Vec<LrcLine> {
     }
     let timed: Vec<LrcLine> = []
     for i in 0..raw.len() {
-        let orig = raw.get(i).clone()
+        let orig = line_at(raw, i)
         let line_start = orig.start_ms
         let line_end = if i + 1 < raw.len() {
-            raw.get(i + 1).start_ms
+            line_at(raw, i + 1).start_ms
         } else if song_ms > line_start {
             song_ms
         } else {
@@ -132,7 +172,7 @@ pub fn parse_lrc(text: str, song_ms: u64) -> Vec<LrcLine> {
             for j in 0..count {
                 let ws = line_start + span * j
                 let we = if j + 1 == count { line_end } else { line_start + span * (j + 1) }
-                words.push(Word { text: texts.get(j).clone(), start_ms: ws, end_ms: we })
+                words.push(Word { text: word_text_at(texts, j), start_ms: ws, end_ms: we })
             }
         }
         timed.push(LrcLine { start_ms: orig.start_ms, text: orig.text, words: words })
@@ -146,7 +186,12 @@ pub fn active_index(lines: Vec<LrcLine>, ms: u64) -> Option<u64> {
     loop (i: u64 = lines.len()) {
         if i == 0 {
             break .None
-        } else if lines.get(i - 1).start_ms <= ms {
+        }
+        let st = match lines.get_cloned(i - 1) {
+            .Some(l) => l.start_ms,
+            .None => 0,
+        }
+        if st <= ms {
             break .Some(i - 1)
         } else {
             continue(i - 1)
@@ -157,19 +202,19 @@ pub fn active_index(lines: Vec<LrcLine>, ms: u64) -> Option<u64> {
 test "parses timed lines and skips metadata tags" {
     let lines = parse_lrc("[ti:Some Title]\n[00:01.00]hello world\n[00:03.50]next line\nplain line\n", 10000)
     assert lines.len() == 2
-    assert lines.get(0).text == "hello world"
-    assert lines.get(0).start_ms == 1000
-    assert lines.get(1).start_ms == 3500
+    assert line_at(lines, 0).text == "hello world"
+    assert line_at(lines, 0).start_ms == 1000
+    assert line_at(lines, 1).start_ms == 3500
 }
 
 test "word timings spread evenly across the line" {
     let lines = parse_lrc("[00:01.00]hello world\n[00:03.50]next\n", 10000)
-    let words = lines.get(0).words.clone()
+    let words = line_at(lines, 0).words.clone()
     assert words.len() == 2
-    assert words.get(0).start_ms == 1000
-    assert words.get(0).end_ms == 2250
-    assert words.get(1).start_ms == 2250
-    assert words.get(1).end_ms == 3500
+    assert word_at(words.clone(), 0).start_ms == 1000
+    assert word_at(words.clone(), 0).end_ms == 2250
+    assert word_at(words.clone(), 1).start_ms == 2250
+    assert word_at(words.clone(), 1).end_ms == 3500
 }
 
 test "active index boundaries" {

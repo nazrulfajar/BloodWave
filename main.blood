@@ -27,9 +27,9 @@ struct State {
 
 fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
     bloodwave.track.Track {
-        video_id: id,
-        title: title,
-        artist: artist,
+        video_id: id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
         album: "",
         duration_ms: duration_ms,
     }
@@ -58,7 +58,10 @@ fn repeat_label(r: bloodwave.queue.RepeatMode) -> str {
 
 fn lyric_now(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
     match bloodwave.lrc.active_index(lines.clone(), position_ms) {
-        .Some(i) => lines.get(i).text.clone(),
+        .Some(i) => match lines.get_cloned(i) {
+            .Some(l) => l.text,
+            .None => "",
+        },
         .None => "",
     }
 }
@@ -67,7 +70,10 @@ fn lyric_next(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
     match bloodwave.lrc.active_index(lines.clone(), position_ms) {
         .Some(i) => {
             if i + 1 < lines.len() {
-                lines.get(i + 1).text.clone()
+                match lines.get_cloned(i + 1) {
+                    .Some(l) => l.text,
+                    .None => "",
+                }
             } else {
                 ""
             }
@@ -76,9 +82,19 @@ fn lyric_next(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
             if lines.is_empty() {
                 ""
             } else {
-                lines.get(0).text.clone()
+                match lines.get_cloned(0) {
+                    .Some(l) => l.text,
+                    .None => "",
+                }
             }
         }
+    }
+}
+
+fn track_at(tracks: Vec<bloodwave.track.Track>, i: u64) -> bloodwave.track.Track {
+    match tracks.get_cloned(i) {
+        .Some(tr) => tr,
+        .None => bloodwave.track.Track { video_id: "", title: "", artist: "", album: "", duration_ms: 0 },
     }
 }
 
@@ -110,7 +126,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.scroll("tracks", ui.Box { h: .Fill }) { mut v =>
             for i in 0..s.player.tracks.len() {
-                let tr = s.player.tracks.get(i).clone()
+                let tr = track_at(s.player.tracks, i)
                 let marker = if i == s.player.index { "> " } else { "" }
                 v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
                     v.on_click(.TrackPicked(i))
@@ -162,7 +178,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.query = text
         }
         .Search => {
-            let found = try { bloodwave.ytmusic.search(s.query.clone()) } catch { e => bloodwave.ytmusic.empty_tracks() }
+            let found = try { bloodwave.ytmusic.search(s.query.clone())? } catch { e => bloodwave.ytmusic.empty_tracks() }
             if found.is_empty() {
                 s.status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
             } else {
@@ -206,10 +222,14 @@ fn self_test_ok() -> bool {
 fn join_from(args: Vec<str>, start: u64) -> str {
     let joined = ""
     for i in start..args.len() {
+        let a = match args.get_cloned(i) {
+            .Some(s) => s,
+            .None => "",
+        }
         if joined.is_empty() {
-            joined = args.get(i).clone()
+            joined = a.clone()
         } else {
-            joined = "$joined ${args.get(i)}"
+            joined = "$joined $a"
         }
     }
     joined
@@ -219,7 +239,12 @@ fn query_from_args(args: Vec<str>) -> str {
     loop (i: u64 = 0) {
         if i >= args.len() {
             break ""
-        } else if args.get(i) == "--search" {
+        }
+        let cur = match args.get_cloned(i) {
+            .Some(a) => a,
+            .None => "",
+        }
+        if cur == "--search" {
             break join_from(args.clone(), i + 1)
         } else {
             continue(i + 1)
@@ -240,7 +265,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             }
         } else if args.contains("--search") {
             let q = query_from_args(args.clone())
-            let tracks = provide { http.Client.Host } { bloodwave.ytmusic.search(q) }?
+            let tracks = provide { http.Client.Host } { bloodwave.ytmusic.search(q)? }?
             for tr in tracks {
                 std.sys.Stdio.write_out("${tr.title} - ${tr.artist} [${tr.video_id}]\n")?
             }

@@ -15,7 +15,7 @@ pub struct Player {
     seed: u64 = 22222,
 }
 
-pub fn Player.new(tracks: Vec<bloodwave.track.Track>) -> Player {
+pub fn Player.new(move tracks: Vec<bloodwave.track.Track>) -> Player {
     Player {
         tracks: tracks,
         index: 0,
@@ -28,10 +28,9 @@ pub fn Player.new(tracks: Vec<bloodwave.track.Track>) -> Player {
 }
 
 pub fn Player.current(s: Player) -> Option<bloodwave.track.Track> {
-    if s.tracks.is_empty() || s.index >= s.tracks.len() {
-        .None
-    } else {
-        .Some(s.tracks.get(s.index).clone())
+    match s.tracks.get_cloned(s.index) {
+        .Some(tr) => .Some(tr),
+        .None => .None,
     }
 }
 
@@ -104,10 +103,17 @@ pub fn Player.finish_natural(mut s: Player) -> bool {
     s.advance()
 }
 
+fn cur_title(s: Player) -> str {
+    match s.current() {
+        .Some(tr) => tr.title,
+        .None => "",
+    }
+}
+
 fn dummy(id: str, title: str) -> bloodwave.track.Track {
     bloodwave.track.Track {
-        video_id: id,
-        title: title,
+        video_id: id.clone(),
+        title: title.clone(),
         artist: "Artist",
         album: "",
         duration_ms: 1000,
@@ -116,12 +122,12 @@ fn dummy(id: str, title: str) -> bloodwave.track.Track {
 
 test "advance walks the queue and stops at the end" {
     let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C")])
-    assert p.current().title == "A"
+    assert cur_title(p) == "A"
     assert p.advance()
-    assert p.current().title == "B"
+    assert cur_title(p) == "B"
     assert p.advance()
     assert p.advance() == false
-    assert p.current().title == "C"
+    assert cur_title(p) == "C"
 }
 
 test "repeat-all wraps and repeat-one replays" {
@@ -130,11 +136,11 @@ test "repeat-all wraps and repeat-one replays" {
     assert p.repeat == .All
     assert p.advance()
     assert p.advance()
-    assert p.current().title == "A"
+    assert cur_title(p) == "A"
     p.cycle_repeat()
     assert p.repeat == .One
     assert p.finish_natural()
-    assert p.current().title == "A"
+    assert cur_title(p) == "A"
 }
 
 test "shuffle never picks the current track and back restarts" {

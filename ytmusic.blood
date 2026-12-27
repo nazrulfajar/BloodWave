@@ -14,7 +14,7 @@ pub fn search_body(query: str) -> str {
 
 fn as_str(v: std.json.Value) -> Option<str> {
     match v {
-        .Str { value } => .Some(value),
+        .Str { value } => .Some(value.clone()),
         _ => .None,
     }
 }
@@ -50,7 +50,7 @@ fn at(v: std.json.Value, i: u64) -> Option<std.json.Value> {
     }
 }
 
-fn dig(v: std.json.Value, path: Vec<str>) -> Option<std.json.Value> {
+fn dig(move v: std.json.Value, path: Vec<str>) -> Option<std.json.Value> {
     let cur: Option<std.json.Value> = .Some(v)
     for key in path {
         cur = match cur {
@@ -104,8 +104,8 @@ fn flex_runs_join(item: std.json.Value, col: u64) -> str {
                     .Some(t) => match dig(t, ["runs"]) {
                         .Some(runs) => match runs {
                             .List { items } => {
-                                for r in items {
-                                    match text_of(r) {
+                                for i in 0..items.len() {
+                                    match text_of(items.get(i).clone()) {
                                         .Some(s) => {
                                             if s.trim() != "" && s.trim() != "•" {
                                                 if joined.is_empty() {
@@ -191,8 +191,8 @@ fn track_from_item(item: std.json.Value) -> Option<bloodwave.track.Track> {
 fn walk(v: std.json.Value, mut out: Vec<bloodwave.track.Track>) {
     match v {
         .List { items } => {
-            for it in items {
-                walk(it, mut out)
+            for i in 0..items.len() {
+                walk(items.get(i).clone(), mut out)
             }
         }
         .Object { keys, values } => {
@@ -231,9 +231,9 @@ pub fn empty_tracks() -> Vec<bloodwave.track.Track> {
 pub fn search(query: str) -> Vec<bloodwave.track.Track> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest.post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
         .with_header("Content-Type", "application/json")?
-        .with_header("User-Agent", "com.google.android.apps.youtube.music/9.50.51 (Linux; U; Android 14) gzip")
-        .with_header("X-YouTube-Client-Name", "21")
-        .with_header("X-YouTube-Client-Version", "9.50.51")
+        .with_header("User-Agent", "com.google.android.apps.youtube.music/9.50.51 (Linux; U; Android 14) gzip")?
+        .with_header("X-YouTube-Client-Name", "21")?
+        .with_header("X-YouTube-Client-Version", "9.50.51")?
     let payload: Vec<u8> = std.bytes.of_str(search_body(query))
     let req = req.with_bytes_body(payload)
     let root = http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
@@ -245,11 +245,15 @@ test "search parses a stubbed innertube response" {
         http.ClientStubCtrl.on_post("/youtubei/v1/search", 200, "{\"contents\":[{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Song One\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artist One\"},{\"text\":\" • \"},{\"text\":\"Album One\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"3:45\"}]}}}],\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"vid001\"}}}}]}")
         let tracks = search("one")?
         assert tracks.len() == 1
-        assert tracks.get(0).video_id == "vid001"
-        assert tracks.get(0).title == "Song One"
-        assert tracks.get(0).artist == "Artist One"
-        assert tracks.get(0).album == "Artist One Album One"
-        assert tracks.get(0).duration_ms == 225000
+        let t0 = match tracks.get_cloned(0) {
+            .Some(tr) => tr,
+            .None => bloodwave.track.Track { video_id: "", title: "", artist: "", album: "", duration_ms: 0 },
+        }
+        assert t0.video_id == "vid001"
+        assert t0.title == "Song One"
+        assert t0.artist == "Artist One"
+        assert t0.album == "Artist One Album One"
+        assert t0.duration_ms == 225000
     }
 }
 
