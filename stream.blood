@@ -260,7 +260,7 @@ pub fn load_stream_pcm(video_id: str) -> Option<bloodwave.audiofile.PcmSource> n
         .None => return .None,
     }
     if info.kind == 1 {
-        return load_hls_pcm(info.manifest_url.clone())
+        return load_hls_pcm(info.manifest_url.clone())?
     }
     let bytes_opt = download(info.url, 67108864)?
     let bytes = match bytes_opt {

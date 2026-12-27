@@ -49,7 +49,7 @@ fn parse_pat(data: Vec<u8>, start: u64, end: u64, mut acc: Acc) {
     let section_end = s + 3 + section_len
     let limit = if section_end - 4 < end { section_end - 4 } else { end }
     let p = s + 8
-    loop (off: u64 = p) {
+    let _done = loop (off: u64 = p) {
         if off + 4 > limit {
             break off
         }
