@@ -24,7 +24,7 @@ int64_t bw_opus_create(uint64_t channels_u, uint64_t preskip_u, uint64_t *out_ha
     BwOpus *s = (BwOpus *)calloc(1, sizeof(BwOpus));
     if (!s) return -2;
     int err = 0;
-    s->dec = opus_decoder_create((int)channels, &err);
+    s->dec = opus_decoder_create(48000, (int)channels, &err);
     if (!s->dec || err != OPUS_OK) { free(s); return -3; }
     s->scratch = (opus_int16 *)malloc(5760u * 8u * sizeof(opus_int16));
     if (!s->scratch) { opus_decoder_destroy(s->dec); free(s); return -4; }
