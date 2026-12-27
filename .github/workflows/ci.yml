@@ -74,6 +74,17 @@ jobs:
           ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 /tmp/ref.wav
           ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 -c:a libopus -b:a 128k /tmp/sample.webm
           ./dist/bloodwave --decode-check /tmp/sample.webm /tmp/ref.wav
+      - name: AAC decode-check (ffmpeg HLS fixture)
+        run: |
+          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 /tmp/ref.wav
+          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 -c:a aac -b:a 128k -f hls -hls_time 2 -hls_list_size 0 /tmp/pl.m3u8
+          cat /tmp/pl*.ts > /tmp/sample.ts
+          ./dist/bloodwave --decode-check-aac /tmp/sample.ts /tmp/ref.wav
+      - name: Live resolve smoke (non-blocking)
+        continue-on-error: true
+        run: |
+          ./dist/bloodwave --resolve dQw4w9WgXcQ 2>&1 | tee /tmp/resolve.out || true
+          grep -q "itag=251" /tmp/resolve.out && echo "live opus resolve ok" || grep -q "kind=1" /tmp/resolve.out && echo "live hls resolve ok" || echo "live resolve unavailable from this runner (non-blocking)"
       - uses: actions/upload-artifact@v4
         with:
           name: bloodwave-linux-x86_64
@@ -140,6 +151,18 @@ jobs:
             .\dist\bloodwave.exe --decode-check "$env:RUNNER_TEMP\sample.webm" "$env:RUNNER_TEMP\ref.wav"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else { Write-Host "ffmpeg absent, skipping decode-check" }
+      - name: AAC decode-check (ffmpeg HLS fixture, if available)
+        shell: pwsh
+        run: |
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 "$env:RUNNER_TEMP\ref.wav"
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 -c:a aac -b:a 128k -f hls -hls_time 2 -hls_list_size 0 "$env:RUNNER_TEMP\pl.m3u8"
+            $out = [IO.FileStream]::new("$env:RUNNER_TEMP\sample.ts", [IO.FileMode]::Create)
+            Get-ChildItem "$env:RUNNER_TEMP\pl*.ts" | Sort-Object Name | ForEach-Object { $b = [IO.File]::ReadAllBytes($_.FullName); $out.Write($b, 0, $b.Length) }
+            $out.Close()
+            .\dist\bloodwave.exe --decode-check-aac "$env:RUNNER_TEMP\sample.ts" "$env:RUNNER_TEMP\ref.wav"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Host "ffmpeg absent, skipping aac decode-check" }
       - uses: actions/upload-artifact@v4
         with:
           name: bloodwave-windows-x86_64
@@ -188,6 +211,16 @@ jobs:
             ./dist/bloodwave --decode-check /tmp/sample.webm /tmp/ref.wav
           else
             echo "ffmpeg absent, skipping decode-check"
+          fi
+      - name: AAC decode-check (ffmpeg HLS fixture, if available)
+        run: |
+          if command -v ffmpeg >/dev/null 2>&1; then
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 /tmp/ref.wav
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2,volume=0.25" -ar 48000 -ac 2 -c:a aac -b:a 128k -f hls -hls_time 2 -hls_list_size 0 /tmp/pl.m3u8
+            cat /tmp/pl*.ts > /tmp/sample.ts
+            ./dist/bloodwave --decode-check-aac /tmp/sample.ts /tmp/ref.wav
+          else
+            echo "ffmpeg absent, skipping aac decode-check"
           fi
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,109 @@
+namespace bloodwave.hls
+
+// HLS media playlist parsing: segments with durations, media
+// sequence (for live polling), target duration and ENDLIST.
+
+pub struct Segment {
+    pub uri: str = ""
+    pub duration_ms: u64 = 0
+}
+
+pub struct Playlist {
+    pub segments: Vec<Segment>,
+    pub media_sequence: u64 = 0
+    pub target_duration_s: u64 = 0
+    pub endlist: bool = false
+}
+
+fn parse_f64_or(text: str) -> f64 {
+    try { std.num.parse_f64(text.trim())? } catch { e => 0.0 }
+}
+
+fn parse_u64_after(text: str, prefix: str) -> u64 {
+    let rest = text[prefix.len()..]
+    bloodwave.track.parse_u64_or(rest.trim(), 0)
+}
+
+/// Parses an HLS media playlist. Segment URIs are kept as written;
+/// resolve them against the playlist URL with resolve_url.
+pub fn parse(text: str) -> Playlist {
+    let segments: Vec<Segment> = []
+    let media_sequence = 0u64
+    let target_duration_s = 0u64
+    let endlist = false
+    let pending_ms = 0u64
+    for raw_line in text.lines() {
+        let line = raw_line.trim().clone()
+        if line.starts_with("#EXTINF:") {
+            let rest = line[8..]
+            let dur_text = match rest.split(",").get_cloned(0) {
+                .Some(s) => s,
+                .None => "",
+            }
+            pending_ms = (parse_f64_or(dur_text) * 1000.0).to_u64()
+        } else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+            media_sequence = parse_u64_after(line, "#EXT-X-MEDIA-SEQUENCE:")
+        } else if line.starts_with("#EXT-X-TARGETDURATION:") {
+            target_duration_s = parse_u64_after(line, "#EXT-X-TARGETDURATION:")
+        } else if line.starts_with("#EXT-X-ENDLIST") {
+            endlist = true
+        } else if !line.is_empty() && !line.starts_with("#") {
+            segments.push(Segment { uri: line.clone(), duration_ms: pending_ms })
+            pending_ms = 0
+        }
+    }
+    Playlist { segments: segments, media_sequence: media_sequence, target_duration_s: target_duration_s, endlist: endlist }
+}
+
+/// Resolves a segment URI against a playlist URL: absolute HTTP(S)
+/// URIs pass through, root-relative paths join scheme+host, other
+/// relative paths join the playlist's directory.
+fn last_slash(s: str) -> u64 {
+    loop (i: u64 = s.len()) {
+        if i == 0 {
+            break 0
+        } else if s.byte(i - 1) == 47 {
+            break i - 1
+        } else {
+            continue(i - 1)
+        }
+    }
+}
+
+pub fn resolve_url(base: str, seg: str) -> str {
+    if seg.starts_with("http://") || seg.starts_with("https://") {
+        return seg.clone()
+    }
+    let scheme_end = try { base.find("://") } catch { e => return seg.clone() }
+    if seg.starts_with("/") {
+        let host_start = scheme_end + 3
+        let path_start = try { base.find_from("/", host_start) } catch { e => base.len() }
+        return base[0..path_start].clone() + seg
+    }
+    let slash = last_slash(base)
+    if slash == 0 && !base.starts_with("/") {
+        return seg.clone()
+    }
+    base[0..slash + 1].clone() + seg
+}
+
+test "parse a vod media playlist" {
+    let text = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:42\n#EXTINF:5.5,\nseg0.ts\n#EXTINF:6.0,\nseg1.ts\n#EXT-X-ENDLIST\n"
+    let p = parse(text)
+    assert p.segments.len() == 2
+    assert p.media_sequence == 42
+    assert p.target_duration_s == 6
+    assert p.endlist == true
+    let s0 = match p.segments.get_cloned(0) {
+        .Some(s) => s,
+        .None => Segment { uri: "", duration_ms: 0 },
+    }
+    assert s0.uri == "seg0.ts"
+    assert s0.duration_ms == 5500
+}
+
+test "resolve relative and absolute segment urls" {
+    assert resolve_url("https://example.com/a/b/pl.m3u8", "seg.ts") == "https://example.com/a/b/seg.ts"
+    assert resolve_url("https://example.com/a/b/pl.m3u8", "https://cdn.example.com/x.ts") == "https://cdn.example.com/x.ts"
+    assert resolve_url("https://example.com/a/b/pl.m3u8", "/root.ts") == "https://example.com/root.ts"
+}

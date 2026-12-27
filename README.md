@@ -23,7 +23,7 @@ the code here is MIT (see `LICENSE`).
 | Queue: next/prev, shuffle, repeat off/all/one, seek-by-position | Implemented and unit-tested (`queue.blood`) |
 | LRC lyrics with karaoke word timing | Implemented and unit-tested (`lrc.blood`): evenly spread word timings between lines |
 | Desktop UI (Windows/macOS/Linux) via Blood `pkg/ui` | Window, search field, clickable track list, transport controls, lyric lines |
-| Audio playback (local WAV/FLAC) | Implemented. PCM bytes reach the device unchanged at the file's exact rate/channels/depth: WASAPI exclusive (Windows), ALSA hw: direct (Linux), CoreAudio HAL hog mode (macOS); opening fails instead of resampling when the device cannot do the format. Android AAudio and iOS RemoteIO use the shared mixer and report bitperfect=no. Streaming is connected: Play (UI) and --play-url resolve the Opus itag 251 stream, download, demux and decode it (vendored libopus), then play through the same engine. AAC/HLS/live sources are not handled yet |
+| Audio playback (local WAV/FLAC) | Implemented. PCM bytes reach the device unchanged at the file's exact rate/channels/depth: WASAPI exclusive (Windows), ALSA hw: direct (Linux), CoreAudio HAL hog mode (macOS); opening fails instead of resampling when the device cannot do the format. Android AAudio and iOS RemoteIO use the shared mixer and report bitperfect=no. Streaming is connected: Play (UI) and --play-url resolve the Opus itag 251 stream, download, demux and decode it (vendored libopus), then play through the same engine. HLS/AAC (VOD and live) is handled too: playlist parsing, TS demux, AAC decode via vendored faad2 (GPLv2, see native/vendor/faad/COPYING; binaries containing it are GPLv2, BloodWave's own code remains MIT) |
 | Sign-in, downloads, themes, scrobbling | Not yet |
 
 ## Platform status
@@ -65,6 +65,8 @@ Local builds are intentionally not part of the workflow (see
     audioengine.blood bit-perfect engine: null-sink proof + device playback via BwAudio
     stream.blood     Innertube player resolver, download, Opus decode session
     webm.blood       WebM/EBML demuxer for the Opus track (packets, channels, preskip)
+    ts.blood         MPEG-TS demuxer: PAT/PMT -> PES payloads -> ADTS AAC frames
+    hls.blood        HLS media playlist parser and URL resolution
     native/bwaudio.c C output backends: WASAPI exclusive, ALSA hw:, CoreAudio HAL, AAudio, RemoteIO
     native/bwopus.c  libopus decode session; native/vendor/opus/ vendored libopus (BSD)
     mobile.blood     C ABI exports (bw_version_code, bw_active_line) for Android/iOS builds
@@ -77,6 +79,7 @@ Local builds are intentionally not part of the workflow (see
     bloodwave --play song.wav        # play WAV/FLAC bit-perfectly; prints backend and bitperfect yes/no
     bloodwave --resolve <video_id>   # print the Opus stream URL/size for a track
     bloodwave --play-url <video_id>  # stream a YouTube Music track end to end
+    bloodwave --play-live <video_id> # play HLS/live streams, following new segments
     bloodwave --decode-check a.webm a.wav  # CI: decode Opus and compare to reference WAV
     bloodwave                        # desktop window
 

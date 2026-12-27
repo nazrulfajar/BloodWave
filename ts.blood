@@ -1,0 +1,244 @@
+namespace bloodwave.ts
+
+// MPEG-TS demuxer for HLS audio segments: finds the AAC audio PID
+// via PAT/PMT, strips PES headers, concatenates PES payloads into
+// an ADTS stream and splits it into complete ADTS frames.
+
+pub struct AdtsFrame {
+    pub data: Vec<u8>,
+}
+
+struct Acc {
+    pmt_pid: u64 = 0
+    audio_pid: u64 = 0
+    pes: Vec<u8>,
+    stream: Vec<u8>,
+}
+
+fn byte_at(data: Vec<u8>, i: u64) -> u8 {
+    match data.get_cloned(i) {
+        .Some(b) => b,
+        .None => 0,
+    }
+}
+
+fn u16be_at(data: Vec<u8>, i: u64) -> u64 {
+    byte_at(data, i).to_u64() * 256 + byte_at(data, i + 1).to_u64()
+}
+
+fn extend(mut v: Vec<u8>, data: Vec<u8>, start: u64, end: u64) {
+    let stop = if end < data.len() { end } else { data.len() }
+    let from = if start < stop { start } else { stop }
+    for i in from..stop {
+        v.push(byte_at(data, i))
+    }
+}
+
+fn flush_pes(mut acc: Acc) {
+    extend(mut acc.stream, acc.pes.clone(), 0, acc.pes.len())
+    acc.pes = []
+}
+
+fn parse_pat(data: Vec<u8>, start: u64, end: u64, mut acc: Acc) {
+    let pointer = byte_at(data, start).to_u64()
+    let s = start + 1 + pointer
+    if s + 12 > end || byte_at(data, s) != 0 {
+        return
+    }
+    let section_len = (byte_at(data, s + 1).to_u64() % 16) * 256 + byte_at(data, s + 2).to_u64()
+    let section_end = s + 3 + section_len
+    let limit = if section_end - 4 < end { section_end - 4 } else { end }
+    let p = s + 8
+    loop (off: u64 = p) {
+        if off + 4 > limit {
+            break off
+        }
+        let program = u16be_at(data, off)
+        let pid = (byte_at(data, off + 2).to_u64() % 32) * 256 + byte_at(data, off + 3).to_u64()
+        if program != 0 {
+            acc.pmt_pid = pid
+            break off
+        }
+        continue(off + 4)
+    }
+}
+
+fn parse_pmt(data: Vec<u8>, start: u64, end: u64, mut acc: Acc) {
+    let pointer = byte_at(data, start).to_u64()
+    let s = start + 1 + pointer
+    if s + 12 > end || byte_at(data, s) != 2 {
+        return
+    }
+    let section_len = (byte_at(data, s + 1).to_u64() % 16) * 256 + byte_at(data, s + 2).to_u64()
+    let section_end = s + 3 + section_len
+    let limit = if section_end - 4 < end { section_end - 4 } else { end }
+    let prog_info_len = (byte_at(data, s + 10).to_u64() % 16) * 256 + byte_at(data, s + 11).to_u64()
+    let mut_off = s + 12 + prog_info_len
+    loop (off: u64 = mut_off) {
+        if off + 5 > limit {
+            break off
+        }
+        let stream_type = byte_at(data, off).to_u64()
+        let pid = (byte_at(data, off + 1).to_u64() % 32) * 256 + byte_at(data, off + 2).to_u64()
+        let es_info_len = (byte_at(data, off + 3).to_u64() % 16) * 256 + byte_at(data, off + 4).to_u64()
+        if stream_type == 15 || stream_type == 17 {
+            acc.audio_pid = pid
+            break off
+        }
+        continue(off + 5 + es_info_len)
+    }
+}
+
+fn handle_pes(data: Vec<u8>, start: u64, end: u64, pusi: bool, mut acc: Acc) {
+    if pusi {
+        flush_pes(mut acc)
+        if start + 9 > end || byte_at(data, start) != 0 || byte_at(data, start + 1) != 0 || byte_at(data, start + 2) != 1 {
+            return
+        }
+        let header_len = byte_at(data, start + 8).to_u64()
+        let payload = start + 9 + header_len
+        if payload < end {
+            extend(mut acc.pes, data, payload, end)
+        }
+    } else {
+        extend(mut acc.pes, data, start, end)
+    }
+}
+
+fn handle_packet(data: Vec<u8>, p: u64, mut acc: Acc) {
+    let b1 = byte_at(data, p + 1).to_u64()
+    let b2 = byte_at(data, p + 2).to_u64()
+    let b3 = byte_at(data, p + 3).to_u64()
+    let pusi = b1 / 128 == 1
+    let pid = (b1 % 32) * 256 + b2
+    let afc = (b3 / 16) % 4
+    if afc == 2 {
+        return
+    }
+    let off = p + 4
+    let payload = if afc == 3 {
+        off + 1 + byte_at(data, off).to_u64()
+    } else {
+        off
+    }
+    let end = p + 188
+    if payload >= end {
+        return
+    }
+    if pid == 0 && pusi {
+        parse_pat(data, payload, end, mut acc)
+    } else if acc.pmt_pid != 0 && pid == acc.pmt_pid && pusi {
+        parse_pmt(data, payload, end, mut acc)
+    } else if acc.audio_pid != 0 && pid == acc.audio_pid {
+        handle_pes(data, payload, end, pusi, mut acc)
+    }
+}
+
+/// Splits a byte stream into complete ADTS frames (headers included).
+pub fn adts_split(data: Vec<u8>) -> Vec<AdtsFrame> {
+    let frames: Vec<AdtsFrame> = []
+    loop (p: u64 = 0) {
+        if p + 7 > data.len() {
+            break p
+        }
+        let sync = byte_at(data, p) == 255 && byte_at(data, p + 1).to_u64() / 16 == 15
+        if sync {
+            let flen = (byte_at(data, p + 3).to_u64() % 4) * 2048 + byte_at(data, p + 4).to_u64() * 8 + byte_at(data, p + 5).to_u64() / 32
+            if flen >= 7 && p + flen <= data.len() {
+                let f: Vec<u8> = []
+                extend(mut f, data, p, p + flen)
+                frames.push(AdtsFrame { data: f })
+                continue(p + flen)
+            }
+        }
+        continue(p + 1)
+    }
+    frames
+}
+
+/// Demuxes a TS byte string to its AAC ADTS frames, in order.
+pub fn demux(data: Vec<u8>) -> Vec<AdtsFrame> {
+    let acc = Acc { pmt_pid: 0, audio_pid: 0, pes: [], stream: [] }
+    let first = loop (i: u64 = 0) {
+        if i >= data.len() {
+            break i
+        } else if byte_at(data, i) == 71 {
+            break i
+        } else {
+            continue(i + 1)
+        }
+    }
+    loop (p: u64 = first) {
+        if p + 188 > data.len() {
+            break p
+        }
+        if byte_at(data, p) != 71 {
+            break p
+        }
+        handle_packet(data, p, mut acc)
+        continue(p + 188)
+    }
+    flush_pes(mut acc)
+    adts_split(acc.stream.clone())
+}
+
+fn cat(mut v: Vec<u8>, bs: Vec<u8>) {
+    for b in bs {
+        v.push(b)
+    }
+}
+
+fn ts_packet(mut v: Vec<u8>, pid: u64, pusi: bool, payload: Vec<u8>) {
+    v.push(71)
+    v.push(((if pusi { 64u64 } else { 0u64 }) + pid / 256).to_u8())
+    v.push((pid % 256).to_u8())
+    let remaining = 184 - payload.len()
+    if remaining > 1 {
+        v.push(0x30)
+        v.push((remaining - 1).to_u8())
+        for _i in 0..(remaining - 1) {
+            v.push(0xFF)
+        }
+    } else {
+        v.push(0x10)
+    }
+    cat(mut v, payload)
+}
+
+fn demo_ts() -> Vec<u8> {
+    let v: Vec<u8> = []
+    let pat: Vec<u8> = []
+    cat(mut pat, [0, 0, 0xB0, 0x0D, 0, 1, 0xC1, 0, 0, 0, 1, 0xE1, 0, 0, 0, 0])
+    ts_packet(mut v, 0, true, pat)
+    let pmt_payload: Vec<u8> = []
+    cat(mut pmt_payload, [0, 2, 0xB0, 0x12, 0, 1, 0xC1, 0, 0, 0xE1, 1, 0xF0, 0, 0x0F, 0xE1, 1, 0xF0, 0, 0, 0, 0, 0])
+    ts_packet(mut v, 256, true, pmt_payload)
+    let pes: Vec<u8> = []
+    cat(mut pes, [0, 0, 1, 0xC0, 0, 0, 0x80, 0, 0])
+    cat(mut pes, [255, 241, 80, 0, 2, 128, 252, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171])
+    ts_packet(mut v, 257, true, pes)
+    v
+}
+
+test "demuxes a synthetic ts to adts frames" {
+    let frames = demux(demo_ts())
+    assert frames.len() == 1
+    let f0 = match frames.get_cloned(0) {
+        .Some(f) => f.data,
+        .None => [],
+    }
+    assert f0.len() == 20
+    assert f0[0] == 255
+    assert f0[1] == 241
+}
+
+test "adts split finds frames after garbage" {
+    let data: Vec<u8> = [9, 9, 255, 241, 80, 0, 1, 128, 252, 7, 7, 7]
+    let frames = adts_split(data)
+    assert frames.len() == 1
+    let f0 = match frames.get_cloned(0) {
+        .Some(f) => f.data,
+        .None => [],
+    }
+    assert f0.len() == 9
+}
