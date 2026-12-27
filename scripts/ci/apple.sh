@@ -23,7 +23,7 @@ build_app() {
   cp staging/{LICENSE,COPYING-opus,COPYING-faad} "$app/"
   xcrun --sdk "$sdk" clang -target "$target" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -fobjc-arc -fblocks -O2 -I"$libdir" platforms/ios/main.m "$libdir/libbloodwave.a" \
-    -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework AVFoundation \
+    -Wl,-dead_strip -framework CoreGraphics -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework AVFoundation \
     -framework CoreMedia -framework AudioToolbox -framework CoreAudio -framework Security \
     -o "$app/BloodWave"
   plutil -lint "$app/Info.plist"
@@ -33,8 +33,8 @@ build_app() {
 build_app iphoneos arm64-apple-ios17.4 dist "$work/Payload/BloodWave.app"
 ditto -c -k --keepParent "$work/Payload" dist/bloodwave-ios-arm64-unsigned.ipa
 unzip -tq dist/bloodwave-ios-arm64-unsigned.ipa
-blood build bloodwave.mobile --target ios-sim-arm64 --emit staticlib \
-  --emit-header "$work/sim/bloodwave.h" -o "$work/sim/libbloodwave.a"
+(cd "$RUNNER_TEMP/bw-core" && blood build bloodwave.mobile --target ios-sim-arm64 --emit staticlib \
+  --emit-header "$work/sim/bloodwave.h" -o "$work/sim/libbloodwave.a")
 sim="$work/sim/BloodWave.app"
 build_app iphonesimulator arm64-apple-ios17.4-simulator "$work/sim" "$sim"
 cp "codec fixtures/ref.wav" "$sim/fixture.wav"

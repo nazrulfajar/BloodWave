@@ -52,6 +52,7 @@ public final class PlaybackTest extends Instrumentation {
             CountDownLatch played = new CountDownLatch(1);
             runOnMainSync(() -> {
                 SeekBar slider = findSlider(app.getWindow().getDecorView());
+                if (slider == null || !slider.isAttachedToWindow()) throw new AssertionError("Missing player UI");
                 app.prepare(Uri.fromFile(wav));
                 slider.post(new Runnable() {
                     @Override public void run() {

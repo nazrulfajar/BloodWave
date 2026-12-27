@@ -59,12 +59,31 @@ def build_desktop(target):
     return [exe]
 
 
+def mobile_package():
+    # Isolate the portable core: linking the desktop pkg/ui host into a
+    # UIKit binary would require desktop window and renderer symbols.
+    root = Path(os.environ["RUNNER_TEMP"]) / "bw-core"
+    source = root / "src"
+    source.mkdir(parents=True)
+    manifest = Path("platforms/mobile/package.blood")
+    if f'toolchain: "{os.environ["BLOOD_VERSION"]}"' not in manifest.read_text():
+        raise SystemExit("Update the mobile Blood toolchain pin")
+    shutil.copy2(manifest, root)
+    for directory in ("core", "mobile"):
+        shutil.copytree(Path("src") / directory, source / directory)
+    for name in ("ytmusic.blood", "resolve.blood"):
+        shutil.copy2(Path("src/stream") / name, source)
+    run("blood", "pkg", "lock", cwd=root)
+    run("blood", "test", cwd=root)
+    return root
+
+
 def build_mobile(target):
     ios = target == "ios-arm64"
     library = DIST / ("libbloodwave.a" if ios else "libbloodwave.so")
     header = DIST / "bloodwave.h"
     run("blood", "build", "bloodwave.mobile", "--target", target,
-        "--emit", "staticlib" if ios else "cdylib", "--emit-header", header, "-o", library)
+        "--emit", "staticlib" if ios else "cdylib", "--emit-header", header.resolve(), "-o", library.resolve(), cwd=mobile_package())
     if ios:
         run("lipo", library, "-verify_arch", "arm64")
         nm = ["nm", "-gU"]

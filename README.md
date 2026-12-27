@@ -54,9 +54,10 @@ FAAD2 are subject to GPLv2.
 
 ## Layout
 
-BloodWave is one Blood package. `package.blood` sets `src/` as its source
-root, pins the toolchain and declares native sources, libraries and grants.
-Files share a namespace where they work on the same state.
+The desktop package uses `src/` with the dependencies, grants and native
+sources in `package.blood`. CI stages the shared sources under the smaller
+`platforms/mobile/package.blood` manifest for mobile. This keeps the
+desktop window, network and decoder implementations out of both host apps.
 
 | Directory | Responsibility |
 | --- | --- |

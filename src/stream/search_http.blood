@@ -1,0 +1,15 @@
+namespace bloodwave.ytmusic
+
+/// Searches YouTube Music for `query`. Needs the http.Client service:
+/// http.Client.Host in a program, http.Client.Stub in tests.
+pub fn search(query: str) -> Vec<bloodwave.track.Track> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post(SEARCH_URL)
+        .with_header("Content-Type", "application/json")?
+        .with_header("User-Agent", SEARCH_UA)?
+        .with_header("X-YouTube-Client-Name", "21")?
+        .with_header("X-YouTube-Client-Version", "9.50.51")?
+    let payload: Vec<u8> = std.bytes.of_str(search_body(query))
+    let req = req.with_bytes_body(payload)
+    let root = http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
+    parse_search(root)
+}

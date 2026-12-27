@@ -116,27 +116,6 @@ fn find_format(v: std.json.Value, itag: u64) -> Option<StreamInfo> {
     }
 }
 
-/// Resolves a video id to its Opus stream (itag 251) if one exists.
-pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let req = http.ClientRequest.post(PLAYER_URL)
-        .with_header("Content-Type", "application/json")?
-        .with_header("User-Agent", UA)?
-        .with_header("X-YouTube-Client-Name", "101")?
-        .with_header("X-YouTube-Client-Version", "1.02")?
-        .with_header("Origin", "https://www.youtube.com")?
-    let payload: Vec<u8> = std.bytes.of_str(player_body(video_id))
-    let req = req.with_bytes_body(payload)
-    let root = http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
-    let prog = find_format(root.clone(), 251)
-    match prog {
-        .Some(info) => .Some(info),
-        .None => match find_manifest_url(root) {
-            .Some(mu) => .Some(StreamInfo { url: "", size: 0, itag: 0, kind: 1, manifest_url: mu }),
-            .None => .None,
-        },
-    }
-}
-
 fn find_manifest_url(v: std.json.Value) -> Option<str> {
     match v {
         .Object { keys, values } => {
@@ -168,47 +147,6 @@ fn find_manifest_url(v: std.json.Value) -> Option<str> {
         },
         _ => .None,
     }
-}
-
-/// Downloads a stream URL, following redirects (googlevideo
-/// redirects to a signed host). Bounded by max_bytes.
-pub fn download(url: str, max_bytes: u64) -> Option<Vec<u8>> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    if url.is_empty() {
-        return .None
-    }
-    let req = http.ClientRequest.get(url)
-        .with_header("User-Agent", UA)?
-        .with_max_response_bytes(max_bytes)
-    let resp = http.execute_with_redirects(req, http.RedirectConfig {})?.filter_status_ok()?
-    .Some(resp.body)
-}
-
-pub const MAX_STREAM_BYTES: u64 = 67108864
-pub const MAX_SEGMENT_BYTES: u64 = 33554432
-
-/// A server can ignore Range and reply 200. Only accept that once, at
-/// offset zero, if the body is the complete advertised file.
-pub fn download_chunk(url: str, start: u64, total: u64) -> Option<Vec<u8>> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    if total == 0 && start == 0 {
-        return download(url, MAX_STREAM_BYTES)?
-    }
-    if start >= total || total > MAX_STREAM_BYTES {
-        return .None
-    }
-    let count = std.num.min(total - start, 524288u64)
-    let last = start + count - 1
-    let req = http.ClientRequest.get(url)
-        .with_header("User-Agent", UA)?
-        .with_header("Range", "bytes=${start}-${last}")?
-        .with_max_response_bytes(if start == 0 { total } else { count })
-    let resp = http.execute_with_redirects(req, http.RedirectConfig {})?.filter_status_ok()?
-    if resp.status == 200 && start == 0 && resp.body.len() == total {
-        return .Some(resp.body)
-    }
-    if resp.status != 206 || resp.body.is_empty() || resp.body.len() > count {
-        return .None
-    }
-    .Some(resp.body)
 }
 
 /// Mobile system players support AAC in MP4 or HLS on both platforms.
