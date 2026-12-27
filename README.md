@@ -15,7 +15,8 @@ Views on Android and UIKit on iOS.
 ## Run an app
 
 Download the artifact for your platform from a successful [CI run](https://github.com/nazrulfajar/BloodWave/actions/workflows/ci.yml).
-Unpack GitHub's outer ZIP first. Tagged releases publish the individual files.
+On Windows, extract `bloodwave-windows-x86_64.zip` once and run `bloodwave.exe`.
+For other platforms, unpack GitHub's outer ZIP first. Tagged releases publish the individual files.
 
 | Platform | Application | Requirements |
 | --- | --- | --- |

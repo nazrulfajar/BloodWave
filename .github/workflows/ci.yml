@@ -141,6 +141,8 @@ jobs:
         with:
           name: bloodwave-${{ matrix.target }}
           path: dist/bloodwave-${{ matrix.target }}.*
+          # The Windows package is already a single ZIP; upload it unchanged.
+          archive: ${{ matrix.target != 'windows-x86_64' }}
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.target == 'macos-arm64'
@@ -161,7 +163,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: bloodwave-*
+          name: bloodwave-windows-x86_64.zip
+          skip-decompress: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bloodwave-!(windows-*)
           merge-multiple: true
           path: dist
       - name: Check the complete set and record digests
@@ -173,6 +180,7 @@ jobs:
             bloodwave-ios-arm64-unsigned.ipa bloodwave-ios-simulator-arm64.zip
             bloodwave-android-arm64.apk bloodwave-android-arm64.aab libbloodwave.a bloodwave.h)
           for asset in "${assets[@]}"; do test -s "$asset"; done
+          unzip -tq bloodwave-windows-x86_64.zip bloodwave.exe README.md LICENSE COPYING-opus COPYING-faad
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           sha256sum --strict -c SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
