@@ -25,7 +25,11 @@ def check_sources():
     run("blood", "--version")
     run("blood", "pkg", "lock")
     run("blood", "check")
-    run("blood", "test")
+    result = subprocess.run(["blood", "test"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(result.stdout, flush=True)
+    result.check_returncode()
+    if not re.search(r"executed=[1-9]\d* .*failed=0 skipped=0 refused=0", result.stdout):
+        raise SystemExit("Expected at least one test and no skipped or refused tests")
     # Blood also exits nonzero for warnings. Only tolerate that specific case.
     lint = subprocess.run(["blood", "lint", "--json"], stdout=subprocess.PIPE)
     report = json.loads(lint.stdout)
@@ -62,7 +66,7 @@ def build_mobile(target):
     run("blood", "build", "bloodwave.mobile", "--target", target,
         "--emit", "staticlib" if ios else "cdylib", "--emit-header", header, "-o", library)
     if ios:
-        run("lipo", "-verify_arch", "arm64", library)
+        run("lipo", library, "-verify_arch", "arm64")
         nm = ["nm", "-gU"]
     else:
         elf = run("readelf", "-h", library, stdout=subprocess.PIPE, text=True).stdout
