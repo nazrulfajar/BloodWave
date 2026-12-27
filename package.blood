@@ -156,7 +156,7 @@ Package {
             "native/vendor/opus/silk/float/schur_FLP.c",
             "native/vendor/opus/silk/float/sort_FLP.c"
             ]
-            include_dirs: ["native", "native/vendor/opus/include"]
+            include_dirs: ["native", "native/vendor/opus/include", "native/vendor/opus/celt", "native/vendor/opus/silk", "native/vendor/opus/silk/float", "native/vendor/opus/src"]
             c_flags: ["-DOPUS_BUILD"]
         }
         macos: Link { frameworks: ["AudioToolbox", "CoreAudio"] }
