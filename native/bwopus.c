@@ -130,6 +130,23 @@ int opus_encoder_ctl(OpusEncoder *st, int request, ...) {
     return OPUS_UNIMPLEMENTED;
 }
 
+void downmix_float(const void *_x, opus_val32 *sub, int subframe, int offset, int c1, int c2, int C) {
+    (void)_x; (void)sub; (void)subframe; (void)offset; (void)c1; (void)c2; (void)C;
+}
+
+void downmix_int(const void *_x, opus_val32 *sub, int subframe, int offset, int c1, int c2, int C) {
+    (void)_x; (void)sub; (void)subframe; (void)offset; (void)c1; (void)c2; (void)C;
+}
+
+void downmix_int24(const void *_x, opus_val32 *sub, int subframe, int offset, int c1, int c2, int C) {
+    (void)_x; (void)sub; (void)subframe; (void)offset; (void)c1; (void)c2; (void)C;
+}
+
+opus_int32 frame_size_select(int application, opus_int32 frame_size, int variable_duration, opus_int32 Fs) {
+    (void)application; (void)variable_duration; (void)Fs;
+    return frame_size;
+}
+
 opus_int32 opus_encode_native(OpusEncoder *st, const opus_res *pcm, int frame_size,
                               unsigned char *data, opus_int32 out_data_bytes, int lsb_depth,
                               const void *analysis_pcm, opus_int32 analysis_size, int c1, int c2,
