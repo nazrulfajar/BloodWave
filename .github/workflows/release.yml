@@ -39,11 +39,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          assets=(bloodwave-linux-x86_64.tar.gz bloodwave-windows-x86_64.zip
-            bloodwave-macos-arm64.tar.gz bloodwave-android-arm64.tar.gz libbloodwave.a bloodwave.h)
-          for asset in "${assets[@]}"; do test -s "$asset"; done
-          sha256sum "${assets[@]}" > SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+          mapfile -t assets < <(awk '{print $2}' SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
