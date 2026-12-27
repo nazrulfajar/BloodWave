@@ -15,6 +15,11 @@ build_app() {
   local sdk=$1 target=$2 libdir=$3 app=$4
   mkdir -p "$app"
   cp platforms/ios/Info.plist "$app/"
+  local platform=iPhoneOS
+  if [[ "$sdk" == iphonesimulator ]]; then platform=iPhoneSimulator; fi
+  plutil -insert CFBundleSupportedPlatforms -array "$app/Info.plist"
+  plutil -insert CFBundleSupportedPlatforms.0 -string "$platform" "$app/Info.plist"
+  plutil -insert DTPlatformName -string "$sdk" "$app/Info.plist"
   cp staging/{LICENSE,COPYING-opus,COPYING-faad} "$app/"
   xcrun --sdk "$sdk" clang -target "$target" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -fobjc-arc -fblocks -O2 -I"$libdir" platforms/ios/main.m "$libdir/libbloodwave.a" \
