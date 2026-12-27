@@ -4,7 +4,7 @@ namespace bloodwave.queue
 pub enum RepeatMode { Off, All, One }
 
 /// Playback queue state: the part of a music player that decides what
-/// plays next. Audio output itself is not wired yet (see README).
+/// plays next. The desktop event handler owns audio resources.
 pub struct Player {
     pub tracks: Vec<bloodwave.track.Track>,
     pub index: u64 = 0,
@@ -32,10 +32,6 @@ pub fn Player.current(s: Player) -> Option<bloodwave.track.Track> {
         .Some(tr) => .Some(tr),
         .None => .None,
     }
-}
-
-pub fn Player.toggle_play(mut s: Player) {
-    s.playing = !s.playing
 }
 
 pub fn Player.cycle_repeat(mut s: Player) {

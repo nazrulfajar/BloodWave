@@ -7,10 +7,13 @@ enum Msg {
     ToggleShuffle,
     CycleRepeat,
     Search,
-    Tick,
+    Tick(u64),
     TrackPicked(u64),
     QueryChanged(str),
 }
+
+@derive(Copy, Eq)
+enum Phase { Idle, Webm, Hls }
 
 struct State {
     query: str = ""
@@ -19,9 +22,10 @@ struct State {
     lines: Vec<bloodwave.lrc.LrcLine>,
     handle: u64 = 0
     engine_pos: u64 = 0
-    pcm: Option<bloodwave.audiofile.PcmSource> = .None
-    phase: u64 = 0
-    kind: u64 = 0
+    pcm: bloodwave.audiofile.PcmSource,
+    segment_start_ms: u64 = 0
+    generation: u64 = 0
+    phase: Phase = .Idle
     dl_url: str = ""
     manifest_url: str = ""
     dl_buf: Vec<u8>,
@@ -47,6 +51,7 @@ fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.t
 fn initial_state() -> State {
     State {
         query: "",
+        pcm: bloodwave.audiofile.PcmSource { data: [] },
         dl_buf: [],
         hls_segments: [],
         player: bloodwave.queue.Player.new([
@@ -68,7 +73,7 @@ fn repeat_label(r: bloodwave.queue.RepeatMode) -> str {
 }
 
 fn lyric_now(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
-    match bloodwave.lrc.active_index(lines.clone(), position_ms) {
+    match bloodwave.lrc.active_index(lines, position_ms) {
         .Some(i) => match lines.get_cloned(i) {
             .Some(l) => l.text,
             .None => "",
@@ -78,7 +83,7 @@ fn lyric_now(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
 }
 
 fn lyric_next(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
-    match bloodwave.lrc.active_index(lines.clone(), position_ms) {
+    match bloodwave.lrc.active_index(lines, position_ms) {
         .Some(i) => {
             if i + 1 < lines.len() {
                 match lines.get_cloned(i + 1) {
@@ -121,8 +126,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         .Some(tr) => tr.duration_ms,
         .None => 0,
     }
-    let lyric = lyric_now(s.lines.clone(), s.player.position_ms)
-    let lyric_up = lyric_next(s.lines.clone(), s.player.position_ms)
+    let lyric = lyric_now(s.lines, s.player.position_ms)
+    let lyric_up = lyric_next(s.lines, s.player.position_ms)
     v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_style }) { mut v =>
         v.text("title", "BloodWave", v.style(ui.Style { font: ui.Font { scale: 1.8, face: ui.FACE_USER } }))
         v.text("status", s.status, ui.StyleId.none())
@@ -130,7 +135,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
             v.button("searchbtn", "Search", .Search)
             v.button("prevbtn", "Prev", .Prev)
-            v.button("playbtn", if s.player.playing { "Pause" } else { "Play" }, .PlayPause)
+            v.button("playbtn", if s.phase != .Idle { "Cancel" } else if s.player.playing { "Pause" } else { "Play" }, .PlayPause)
             v.button("nextbtn", "Next", .Next)
             v.button("shufflebtn", if s.player.shuffle { "Shuffle on" } else { "Shuffle off" }, .ToggleShuffle)
             v.button("repeatbtn", "Repeat: ${repeat_label(s.player.repeat)}", .CycleRepeat)

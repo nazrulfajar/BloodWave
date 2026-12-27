@@ -50,6 +50,9 @@ pub fn decode_webm(data: Vec<u8>) -> Option<bloodwave.audiofile.PcmSource> needs
         }
     }
     BwOpus.free(handle)
+    if out.is_empty() {
+        return .None
+    }
     .Some(bloodwave.audiofile.PcmSource {
         sample_rate: 48000,
         channels: parsed.channels,
@@ -86,7 +89,7 @@ pub fn decode_aac_frames(frames: Vec<bloodwave.ts.AdtsFrame>) -> Option<bloodwav
     let channels = BwAac.channels(handle)
     let rate = BwAac.rate(handle)
     BwAac.free(handle)
-    if channels <= 0 || rate <= 0 {
+    if out.is_empty() || channels <= 0 || rate <= 0 {
         return .None
     }
     .Some(bloodwave.audiofile.PcmSource {

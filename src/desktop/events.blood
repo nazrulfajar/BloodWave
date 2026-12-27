@@ -3,40 +3,35 @@ namespace bloodwave
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
     match msg {
         .PlayPause => {
-            if s.phase != 0 {
+            if s.phase != .Idle {
                 reset_loading(mut s)
                 s.status = "Loading cancelled"
             } else if s.player.playing {
-                s.player.toggle_play()
                 close_device(mut s)
                 s.status = "Paused"
             } else if s.handle == 0 {
-                if s.pcm.is_some() {
+                if !s.pcm.data.is_empty() {
                     start_playback(mut s, mut cmds)
                 } else if start_loading(mut s) {
                     s.status = "Loading stream..."
-                    cmds.after(std.time.millis(50), .Tick)
+                    cmds.after(std.time.millis(50), .Tick(s.generation))
                 } else {
                     s.status = "Could not resolve stream for this track"
                 }
             }
         }
         .Next => {
-            reset_loading(mut s)
-            reset_audio(mut s)
-            s.player.playing = false
+            stop_playback(mut s)
             if s.player.advance() {
                 s.status = "Next track"
             } else {
-                s.player.playing = false
                 s.status = "End of queue"
             }
         }
         .Prev => {
-            reset_loading(mut s)
-            reset_audio(mut s)
-            s.player.playing = false
+            stop_playback(mut s)
             s.player.back()
+            s.status = "Stopped - press Play"
         }
         .ToggleShuffle => {
             s.player.shuffle = !s.player.shuffle
@@ -45,12 +40,12 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.player.cycle_repeat()
         }
         .TrackPicked(i) => {
-            reset_loading(mut s)
-            reset_audio(mut s)
-            s.player.index = i
-            s.player.position_ms = 0
-            s.player.playing = false
-            s.status = "Selected - press Play"
+            if i < s.player.tracks.len() {
+                stop_playback(mut s)
+                s.player.index = i
+                s.player.position_ms = 0
+                s.status = "Selected - press Play"
+            }
         }
         .QueryChanged(text) => {
             s.query = text
@@ -60,60 +55,20 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             if found.is_empty() {
                 s.status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
             } else {
+                stop_playback(mut s)
+                s.lines = []
                 s.player.tracks = found
                 s.player.index = 0
                 s.player.position_ms = 0
                 s.status = "Search results loaded"
             }
         }
-        .Tick => {
-            if s.phase != 0 {
-                loading_tick(mut s, mut cmds)
-            } else if s.player.playing && s.handle != 0 {
-                match s.pcm.clone() {
-                    .Some(src) => {
-                        let fb = src.channels * (src.bits / 8)
-                        let want = 48000 * fb / 4
-                        if fb == 0 || s.engine_pos >= src.data.len() {
-                            if s.live_mode && !s.hls_endlist && live_append_segment(mut s) {
-                                cmds.after(std.time.millis(50), .Tick)
-                            } else {
-                                close_device(mut s)
-                                s.pcm = .None
-                                s.engine_pos = 0
-                                s.player.playing = false
-                                s.status = "Track finished - press Play for next"
-                            }
-                        } else {
-                            let end = if s.engine_pos + want < src.data.len() { s.engine_pos + want } else { src.data.len() }
-                            let chunk = src.data.slice(s.engine_pos, end)
-                            let wr = bloodwave.audioengine.BwAudio.write(s.handle, chunk)
-                            if wr < 0 {
-                                close_device(mut s)
-                                s.player.playing = false
-                                s.status = "Audio write failed"
-                            } else {
-                                s.engine_pos = end
-                                s.player.position_ms = (end / fb) * 1000 / 48000
-                                if end >= src.data.len() {
-                                    if s.live_mode && !s.hls_endlist && live_append_segment(mut s) {
-                                        cmds.after(std.time.millis(50), .Tick)
-                                    } else {
-                                        close_device(mut s)
-                                        s.pcm = .None
-                                        s.engine_pos = 0
-                                        s.player.playing = false
-                                        s.status = "Track finished - press Play for next"
-                                    }
-                                } else {
-                                    cmds.after(std.time.millis(250), .Tick)
-                                }
-                            }
-                        }
-                    }
-                    .None => {
-                        s.player.playing = false
-                    }
+        .Tick(generation) => {
+            if generation == s.generation {
+                if s.phase != .Idle {
+                    loading_tick(mut s, mut cmds)
+                } else if s.player.playing && s.handle != 0 {
+                    playback_tick(mut s, mut cmds)
                 }
             }
         }

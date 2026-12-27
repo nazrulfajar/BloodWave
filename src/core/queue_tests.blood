@@ -57,3 +57,16 @@ test "empty queue advances nowhere" {
     assert p.back() == false
     assert p.current().is_none()
 }
+
+test "natural end advances, wraps or repeats the current song" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B")])
+    p.position_ms = 1000
+    assert p.finish_natural()
+    assert p.index == 1 && p.position_ms == 0
+    assert !p.finish_natural()
+    p.repeat = .All
+    assert p.finish_natural() && p.index == 0
+    p.repeat = .One
+    assert p.finish_natural() && p.index == 0
+    assert p.advance() && p.index == 1
+}

@@ -9,3 +9,22 @@ test "arg_pair keeps spaced paths intact" {
 test "self test logic holds" {
     assert self_test_ok()
 }
+
+test "playback uses the decoded rate for quarter-second chunks" {
+    assert frame_count(44100) == 11025
+    assert frame_count(48000) == 12000
+}
+
+test "cancelling loading invalidates pending ticks and clears stream state" {
+    let s = initial_state()
+    s.phase = .Hls
+    s.live_mode = true
+    s.next_seq = 17
+    s.dl_buf = [1, 2, 3]
+    let old = s.generation
+    reset_loading(mut s)
+    assert s.generation != old
+    assert s.phase == .Idle
+    assert s.dl_buf.is_empty()
+    assert !s.live_mode && s.next_seq == 0
+}

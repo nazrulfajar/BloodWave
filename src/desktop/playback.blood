@@ -1,21 +1,26 @@
 namespace bloodwave
 
 fn close_device(mut s: State) needs { bloodwave.audioengine.BwAudio } {
+    s.player.playing = false
+    s.generation += 1
     if s.handle != 0 {
         bloodwave.audioengine.BwAudio.close(s.handle)
         s.handle = 0
     }
 }
 
-fn reset_audio(mut s: State) needs { bloodwave.audioengine.BwAudio } {
+fn stop_playback(mut s: State) needs { bloodwave.audioengine.BwAudio } {
     close_device(mut s)
-    s.pcm = .None
+    reset_loading(mut s)
+    s.pcm = bloodwave.audiofile.PcmSource { data: [] }
+    s.segment_start_ms = 0
     s.engine_pos = 0
 }
 
 fn reset_loading(mut s: State) {
-    s.phase = 0
-    s.kind = 0
+    // Queued ticks from a cancelled request must not advance its replacement.
+    s.generation += 1
+    s.phase = .Idle
     s.dl_url = ""
     s.manifest_url = ""
     s.dl_buf = []
@@ -47,81 +52,71 @@ fn start_loading(mut s: State) -> bool needs { http.Client } {
             .Some(p) => p,
             .None => return false,
         }
-        s.kind = 1
         s.manifest_url = info.manifest_url.clone()
         s.live_mode = !playlist.endlist
         s.hls_endlist = playlist.endlist
         s.hls_segments = playlist.segments
         s.hls_index = 0
         s.next_seq = playlist.media_sequence
-        s.phase = 2
+        s.phase = .Hls
         true
     } else {
-        s.kind = 0
         s.dl_url = info.url.clone()
         s.dl_total = info.size
-        s.phase = 1
+        s.phase = .Webm
         true
     }
 }
 
-fn live_append_segment(mut s: State) -> bool needs { http.Client, bloodwave.stream.BwAac } {
-    let playlist = match bloodwave.stream.fetch_hls_playlist(s.manifest_url.clone()) {
+enum LiveResult { Ready, Waiting, Ended, Failed }
+
+fn next_live_segment(mut s: State) -> LiveResult needs { http.Client, bloodwave.stream.BwAac } {
+    let playlist = match bloodwave.stream.fetch_hls_playlist(s.manifest_url) {
         .Some(p) => p,
-        .None => return false,
+        .None => return .Failed,
     }
     let base = playlist.media_sequence
     let idx = if s.next_seq >= base { s.next_seq - base } else { 0 }
     if idx >= playlist.segments.len() {
-        s.hls_endlist = playlist.endlist
-        return false
+        return if playlist.endlist { .Ended } else { .Waiting }
     }
     let seg = match playlist.segments.get_cloned(idx) {
         .Some(x) => x,
-        .None => return false,
+        .None => return .Failed,
     }
-    let url = bloodwave.hls.resolve_url(s.manifest_url.clone(), seg.uri.clone())
+    let url = bloodwave.hls.resolve_url(s.manifest_url, seg.uri)
     let src = match bloodwave.stream.decode_hls_segment(url) {
         .Some(x) => x,
-        .None => return false,
+        .None => return .Failed,
     }
-    let cur = match s.pcm.clone() {
-        .Some(c) => c,
-        .None => return false,
+    if src.channels != s.pcm.channels || src.sample_rate != s.pcm.sample_rate || src.bits != s.pcm.bits {
+        return .Failed
     }
-    for b in src.data {
-        cur.data.push(b)
-    }
-    s.pcm = .Some(cur)
+    // The previous buffer has been consumed. Keep only the current segment.
+    s.segment_start_ms = s.player.position_ms
+    s.engine_pos = 0
+    s.pcm = src
     s.next_seq = base + idx + 1
-    s.hls_endlist = playlist.endlist
-    true
+    s.hls_endlist = playlist.endlist && idx + 1 == playlist.segments.len()
+    s.status = "Playing"
+    .Ready
 }
 
 fn open_device(mut s: State) -> bool needs { bloodwave.audioengine.BwAudio } {
-    if s.handle != 0 {
-        return true
+    let h = 0u64
+    let is_float = if s.pcm.is_float { 1u64 } else { 0u64 }
+    let rc = bloodwave.audioengine.BwAudio.open(s.pcm.sample_rate, s.pcm.channels, s.pcm.bits, is_float, mut h)
+    if rc != 0 {
+        return false
     }
-    match s.pcm.clone() {
-        .Some(src) => {
-            let is_float_u = if src.is_float { 1u64 } else { 0u64 }
-            let h = 0u64
-            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, is_float_u, mut h)
-            if rc == 0 {
-                s.handle = h
-                true
-            } else {
-                false
-            }
-        }
-        .None => false,
-    }
+    s.handle = h
+    true
 }
 
 fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioengine.BwAudio } {
     if open_device(mut s) {
         s.player.playing = true
-        cmds.after(std.time.millis(250), .Tick)
+        cmds.after(std.time.millis(1), .Tick(s.generation))
         s.status = "Playing"
     } else {
         s.status = "Audio device open failed"
@@ -129,7 +124,7 @@ fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioe
 }
 
 fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
-    if s.phase == 1 {
+    if s.phase == .Webm {
         let end = if s.dl_total == 0 {
             s.dl_pos + 524288
         } else if s.dl_pos + 524288 < s.dl_total {
@@ -152,11 +147,11 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
                     s.dl_pos = s.dl_buf.len()
                     let done = if s.dl_total > 0 { s.dl_pos >= s.dl_total } else { blen < 524288 }
                     if done {
-                        match bloodwave.stream.decode_webm(s.dl_buf.clone()) {
+                        match bloodwave.stream.decode_webm(s.dl_buf) {
                             .Some(src) => {
-                                s.pcm = .Some(src)
+                                s.pcm = src
                                 s.dl_buf = []
-                                s.phase = 0
+                                s.phase = .Idle
                                 s.status = "Loaded"
                                 start_playback(mut s, mut cmds)
                             }
@@ -167,7 +162,7 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
                         }
                     } else {
                         s.status = "Downloading stream..."
-                        cmds.after(std.time.millis(50), .Tick)
+                        cmds.after(std.time.millis(50), .Tick(s.generation))
                     }
                 }
             }
@@ -176,7 +171,7 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
                 s.status = "Download failed"
             }
         }
-    } else if s.phase == 2 {
+    } else if s.phase == .Hls {
         if s.hls_index < s.hls_segments.len() {
             let seg = match s.hls_segments.get_cloned(s.hls_index) {
                 .Some(x) => x,
@@ -192,7 +187,7 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
                     s.hls_index += 1
                     s.next_seq += 1
                     s.status = "Downloading segments..."
-                    cmds.after(std.time.millis(10), .Tick)
+                    cmds.after(std.time.millis(10), .Tick(s.generation))
                 }
                 .None => {
                     reset_loading(mut s)
@@ -200,11 +195,11 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
                 }
             }
         } else {
-            match bloodwave.stream.decode_aac_ts(s.dl_buf.clone()) {
+            match bloodwave.stream.decode_aac_ts(s.dl_buf) {
                 .Some(src) => {
-                    s.pcm = .Some(src)
+                    s.pcm = src
                     s.dl_buf = []
-                    s.phase = 0
+                    s.phase = .Idle
                     s.status = "Loaded"
                     start_playback(mut s, mut cmds)
                 }
@@ -214,5 +209,56 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
                 }
             }
         }
+    }
+}
+
+fn frame_count(rate: u64) -> u64 {
+    if rate < 4 { 1 } else { rate / 4 }
+}
+
+fn playback_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwAac } {
+    if s.engine_pos >= s.pcm.data.len() {
+        if s.live_mode && !s.hls_endlist {
+            match next_live_segment(mut s) {
+                .Ready => cmds.after(std.time.millis(1), .Tick(s.generation)),
+                .Waiting => {
+                    s.status = "Waiting for live audio..."
+                    cmds.after(std.time.millis(2000), .Tick(s.generation))
+                }
+                .Failed => {
+                    stop_playback(mut s)
+                    s.player.position_ms = 0
+                    s.status = "Live segment failed"
+                }
+                .Ended => finish_track(mut s, mut cmds),
+            }
+        } else {
+            finish_track(mut s, mut cmds)
+        }
+    } else {
+        let fb = s.pcm.channels * (s.pcm.bits / 8)
+        let rate = s.pcm.sample_rate
+        let end = std.num.min(s.engine_pos + frame_count(rate) * fb, s.pcm.data.len())
+        let written = bloodwave.audioengine.BwAudio.write(s.handle, s.pcm.data.slice(s.engine_pos, end))
+        if written < 0 || written.to_u64() != end - s.engine_pos {
+            close_device(mut s)
+            s.status = "Audio write failed"
+        } else {
+            s.engine_pos = end
+            s.player.position_ms = s.segment_start_ms + (end / fb) * 1000 / rate
+            cmds.after(std.time.millis(250), .Tick(s.generation))
+        }
+    }
+}
+
+fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, bloodwave.audioengine.BwAudio } {
+    stop_playback(mut s)
+    if !s.player.finish_natural() {
+        s.status = "End of queue"
+    } else if start_loading(mut s) {
+        s.status = "Loading stream..."
+        cmds.after(std.time.millis(50), .Tick(s.generation))
+    } else {
+        s.status = "Could not resolve stream for this track"
     }
 }
