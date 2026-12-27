@@ -537,6 +537,33 @@ fn arg_after(args: Vec<str>, flag: str) -> str {
     }
 }
 
+fn arg_pair(args: Vec<str>, flag: str) -> (str, str) {
+    let first = ""
+    let second = ""
+    let _done = loop (i: u64 = 0) {
+        if i >= args.len() {
+            break i
+        }
+        let cur = match args.get_cloned(i) {
+            .Some(a) => a,
+            .None => "",
+        }
+        if cur == flag {
+            first = match args.get_cloned(i + 1) {
+                .Some(a) => a,
+                .None => "",
+            }
+            second = match args.get_cloned(i + 2) {
+                .Some(a) => a,
+                .None => "",
+            }
+            break i
+        }
+        continue(i + 1)
+    }
+    (first, second)
+}
+
 fn query_from_args(args: Vec<str>) -> str {
     loop (i: u64 = 0) {
         if i >= args.len() {
@@ -605,30 +632,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             std.sys.Stdio.write_out("play-live code=$code\n")?
             if code == 0 { 0 } else { 1 }
         } else if args.contains("--decode-check-aac") {
-            let rest = arg_after(args.clone(), "--decode-check-aac")
-            let parts = rest.split(" ")
-            let ts_path = match parts.get_cloned(0) {
-                .Some(p) => p,
-                .None => "",
-            }
-            let wav_path = match parts.get_cloned(1) {
-                .Some(p) => p,
-                .None => "",
-            }
+            let (ts_path, wav_path) = arg_pair(args.clone(), "--decode-check-aac")
             let (maxdiff, over, frames, lag) = provide { std.sys.Host, bloodwave.stream.BwAac } { bloodwave.stream.decode_check_aac(ts_path, wav_path) }
             std.sys.Stdio.write_out("decode-check-aac frames=$frames maxdiff=${maxdiff} over2=$over lag=$lag\n")?
             if frames > 0 && maxdiff <= 128 { 0 } else { 1 }
         } else if args.contains("--decode-check") {
-            let rest = arg_after(args.clone(), "--decode-check")
-            let parts = rest.split(" ")
-            let webm_path = match parts.get_cloned(0) {
-                .Some(p) => p,
-                .None => "",
-            }
-            let wav_path = match parts.get_cloned(1) {
-                .Some(p) => p,
-                .None => "",
-            }
+            let (webm_path, wav_path) = arg_pair(args.clone(), "--decode-check")
             let (maxdiff, over, frames) = provide { std.sys.Host, bloodwave.stream.BwOpus } { bloodwave.stream.decode_check(webm_path, wav_path) }
             std.sys.Stdio.write_out("decode-check frames=$frames maxdiff=${maxdiff} over2=$over\n")?
             if frames > 0 && maxdiff <= 64 { 0 } else { 1 }
@@ -655,6 +664,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         std.sys.IoError { .. } => 1,
         e => 1,
     }
+}
+
+test "arg_pair keeps spaced paths intact" {
+    let (a, b) = arg_pair(["--decode-check", "C:\\Users\\VIVOBOOK PRO\\f.webm", "C:\\Users\\VIVOBOOK PRO\\f.wav"], "--decode-check")
+    assert a == "C:\\Users\\VIVOBOOK PRO\\f.webm"
+    assert b == "C:\\Users\\VIVOBOOK PRO\\f.wav"
 }
 
 test "self test logic holds" {
