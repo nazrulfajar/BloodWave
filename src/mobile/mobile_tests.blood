@@ -5,3 +5,28 @@ test "mobile exports answer over the demo lines" {
     assert bw_active_line(0) == 0
     assert bw_active_line(2500) == 1
 }
+
+
+test "mobile search keeps UTF-8 and emits typed tracks" {
+    let req = std.json.Value.parse(transform(1, "A \"B\"\tC"))?
+    let body = req.encode()
+    assert body.contains("ANDROID_MUSIC")
+    let result = transform(2, "{\"musicResponsiveListItemRenderer\":{\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"v123\"}}}}")
+    assert result.contains("v123")
+    assert transform(2, "{}") == "[]"
+    assert transform(2, "not JSON").is_empty()
+}
+
+test "mobile selects AAC or HLS for system players and rejects unsafe URLs" {
+    assert transform(4, "{\"adaptiveFormats\":[{\"itag\":140,\"url\":\"https://cdn.test/a\"}]}") == "https://cdn.test/a"
+    assert transform(4, "{\"hlsManifestUrl\":\"https://cdn.test/live\"}") == "https://cdn.test/live"
+    assert transform(4, "{\"hlsManifestUrl\":\"file:///private\"}").is_empty()
+    assert transform(4, "{}").is_empty()
+}
+
+test "mobile queue uses the same end and wrap rules as desktop" {
+    assert bw_next(0, 2, false) == 1
+    assert bw_next(1, 2, false) == std.u64.MAX
+    assert bw_next(1, 2, true) == 0
+    assert bw_next(0, 0, true) == std.u64.MAX
+}

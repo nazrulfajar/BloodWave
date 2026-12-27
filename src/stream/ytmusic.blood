@@ -1,11 +1,16 @@
 namespace bloodwave.ytmusic
 
+pub const SEARCH_UA: str = "com.google.android.apps.youtube.music/9.50.51 (Linux; U; Android 14) gzip"
+
+pub const SEARCH_URL: str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+
 // YouTube Music search over the Innertube API, as the Android Music
 // client calls it. TLS here is Blood's own pkg/http stack: pre-alpha and
 // unaudited upstream, so treat this as an experiment, not production.
 
 pub fn json_escape(s: str) -> str {
-    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+    let quoted = std.json.encode<str>(s)
+    quoted[1..quoted.len() - 1].clone()
 }
 
 pub fn search_body(query: str) -> str {
@@ -229,9 +234,9 @@ pub fn empty_tracks() -> Vec<bloodwave.track.Track> {
 /// Searches YouTube Music for `query`. Needs the http.Client service:
 /// http.Client.Host in a program, http.Client.Stub in tests.
 pub fn search(query: str) -> Vec<bloodwave.track.Track> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let req = http.ClientRequest.post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+    let req = http.ClientRequest.post(SEARCH_URL)
         .with_header("Content-Type", "application/json")?
-        .with_header("User-Agent", "com.google.android.apps.youtube.music/9.50.51 (Linux; U; Android 14) gzip")?
+        .with_header("User-Agent", SEARCH_UA)?
         .with_header("X-YouTube-Client-Name", "21")?
         .with_header("X-YouTube-Client-Version", "9.50.51")?
     let payload: Vec<u8> = std.bytes.of_str(search_body(query))

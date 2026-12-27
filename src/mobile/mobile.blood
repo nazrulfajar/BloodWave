@@ -1,12 +1,6 @@
 namespace bloodwave.mobile
 
-// Entry points for the mobile builds. Desktop plays through
-// bloodwave.main; Android links this file as a cdylib
-// (libbloodwave.so, --target android-arm64) and iOS as a static
-// library (libbloodwave.a, --target ios-arm64). Wiring these exports
-// into a NativeActivity / BloodViewController host shell is the
-// next step upstream pkg/ui supports; see README.md.
-
+// Stable helpers retained for existing C callers. See bridge.blood for the app interface.
 @export("bw_version_code")
 pub fn bw_version_code() -> u64 {
     1

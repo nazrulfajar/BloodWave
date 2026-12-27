@@ -1,0 +1,47 @@
+namespace bloodwave.mobile
+
+// Native hosts own HTTPS, media sessions and file access. All wire data is
+// UTF-8; a zero result indicates failure. No borrowed pointers escape a call.
+fn request(player: bool, value: str) -> str {
+    let endpoint = if player { bloodwave.stream.PLAYER_URL } else { bloodwave.ytmusic.SEARCH_URL }
+    let agent = if player { bloodwave.stream.UA } else { bloodwave.ytmusic.SEARCH_UA }
+    let client = if player { "101" } else { "21" }
+    let version = if player { "1.02" } else { "9.50.51" }
+    let body = if player { bloodwave.stream.player_body(value) } else { bloodwave.ytmusic.search_body(value) }
+    "{\"url\":\"${endpoint}\",\"agent\":\"${agent}\",\"client\":\"${client}\",\"version\":\"${version}\",\"body\":${body}}"
+}
+
+fn transform(op: u64, input: [u8]) -> str {
+    let text = try { std.text.from_utf8_slice(input)? } catch { e => return "" }
+    if op == 1 || op == 3 {
+        if text.trim().is_empty() || text.len() > 4096 {
+            return ""
+        }
+        return request(op == 3, text)
+    }
+    let root = try { std.json.Value.parse(text)? } catch { e => return "" }
+    if op == 2 {
+        let tracks = bloodwave.ytmusic.parse_search(root)
+        return std.json.encode<Vec<bloodwave.track.Track>>(tracks)
+    }
+    if op == 4 {
+        return bloodwave.stream.mobile_url(root)
+    }
+    ""
+}
+
+@export("bw_mobile")
+pub fn bw_mobile(op: u64, input: [u8], mut output: [u8]) -> u64 {
+    let result = transform(op, input)
+    if result.len() <= output.len() {
+        for i in 0..result.len() {
+            output[i] = result.byte(i)
+        }
+    }
+    result.len()
+}
+
+@export("bw_next")
+pub fn bw_next(index: u64, count: u64, repeat_all: bool) -> u64 {
+    bloodwave.queue.next_index(index, count, repeat_all)
+}

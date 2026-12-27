@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_type == 'branch' }}
 
 env:
-  BLOOD_VERSION: "0.0.24"
-  BLOOD_INSTALL: https://raw.githubusercontent.com/anomalyco/blood/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a/tools/install
+  BLOOD_VERSION: "0.0.25"
+  BLOOD_INSTALL: https://raw.githubusercontent.com/anomalyco/blood/427981f4d5a53da52eaa1f70b75170bd23c2de46/tools/install
 
 jobs:
   fixtures:

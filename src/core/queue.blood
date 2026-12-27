@@ -60,15 +60,26 @@ pub fn Player.advance(mut s: Player) -> bool {
         s.index = if pick == s.index { (pick + 1) % n } else { pick }
         return true
     }
-    if s.index + 1 < n {
-        s.index += 1
-        return true
+    let next = next_index(s.index, n, s.repeat == .All)
+    if next == std.u64.MAX {
+        return false
     }
-    if s.repeat == .All {
-        s.index = 0
-        return true
+    s.index = next
+    true
+}
+
+/// std.u64.MAX denotes an exhausted or invalid queue across the C ABI.
+pub fn next_index(index: u64, count: u64, repeat_all: bool) -> u64 {
+    if index >= count {
+        return std.u64.MAX
     }
-    false
+    if index + 1 < count {
+        index + 1
+    } else if repeat_all {
+        0
+    } else {
+        std.u64.MAX
+    }
 }
 
 /// Manual "previous": restarts the song when well past its start,

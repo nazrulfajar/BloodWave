@@ -2,7 +2,7 @@ namespace bloodwave.track
 
 /// One song result / queue entry. Fields are plain owned strings so the
 /// same struct can be produced by the Innertube parser and by demos.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Track {
     pub video_id: str = ""
     pub title: str = ""

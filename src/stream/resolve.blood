@@ -1,5 +1,7 @@
 namespace bloodwave.stream
 
+pub const PLAYER_URL: str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+
 pub const UA: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
 pub struct StreamInfo {
@@ -116,7 +118,7 @@ fn find_format(v: std.json.Value, itag: u64) -> Option<StreamInfo> {
 
 /// Resolves a video id to its Opus stream (itag 251) if one exists.
 pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let req = http.ClientRequest.post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+    let req = http.ClientRequest.post(PLAYER_URL)
         .with_header("Content-Type", "application/json")?
         .with_header("User-Agent", UA)?
         .with_header("X-YouTube-Client-Name", "101")?
@@ -207,4 +209,20 @@ pub fn download_chunk(url: str, start: u64, total: u64) -> Option<Vec<u8>> needs
         return .None
     }
     .Some(resp.body)
+}
+
+/// Mobile system players support AAC in MP4 or HLS on both platforms.
+pub fn mobile_url(root: std.json.Value) -> str {
+    match find_format(root, 140) {
+        .Some(audio) => {
+            if audio.url.starts_with("https://") {
+                return audio.url
+            }
+        }
+        .None => {}
+    }
+    match find_manifest_url(root) {
+        .Some(url) => if url.starts_with("https://") { url } else { "" },
+        .None => "",
+    }
 }

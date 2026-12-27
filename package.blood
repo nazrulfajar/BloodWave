@@ -5,7 +5,7 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "bloodwave.main"
-    toolchain: "0.0.24"
+    toolchain: "0.0.25"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
