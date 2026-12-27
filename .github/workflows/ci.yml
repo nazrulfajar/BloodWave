@@ -97,7 +97,9 @@ jobs:
           blood pkg lock
           blood check
           blood test
-          blood lint --json > lint.json; if ($LASTEXITCODE -ne 0) { Write-Host "lint reported findings (non-blocking)" }
+          blood lint --json > lint.json
+          Write-Host "lint exit: $LASTEXITCODE (report only, see lint.json in log)"
+          $LASTEXITCODE = 0
       - name: Build and smoke test
         shell: pwsh
         run: |
