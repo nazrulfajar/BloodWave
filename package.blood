@@ -22,7 +22,6 @@ Package {
             c_sources: [
                 "native/bwaudio.c",
                 "native/bwopus.c",
-            "native/vendor/opus/src/opus_encoder.c",
             "native/vendor/opus/src/opus.c",
             "native/vendor/opus/src/opus_decoder.c",
             "native/vendor/opus/src/extensions.c",

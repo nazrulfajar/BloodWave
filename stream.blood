@@ -9,7 +9,8 @@ namespace bloodwave.stream
 
 extern service BwOpus {
     fn create(channels: u64, preskip: u64, mut handle: u64) -> i64 = "bw_opus_create"
-    fn decode_packet(handle: u64, packet: [u8], mut pcm: [u8]) -> i64 = "bw_opus_decode_packet"
+    fn decode_packet(handle: u64, packet: [u8]) -> i64 = "bw_opus_decode_packet"
+    fn read_word(handle: u64, byte_offset: u64) -> u64 = "bw_opus_read_word"
     fn free(handle: u64) -> i64 = "bw_opus_free"
 }
 
@@ -165,22 +166,29 @@ pub fn decode_webm(data: Vec<u8>) -> Option<bloodwave.audiofile.PcmSource> needs
     if parsed.channels == 0 || parsed.channels > 2 {
         return .None
     }
+    dbg(parsed.packets.len())
     let handle = 0u64
     let rc = BwOpus.create(parsed.channels, parsed.preskip, mut handle)
     if rc != 0 {
         return .None
     }
     let out: Vec<u8> = []
-    let scratch: Vec<u8> = Vec.filled(92160, 0)
     for packet in parsed.packets {
-        let samples = BwOpus.decode_packet(handle, packet.data, mut scratch)
+        let samples = BwOpus.decode_packet(handle, packet.data)
         if samples < 0 {
             BwOpus.free(handle)
             return .None
         }
         let nbytes = samples.to_u64() * parsed.channels * 2
-        for i in 0..nbytes {
-            out.push(byte_at(scratch, i))
+        let words = (nbytes + 7) / 8
+        for w in 0..words {
+            let word = BwOpus.read_word(handle, w * 8)
+            for k in 0..8u64 {
+                let idx = w * 8 + k
+                if idx < nbytes {
+                    out.push(((word >> (8 * k)) % 256).to_u8())
+                }
+            }
         }
     }
     BwOpus.free(handle)
