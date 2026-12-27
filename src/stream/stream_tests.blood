@@ -37,3 +37,23 @@ test "resolver falls back to HLS when Opus is absent" {
         }
     }
 }
+
+test "range requests reject a replayed full body and accept partial responses" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/replay", 200, "ab")
+        http.ClientStubCtrl.on_get("/partial", 206, "cd")
+        http.ClientStubCtrl.on_get("/full", 200, "abcd")
+        assert download_chunk("https://example.com/replay", 2, 4)?.is_none()
+        assert download_chunk("https://example.com/partial", 2, 4)? == .Some(std.bytes.of_str("cd"))
+        assert download_chunk("https://example.com/full", 0, 4)? == .Some(std.bytes.of_str("abcd"))
+        assert download_chunk("https://example.com/large", 0, MAX_STREAM_BYTES + 1)?.is_none()
+    }
+}
+
+test "empty HLS segments cannot silently truncate playback" {
+    let data: Vec<u8> = [1]
+    assert !append_segment(mut data, [])
+    assert append_segment(mut data, [2, 3])
+    let expected: Vec<u8> = [1, 2, 3]
+    assert data == expected
+}

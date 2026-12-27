@@ -28,3 +28,9 @@ test "segment URIs resolve against the path, never the signature query" {
     assert resolve_url(base, "//cdn.test/part.ts") == "https://cdn.test/part.ts"
     assert resolve_url(base, "file:///local") == ""
 }
+
+test "rejects a playlist whose next sequence would overflow" {
+    let playlist = parse("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:18446744073709551615\n#EXTINF:2,\nx.ts\n")
+    assert playlist.segments.is_empty()
+    assert playlist.endlist
+}

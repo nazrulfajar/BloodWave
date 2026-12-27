@@ -14,7 +14,7 @@ fn load_resolved(info: StreamInfo) -> Option<bloodwave.audiofile.PcmSource> need
     if info.kind == 1 {
         return load_hls_pcm(info.manifest_url)?
     }
-    let bytes_opt = download(info.url, 67108864)?
+    let bytes_opt = download(info.url, MAX_STREAM_BYTES)?
     let bytes = match bytes_opt {
         .Some(b) => b,
         .None => return .None,
@@ -33,11 +33,21 @@ pub fn fetch_hls_playlist(manifest_url: str) -> Option<bloodwave.hls.Playlist> n
 }
 
 pub fn decode_hls_segment(seg_url: str) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwAac } {
-    let bytes = match try { download(seg_url.clone(), 33554432)? } catch { e => return .None } {
+    let bytes = match try { download(seg_url.clone(), MAX_SEGMENT_BYTES)? } catch { e => return .None } {
         .Some(b) => b,
         .None => return .None,
     }
     decode_aac_ts(bytes)
+}
+
+pub fn append_segment(mut data: Vec<u8>, bytes: Vec<u8>) -> bool {
+    if bytes.is_empty() || data.len() + bytes.len() > MAX_STREAM_BYTES {
+        return false
+    }
+    for b in bytes {
+        data.push(b)
+    }
+    true
 }
 
 pub fn load_hls_pcm(manifest_url: str) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwAac } fails { http.ClientError, http.InvalidHeader } {
@@ -51,12 +61,12 @@ pub fn load_hls_pcm(manifest_url: str) -> Option<bloodwave.audiofile.PcmSource> 
     let ts_bytes: Vec<u8> = []
     for seg in playlist.segments {
         let seg_url = bloodwave.hls.resolve_url(manifest_url, seg.uri.clone())
-        let seg_bytes = match download(seg_url, 33554432)? {
+        let seg_bytes = match download(seg_url, MAX_SEGMENT_BYTES)? {
             .Some(b) => b,
             .None => return .None,
         }
-        for b in seg_bytes {
-            ts_bytes.push(b)
+        if !append_segment(mut ts_bytes, seg_bytes) {
+            return .None
         }
     }
     decode_aac_ts(ts_bytes)

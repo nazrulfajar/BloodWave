@@ -24,7 +24,6 @@ fn reset_loading(mut s: State) {
     s.dl_url = ""
     s.manifest_url = ""
     s.dl_buf = []
-    s.dl_pos = 0
     s.dl_total = 0
     s.hls_segments = []
     s.hls_index = 0
@@ -48,7 +47,7 @@ fn start_loading(mut s: State) -> bool needs { http.Client } {
     }
     reset_loading(mut s)
     if info.kind == 1 {
-        let playlist = match bloodwave.stream.fetch_hls_playlist(info.manifest_url.clone()) {
+        let playlist = match bloodwave.stream.fetch_hls_playlist(info.manifest_url) {
             .Some(p) => p,
             .None => return false,
         }
@@ -125,45 +124,18 @@ fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioe
 
 fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
     if s.phase == .Webm {
-        let end = if s.dl_total == 0 {
-            s.dl_pos + 524288
-        } else if s.dl_pos + 524288 < s.dl_total {
-            s.dl_pos + 524288
-        } else {
-            s.dl_total
-        }
-        let last = if end == 0 { 0u64 } else { end - 1 }
-        let chunk = try { bloodwave.stream.download_range(s.dl_url.clone(), s.dl_pos, last)? } catch { e => .None }
+        let chunk = try { bloodwave.stream.download_chunk(s.dl_url, s.dl_buf.len(), s.dl_total)? } catch { e => .None }
         match chunk {
             .Some(bytes) => {
-                let blen = bytes.len()
-                if blen == 0 && s.dl_total > 0 && s.dl_pos < s.dl_total {
-                    reset_loading(mut s)
-                    s.status = "Download failed"
+                for b in bytes {
+                    s.dl_buf.push(b)
+                }
+                if s.dl_total > s.dl_buf.len() {
+                    s.status = "Downloading stream..."
+                    cmds.after(std.time.millis(50), .Tick(s.generation))
                 } else {
-                    for b in bytes {
-                        s.dl_buf.push(b)
-                    }
-                    s.dl_pos = s.dl_buf.len()
-                    let done = if s.dl_total > 0 { s.dl_pos >= s.dl_total } else { blen < 524288 }
-                    if done {
-                        match bloodwave.stream.decode_webm(s.dl_buf) {
-                            .Some(src) => {
-                                s.pcm = src
-                                s.dl_buf = []
-                                s.phase = .Idle
-                                s.status = "Loaded"
-                                start_playback(mut s, mut cmds)
-                            }
-                            .None => {
-                                reset_loading(mut s)
-                                s.status = "Decode failed"
-                            }
-                        }
-                    } else {
-                        s.status = "Downloading stream..."
-                        cmds.after(std.time.millis(50), .Tick(s.generation))
-                    }
+                    let pcm = bloodwave.stream.decode_webm(s.dl_buf)
+                    finish_loading(mut s, mut cmds, move pcm)
                 }
             }
             .None => {
@@ -172,42 +144,48 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
             }
         }
     } else if s.phase == .Hls {
-        if s.hls_index < s.hls_segments.len() {
-            let seg = match s.hls_segments.get_cloned(s.hls_index) {
-                .Some(x) => x,
-                .None => bloodwave.hls.Segment { uri: "", duration_ms: 0 },
-            }
-            let url = bloodwave.hls.resolve_url(s.manifest_url.clone(), seg.uri.clone())
-            let seg_bytes = try { bloodwave.stream.download(url.clone(), 33554432)? } catch { e => .None }
-            match seg_bytes {
-                .Some(bytes) => {
-                    for b in bytes {
-                        s.dl_buf.push(b)
+        match s.hls_segments.get_cloned(s.hls_index) {
+            .Some(seg) => {
+                let url = bloodwave.hls.resolve_url(s.manifest_url, seg.uri)
+                let chunk = try { bloodwave.stream.download(url, bloodwave.stream.MAX_SEGMENT_BYTES)? } catch { e => .None }
+                match chunk {
+                    .Some(bytes) => {
+                        if bloodwave.stream.append_segment(mut s.dl_buf, bytes) {
+                            s.hls_index += 1
+                            s.next_seq += 1
+                            s.status = "Downloading segments..."
+                            cmds.after(std.time.millis(10), .Tick(s.generation))
+                        } else {
+                            reset_loading(mut s)
+                            s.status = "Empty segment or stream too large"
+                        }
                     }
-                    s.hls_index += 1
-                    s.next_seq += 1
-                    s.status = "Downloading segments..."
-                    cmds.after(std.time.millis(10), .Tick(s.generation))
-                }
-                .None => {
-                    reset_loading(mut s)
-                    s.status = "Segment download failed"
+                    .None => {
+                        reset_loading(mut s)
+                        s.status = "Segment download failed"
+                    }
                 }
             }
-        } else {
-            match bloodwave.stream.decode_aac_ts(s.dl_buf) {
-                .Some(src) => {
-                    s.pcm = src
-                    s.dl_buf = []
-                    s.phase = .Idle
-                    s.status = "Loaded"
-                    start_playback(mut s, mut cmds)
-                }
-                .None => {
-                    reset_loading(mut s)
-                    s.status = "Decode failed"
-                }
+            .None => {
+                let pcm = bloodwave.stream.decode_aac_ts(s.dl_buf)
+                finish_loading(mut s, mut cmds, move pcm)
             }
+        }
+    }
+}
+
+fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: Option<bloodwave.audiofile.PcmSource>) needs { bloodwave.audioengine.BwAudio } {
+    match pcm {
+        .Some(src) => {
+            s.pcm = src
+            s.dl_buf = []
+            s.hls_segments = []
+            s.phase = .Idle
+            start_playback(mut s, mut cmds)
+        }
+        .None => {
+            reset_loading(mut s)
+            s.status = "Decode failed"
         }
     }
 }

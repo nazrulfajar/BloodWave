@@ -45,7 +45,12 @@ pub fn parse(text: str) -> Playlist {
                 }
             }
             let dur_text = line[8..comma].clone()
-            pending_ms = (parse_f64_or(dur_text) * 1000.0).to_u64()
+            let duration = parse_f64_or(dur_text)
+            pending_ms = if duration > 0.0 && duration < 18446744073709552.0 {
+                (duration * 1000.0).to_u64()
+            } else {
+                0
+            }
         } else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
             media_sequence = parse_u64_after(line, "#EXT-X-MEDIA-SEQUENCE:")
         } else if line.starts_with("#EXT-X-TARGETDURATION:") {
@@ -56,6 +61,10 @@ pub fn parse(text: str) -> Playlist {
             segments.push(Segment { uri: line.clone(), duration_ms: pending_ms })
             pending_ms = 0
         }
+    }
+    if media_sequence > std.u64.MAX - segments.len() {
+        segments = []
+        endlist = true
     }
     Playlist { segments: segments, media_sequence: media_sequence, target_duration_s: target_duration_s, endlist: endlist }
 }

@@ -29,7 +29,6 @@ struct State {
     dl_url: str = ""
     manifest_url: str = ""
     dl_buf: Vec<u8>,
-    dl_pos: u64 = 0
     dl_total: u64 = 0
     hls_segments: Vec<bloodwave.hls.Segment>,
     hls_index: u64 = 0
