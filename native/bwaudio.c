@@ -288,11 +288,10 @@ int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uin
     if (st != noErr || a->device == kAudioObjectUnknown) { free(a); return -3; }
     /* Hog mode: exclusive access, so no OS mixing/resampling. */
     pid_t self = getpid();
-    UInt32 hog_size = sizeof(pid_t);
     AudioObjectPropertyAddress hog = {kAudioDevicePropertyHogMode, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
     a->hog_pid = 0;
     if (AudioObjectHasProperty(a->device, &hog) &&
-        AudioObjectSetPropertyData(a->device, &hog, sizeof(hog), 0, NULL, sizeof(pid_t), &self) == noErr) {
+        AudioObjectSetPropertyData(a->device, &hog, 0, NULL, sizeof(pid_t), &self) == noErr) {
         a->hog_pid = self;
     }
     AudioStreamBasicDescription fmt;
@@ -306,7 +305,7 @@ int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uin
     fmt.mFramesPerPacket = 1;
     fmt.mBytesPerFrame = fmt.mBytesPerPacket;
     AudioObjectPropertyAddress faddr = {kAudioDevicePropertyStreamFormat, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
-    st = AudioObjectSetPropertyData(a->device, &faddr, sizeof(faddr), 0, NULL, sizeof(fmt), &fmt);
+    st = AudioObjectSetPropertyData(a->device, &faddr, 0, NULL, sizeof(fmt), &fmt);
     if (st != noErr) { free(a); return -4; }
     if (bw_ring_init(&a->ring, 1u << 20) != 0) { free(a); return -5; }
     st = AudioDeviceCreateIOProcID(a->device, bw_hal_callback, a, &a->proc);
@@ -391,7 +390,7 @@ int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uin
         if (snd_pcm_hw_params_set_channels(pcm, hw, channels) < 0) { snd_pcm_close(pcm); continue; }
         unsigned int exact_rate = rate;
         int rate_dir = 0;
-        if (snd_pcm_hw_params_set_rate(pcm, hw, exact_rate, &rate_dir) < 0 || rate_dir != 0) { snd_pcm_close(pcm); continue; }
+        if (snd_pcm_hw_params_set_rate(pcm, hw, exact_rate, 0) < 0) { snd_pcm_close(pcm); continue; } /* set_ is exact, set_near would round */
         unsigned int got_rate = 0;
         if (snd_pcm_hw_params_get_rate(hw, &got_rate, &rate_dir) < 0 || got_rate != rate) { snd_pcm_close(pcm); continue; }
         if (snd_pcm_hw_params(pcm, hw) < 0) { snd_pcm_close(pcm); continue; }
@@ -483,7 +482,7 @@ int64_t bw_audio_close(uint64_t handle_u) {
     if (a->hog_pid != 0) {
         pid_t pid = 0;
         AudioObjectPropertyAddress hog = {kAudioDevicePropertyHogMode, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
-        AudioObjectSetPropertyData(a->device, &hog, sizeof(hog), 0, NULL, sizeof(pid_t), &pid);
+        AudioObjectSetPropertyData(a->device, &hog, 0, NULL, sizeof(pid_t), &pid);
     }
 #elif defined(__APPLE__)
     bw_ring_close(&a->ring);
