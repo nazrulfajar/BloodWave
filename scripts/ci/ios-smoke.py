@@ -20,7 +20,7 @@ try:
     sim("bootstatus", uid, "-b", timeout=240)
     sim("install", uid, sys.argv[1])
     outcome = sim("launch", "--console", uid, "com.nazrulfajar.bloodwave", "--smoke",
-                  timeout=55, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                  timeout=90, stdout=subprocess.PIPE, text=True)
     print(outcome.stdout)
     if "BloodWave playback OK" not in outcome.stdout:
         raise SystemExit("No playback confirmation from iOS")

@@ -15,7 +15,7 @@ static NSData *Transform(uint64_t operation, NSData *input) {
 static NSURLSessionDataTask *Fetch(BOOL player, NSString *value, BWReply reply) {
     uint64_t op = player ? 3 : 1;
     NSData *spec = Transform(op, [value dataUsingEncoding:NSUTF8StringEncoding]);
-    NSDictionary *request = spec ? [NSJSONSerialization JSONObjectWithData:spec options:0 error:nil] : nil;
+    NSDictionary *request = spec ? [NSJSONSerialization JSONObjectWithData:spec options:0 error:NULL] : nil;
     if (!request) {
         reply(nil);
         return nil;
@@ -23,7 +23,7 @@ static NSURLSessionDataTask *Fetch(BOOL player, NSString *value, BWReply reply) 
     NSMutableURLRequest *post = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:request[@"url"]]];
     post.HTTPMethod = @"POST";
     post.timeoutInterval = 15;
-    post.HTTPBody = [NSJSONSerialization dataWithJSONObject:request[@"body"] options:0 error:nil];
+    post.HTTPBody = [NSJSONSerialization dataWithJSONObject:request[@"body"] options:0 error:NULL];
     post.allHTTPHeaderFields = @{
         @"Content-Type": @"application/json", @"User-Agent": request[@"agent"],
         @"X-YouTube-Client-Name": request[@"client"], @"X-YouTube-Client-Version": request[@"version"]
@@ -38,7 +38,7 @@ static NSURLSessionDataTask *Fetch(BOOL player, NSString *value, BWReply reply) 
             id parsed = nil;
             if (result) {
                 if (player) parsed = [NSURL URLWithString:[[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding]];
-                else parsed = [NSJSONSerialization JSONObjectWithData:result options:0 error:nil];
+                else parsed = [NSJSONSerialization JSONObjectWithData:result options:0 error:NULL];
             }
             dispatch_async(dispatch_get_main_queue(), ^{ reply(parsed); });
         }];

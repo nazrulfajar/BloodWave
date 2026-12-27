@@ -109,7 +109,7 @@
     NSString *tracks = [[NSString alloc] initWithData:parsed encoding:NSUTF8StringEncoding];
     if (!self.view.window || !fixture || ![tracks containsString:@"abc"] || bw_next(0, 2, false) != 1) abort();
     [self replace:@[@{@"file": fixture, @"title": @"Fixture"}]];
-    [self select:0];
+    [self selectSongAtIndex:0];
 }
 #endif
 
@@ -128,7 +128,7 @@
     [_player pause];
     [_toggle setTitle:@"Play" forState:UIControlStateNormal];
     if (_player.currentItem) _status.text = @"Paused";
-    [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+    [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:NULL];
 }
 
 - (void)clear {
@@ -198,10 +198,10 @@
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [self.view endEditing:YES];
-    [self select:path.row];
+    [self selectSongAtIndex:path.row];
 }
 
-- (void)select:(NSInteger)index {
+- (void)selectSongAtIndex:(NSInteger)index {
     if (index < 0 || index >= (NSInteger)_songs.count) return;
     [self clear];
     _index = index;
@@ -233,7 +233,7 @@
 
 - (void)play {
     AVAudioSession *session = AVAudioSession.sharedInstance;
-    if (![session setCategory:AVAudioSessionCategoryPlayback error:nil] || ![session setActive:YES error:nil]) {
+    if (![session setCategory:AVAudioSessionCategoryPlayback error:NULL] || ![session setActive:YES error:NULL]) {
         _status.text = @"Audio busy. Press Play to retry.";
         return;
     }
@@ -243,7 +243,7 @@
 }
 
 - (void)toggle {
-    if (!_player.currentItem) [self select:MAX(0, _index)];
+    if (!_player.currentItem) [self selectSongAtIndex:MAX(0, _index)];
     else if (_player.timeControlStatus == AVPlayerTimeControlStatusPaused) [self play];
     else [self pause];
 }
@@ -256,7 +256,7 @@
 - (void)next {
     if (_index < 0) return;
     uint64_t next = bw_next(_index, _songs.count, _repeat);
-    if (next < _songs.count) [self select:next];
+    if (next < _songs.count) [self selectSongAtIndex:next];
     else {
         [self clear];
         _status.text = @"End of queue";
@@ -265,8 +265,8 @@
 
 - (void)previous {
     if (CMTimeGetSeconds(_player.currentTime) > 3) [_player seekToTime:kCMTimeZero];
-    else if (_index > 0) [self select:_index - 1];
-    else if (_index == 0) [self select:_repeat ? _songs.count - 1 : 0];
+    else if (_index > 0) [self selectSongAtIndex:_index - 1];
+    else if (_index == 0) [self selectSongAtIndex:_repeat ? _songs.count - 1 : 0];
 }
 
 - (void)seek { [_player seekToTime:CMTimeMakeWithSeconds(_position.value, 600)]; }
