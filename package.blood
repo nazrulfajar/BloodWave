@@ -9,6 +9,7 @@ Package {
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "flac", source: .Blood },
     ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] },
@@ -17,6 +18,10 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["bw_*"]
+        common: Link { c_sources: ["native/bwaudio.c"], include_dirs: ["native"] }
+        macos: Link { frameworks: ["AudioToolbox", "CoreAudio"] }
+        linux: Link { libs: ["asound"] }
+        windows: Link { libs: ["ole32"] }
     }
     windows: Windows {
         product: "BloodWave"

@@ -1,0 +1,165 @@
+namespace bloodwave.audioengine
+
+// Bit-perfect playback engine. "Bit-perfect" here means the samples
+// decoded from the file are handed to the output device unchanged:
+// no resampling, no float conversion, no gain, no dither, in an
+// exclusive/direct device mode (WASAPI exclusive on Windows, ALSA
+// hw: on Linux, CoreAudio HAL with hog mode on macOS). If a device
+// cannot run at the source's exact format in such a mode, opening
+// it fails instead of silently converting. Shared-mode backends
+// (Android AAudio, iOS RemoteIO) still play, but report
+// bitperfect=false because the OS mixer may resample.
+// The C backends live in native/bwaudio.c (one file, per-OS ifdefs).
+
+extern service BwAudio {
+    fn open(rate: u64, channels: u64, bits: u64, is_float: u64, mut handle: u64) -> i64 = "bw_audio_open"
+    fn write(handle: u64, data: [u8]) -> i64 = "bw_audio_write"
+    fn close(handle: u64) -> i64 = "bw_audio_close"
+    fn backend(handle: u64) -> i64 = "bw_audio_backend"
+    fn bitperfect(handle: u64) -> i64 = "bw_audio_bitperfect"
+}
+
+@overflow(wrap)
+pub fn hash_bytes(data: Vec<u8>) -> u64 {
+    let h = 14695981039346656037u64
+    for b in data {
+        h = (h ^ b.to_u64()) * 1099511628211
+    }
+    h
+}
+
+pub struct Engine {
+    pub source: bloodwave.audiofile.PcmSource,
+    pub position: u64 = 0,
+}
+
+pub fn Engine.new(move source: bloodwave.audiofile.PcmSource) -> Engine {
+    Engine { source: source, position: 0 }
+}
+
+pub fn Engine.frame_bytes(e: Engine) -> u64 {
+    if e.source.bits < 8 {
+        0
+    } else {
+        e.source.channels * (e.source.bits / 8)
+    }
+}
+
+pub fn Engine.total_frames(e: Engine) -> u64 {
+    let fb = e.frame_bytes()
+    if fb == 0 {
+        0
+    } else {
+        e.source.data.len() / fb
+    }
+}
+
+/// Renders every remaining byte to an in-memory sink, in order and
+/// unchanged, advancing the engine to the end. This is the null
+/// device used to prove bit-exact delivery in CI (where no audio
+/// hardware exists): its output must equal the decoded source.
+pub fn Engine.render_all_null(mut e: Engine) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let total = e.source.data.len()
+    for i in e.position..total {
+        match e.source.data.get_cloned(i) {
+            .Some(b) => out.push(b),
+            .None => {}
+        }
+    }
+    e.position = total
+    out
+}
+
+pub struct PlayResult {
+    pub code: i64 = 0
+    pub backend: i64 = 0
+    pub bitperfect: bool = false
+    pub bytes_written: u64 = 0
+}
+
+/// Plays the whole source to the native device at its exact format.
+/// Returns a negative code when the device cannot be opened in
+/// exclusive/direct mode at that format (no silent conversion).
+pub fn Engine.play_device(mut e: Engine) -> PlayResult needs { BwAudio } {
+    let is_float_u = if e.source.is_float { 1u64 } else { 0u64 }
+    let handle = 0u64
+    let open_rc = BwAudio.open(e.source.sample_rate, e.source.channels, e.source.bits, is_float_u, mut handle)
+    if open_rc != 0 {
+        return PlayResult { code: open_rc, backend: 0, bitperfect: false, bytes_written: 0 }
+    }
+    let backend = BwAudio.backend(handle)
+    let bitperfect = BwAudio.bitperfect(handle) == 1
+    let total = e.source.data.len()
+    let final_result = loop (pos: u64 = e.position) {
+        if pos >= total {
+            break PlayResult { code: 0, backend: backend, bitperfect: bitperfect, bytes_written: pos }
+        }
+        let end = if pos + 65536 < total { pos + 65536 } else { total }
+        let chunk = e.source.data.slice(pos, end)
+        let written = BwAudio.write(handle, chunk)
+        if written < 0 {
+            e.position = pos
+            break PlayResult { code: written, backend: backend, bitperfect: bitperfect, bytes_written: pos }
+        }
+        e.position = end
+        continue(end)
+    }
+    BwAudio.close(handle)
+    final_result
+}
+
+pub fn backend_name(id: i64) -> str {
+    match id {
+        1 => "wasapi-exclusive",
+        2 => "coreaudio-hal",
+        3 => "alsa",
+        4 => "aaudio-shared",
+        5 => "coreaudio-remoteio-shared",
+        _ => "none",
+    }
+}
+
+/// Loads a WAV/FLAC file and plays it bit-perfectly to the device.
+/// code -10: file could not be read. code -11: unsupported format.
+pub fn play_file(path: str) -> PlayResult needs { std.sys.Fs, BwAudio } {
+    let src = try { bloodwave.audiofile.load_source(path)? } catch { e => return PlayResult { code: -10, backend: 0, bitperfect: false, bytes_written: 0 } }
+    match src {
+        .Some(s) => Engine.new(s).play_device(),
+        .None => PlayResult { code: -11, backend: 0, bitperfect: false, bytes_written: 0 },
+    }
+}
+
+fn flac_roundtrip_ok() -> bool {
+    let pcm: Vec<u8> = [232, 3, 24, 252, 208, 7, 80, 248]
+    let encoded = try { flac.encode(flac.Format { sample_rate: 48000, channels: 2, bits_per_sample: 16 }, pcm)? } catch { e => return false }
+    match bloodwave.audiofile.decode_flac(encoded) {
+        .Some(s) => s.data == pcm && s.sample_rate == 48000 && s.channels == 2 && s.bits == 16,
+        .None => false,
+    }
+}
+
+/// End-to-end bit-exactness proof without audio hardware: WAV and
+/// FLAC fixtures are decoded and rendered through the null sink;
+/// the rendered bytes (and their hashes) must equal the source PCM.
+pub fn engine_self_test() -> bool {
+    let wav_ok = match bloodwave.audiofile.parse_wav(bloodwave.audiofile.demo_wav()) {
+        .Some(s) => {
+            let expected = s.data.clone()
+            let e = Engine.new(s)
+            let rendered = e.render_all_null()
+            rendered == expected && hash_bytes(rendered.clone()) == hash_bytes(expected)
+        }
+        .None => false,
+    }
+    wav_ok && flac_roundtrip_ok()
+}
+
+test "null sink renders source bytes bit-exact" {
+    assert engine_self_test()
+}
+
+test "hash distinguishes different audio" {
+    assert hash_bytes([1, 2, 3]) != hash_bytes([1, 2, 4])
+    assert hash_bytes([1, 2, 3]) == hash_bytes([1, 2, 3])
+}

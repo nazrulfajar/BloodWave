@@ -37,7 +37,7 @@ jobs:
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list >/dev/null
           sudo apt-get update -qq
-          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 libclang-rt-19-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev
+          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 libclang-rt-19-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libasound2-dev
           mkdir -p "$RUNNER_TEMP/llvm-bin"
           ln -s "$(command -v clang-19)" "$RUNNER_TEMP/llvm-bin/clang"
           ln -s "$(command -v lld-19)" "$RUNNER_TEMP/llvm-bin/lld"
@@ -61,6 +61,7 @@ jobs:
           mkdir -p dist staging
           blood build bloodwave.main -o dist/bloodwave
           ./dist/bloodwave --self-test
+          ./dist/bloodwave --engine-selftest
           cp dist/bloodwave staging/bloodwave
           cp README.md LICENSE staging/
           tar -czf dist/bloodwave-linux-x86_64.tar.gz -C staging .
@@ -108,6 +109,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\dist\bloodwave.exe --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\dist\bloodwave.exe --engine-selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item dist/bloodwave.exe staging/
           Copy-Item README.md, LICENSE staging/
           Compress-Archive -Path staging\* -DestinationPath dist/bloodwave-windows-x86_64.zip
@@ -141,6 +144,7 @@ jobs:
           mkdir -p dist staging-ios
           blood build bloodwave.main -o dist/bloodwave
           ./dist/bloodwave --self-test
+          ./dist/bloodwave --engine-selftest
           cp dist/bloodwave staging-ios/bloodwave-macos
           cp README.md LICENSE staging-ios/
           tar -czf dist/bloodwave-macos-arm64.tar.gz -C staging-ios .

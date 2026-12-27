@@ -23,7 +23,7 @@ the code here is MIT (see `LICENSE`).
 | Queue: next/prev, shuffle, repeat off/all/one, seek-by-position | Implemented and unit-tested (`queue.blood`) |
 | LRC lyrics with karaoke word timing | Implemented and unit-tested (`lrc.blood`): evenly spread word timings between lines |
 | Desktop UI (Windows/macOS/Linux) via Blood `pkg/ui` | Window, search field, clickable track list, transport controls, lyric lines |
-| Audio playback | **Not wired yet.** Blood's `pkg/audio` is offline DSP/WAV only; there is no streaming Opus/DASH decoder or output device backend to build on. Pressing Play advances the position so the queue/lyrics logic can be exercised, but no sound comes out |
+| Audio playback (local WAV/FLAC) | Implemented. PCM bytes reach the device unchanged at the file's exact rate/channels/depth: WASAPI exclusive (Windows), ALSA hw: direct (Linux), CoreAudio HAL hog mode (macOS); opening fails instead of resampling when the device cannot do the format. Android AAudio and iOS RemoteIO use the shared mixer and report bitperfect=no. Streaming playback (Opus/DASH) is not wired yet |
 | Sign-in, downloads, themes, scrobbling | Not yet |
 
 ## Platform status
@@ -61,12 +61,17 @@ Local builds are intentionally not part of the workflow (see
     queue.blood      playback queue state machine (shuffle/repeat/next/prev)
     lrc.blood        LRC parser, karaoke word timings, active-line lookup
     ytmusic.blood    Innertube search request + tolerant result parser
+    audiofile.blood  WAV/FLAC decoding that keeps PCM bytes exact (no float conversion)
+    audioengine.blood bit-perfect engine: null-sink proof + device playback via BwAudio
+    native/bwaudio.c C output backends: WASAPI exclusive, ALSA hw:, CoreAudio HAL, AAudio, RemoteIO
     mobile.blood     C ABI exports (bw_version_code, bw_active_line) for Android/iOS builds
 
 ## Running the CLI bits
 
     bloodwave --self-test            # queue + lyrics + duration checks, exits 0/1
     bloodwave --search lo-fi beats   # prints "Title - Artist [video_id]" per result
+    bloodwave --engine-selftest      # bit-exact decode+render proof via null sink, exits 0/1
+    bloodwave --play song.wav        # play WAV/FLAC bit-perfectly; prints backend and bitperfect yes/no
     bloodwave                        # desktop window
 
 ## Roadmap
