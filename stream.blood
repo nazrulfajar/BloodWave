@@ -519,8 +519,8 @@ pub fn compare_best_lag(a: Vec<u8>, b: Vec<u8>) -> (u64, u64, u64, i64) {
     let best_lag = 0i64
     let best_sum = 0u64
     let have_best = false
-    for cand0 in 0..512u64 {
-        let lag: i64 = cand0.to_i64() - 4096
+    for cand0 in 0..1024u64 {
+        let lag: i64 = cand0.to_i64() * 16 - 8192
         let start = if lag < 0 { -lag } else { 0i64 }
         let nb_lag = nb - lag
         let stop = if nb_lag < na { nb_lag } else { na }
@@ -542,9 +542,35 @@ pub fn compare_best_lag(a: Vec<u8>, b: Vec<u8>) -> (u64, u64, u64, i64) {
             have_best = true
         }
     }
+    let refine_sum = 0u64
+    let have_refine = false
+    for cand0 in 0..33u64 {
+        let lag: i64 = best_lag + cand0.to_i64() - 16
+        let rstart = if lag < 0 { -lag } else { 0i64 }
+        let nb_lag2 = nb - lag
+        let rstop = if nb_lag2 < na { nb_lag2 } else { na }
+        let mut sum2 = 0u64
+        let _done2 = loop (idx: u64 = 0) {
+            let pos = rstart + idx.to_i64() * 4
+            if pos >= rstop {
+                break idx
+            }
+            let av = s16_at(a, pos.to_u64())
+            let bv = s16_at(b, (pos + lag).to_u64())
+            let d = if av >= bv { av - bv } else { bv - av }
+            sum2 += d.to_u64()
+            continue(idx + 1)
+        }
+        if !have_refine || sum2 < refine_sum {
+            refine_sum = sum2
+            best_lag = lag
+            have_refine = true
+        }
+    }
     let start = if best_lag < 0 { -best_lag } else { 0i64 }
     let nb_lag = nb - best_lag
     let stop = if nb_lag < na { nb_lag } else { na }
+    let start = if start + 4096 < stop { start + 4096 } else { start }
     let maxdiff = 0u64
     let over = 0u64
     for pos0 in start..stop {
