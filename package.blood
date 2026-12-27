@@ -195,7 +195,7 @@ Package {
             "native/vendor/opus/silk/float/sort_FLP.c"
             ]
             include_dirs: ["native", "native/vendor/opus/include", "native/vendor/faad/include", "native/vendor/opus/celt", "native/vendor/opus/silk", "native/vendor/opus/silk/float", "native/vendor/opus/src"]
-            c_flags: ["-DOPUS_BUILD", "-DUSE_ALLOCA"]
+            c_flags: ["-DOPUS_BUILD", "-DUSE_ALLOCA", "-DHAVE_STDINT_H=1", "-DPACKAGE_VERSION=\"faad2-bloodwave\""]
         }
         macos: Link { frameworks: ["AudioToolbox", "CoreAudio"] }
         linux: Link { libs: ["asound"] }
