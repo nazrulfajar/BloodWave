@@ -21,8 +21,10 @@
 
 #if defined(__APPLE__)
 #include <AudioToolbox/AudioToolbox.h>
-#include <CoreAudio/CoreAudio.h>
 #include <TargetConditionals.h>
+#if !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#include <CoreAudio/CoreAudio.h>
+#endif
 #include <unistd.h>
 #elif defined(__ANDROID__)
 #include <dlfcn.h>
