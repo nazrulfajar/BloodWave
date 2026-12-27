@@ -234,7 +234,7 @@ public final class PlayerActivity extends Activity {
         }
     }
 
-    private void prepare(Uri uri) {
+    void prepare(Uri uri) {
         MediaPlayer p = new MediaPlayer();
         player = p;
         try {

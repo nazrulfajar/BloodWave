@@ -47,3 +47,15 @@ rm -f "$apk.idsig"
 "$tools/aapt" dump badging "$apk" > "$work/badging"
 grep -F "launchable-activity: name='com.nazrulfajar.bloodwave.PlayerActivity'" "$work/badging"
 for lib in libbloodwave.so libbw_jni.so; do unzip -tq "$apk" "lib/arm64-v8a/$lib"; done
+
+# The instrumentation runner and synthetic audio are only in a separate test APK.
+tests="$work/tests"
+mkdir -p "$tests"/{classes,assets,dex}
+cp "codec fixtures/ref.wav" "$tests/assets/"
+javac --release 8 -encoding UTF-8 -cp "$sdk:$work/app.jar" -d "$tests/classes" "$app/tests/PlaybackTest.java"
+jar cf "$tests/code.jar" -C "$tests/classes" .
+"$tools/d8" --min-api 28 --lib "$sdk" --classpath "$work/app.jar" --output "$tests/dex" "$tests/code.jar"
+"$tools/aapt2" link -I "$sdk" --manifest "$app/tests/AndroidManifest.xml" -A "$tests/assets" -o "$tests/test.apk"
+(cd "$tests/dex" && zip -q "$tests/test.apk" classes.dex)
+"$tools/zipalign" -f 4 "$tests/test.apk" "$tests/aligned.apk"
+"$tools/apksigner" sign --ks "$work/debug.jks" --ks-pass pass:android --out "$tests/signed.apk" "$tests/aligned.apk"

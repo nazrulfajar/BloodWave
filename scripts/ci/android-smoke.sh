@@ -8,6 +8,9 @@ for _ in {1..12}; do
   if adb shell uiautomator dump /sdcard/ui.xml >/dev/null &&
      adb shell cat /sdcard/ui.xml | grep -Fq 'Open audio'; then
     adb shell pidof "$pkg"
+    adb install "$RUNNER_TEMP/bw-android/tests/signed.apk"
+    adb shell am instrument -w "$pkg.tests/$pkg.PlaybackTest" | tee "$RUNNER_TEMP/playback.txt"
+    grep -F "playback=passed" "$RUNNER_TEMP/playback.txt"
     exit 0
   fi
 done
