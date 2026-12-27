@@ -109,7 +109,7 @@ fn handle_packet(data: Vec<u8>, p: u64, mut acc: Acc) {
     let b1 = byte_at(data, p + 1).to_u64()
     let b2 = byte_at(data, p + 2).to_u64()
     let b3 = byte_at(data, p + 3).to_u64()
-    let pusi = b1 / 128 == 1
+    let pusi = (b1 / 64) % 2 == 1
     let pid = (b1 % 32) * 256 + b2
     let afc = (b3 / 16) % 4
     if afc == 2 {
@@ -233,7 +233,7 @@ test "demuxes a synthetic ts to adts frames" {
 }
 
 test "adts split finds frames after garbage" {
-    let data: Vec<u8> = [9, 9, 255, 241, 80, 0, 1, 128, 252, 7, 7, 7]
+    let data: Vec<u8> = [9, 9, 255, 241, 80, 0, 1, 32, 252, 7, 7, 7]
     let frames = adts_split(data)
     assert frames.len() == 1
     let f0 = match frames.get_cloned(0) {
