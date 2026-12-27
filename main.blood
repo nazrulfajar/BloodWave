@@ -130,7 +130,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 let marker = if i == s.player.index { "> " } else { "" }
                 v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
                     v.on_click(.TrackPicked(i))
-                    v.label("$marker${tr.title} - $tr.artist")
+                    v.label("$marker${tr.title} - ${tr.artist}")
                 }
             }
         }
@@ -265,7 +265,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             }
         } else if args.contains("--search") {
             let q = query_from_args(args.clone())
-            let tracks = provide { http.Client.Host } { bloodwave.ytmusic.search(q)? }?
+            let tracks = provide { http.Client.Host } { bloodwave.ytmusic.search(q)? }
             for tr in tracks {
                 std.sys.Stdio.write_out("${tr.title} - ${tr.artist} [${tr.video_id}]\n")?
             }
