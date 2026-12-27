@@ -37,6 +37,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
+          (cd dist && sha256sum ./* > SHA256SUMS.txt)
+          ls -la dist
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \

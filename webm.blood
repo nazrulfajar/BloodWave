@@ -1,0 +1,287 @@
+namespace bloodwave.webm
+
+// Minimal WebM demuxer for the audio track: walks EBML elements,
+// finds the Opus track (CodecID A_OPUS) and returns its packets in
+// file order plus OpusHead channel count and preskip. Timestamps
+// are irrelevant for sequential decoding and are ignored.
+
+pub struct Packet {
+    pub data: Vec<u8>,
+}
+
+pub struct WebmAudio {
+    pub channels: u64 = 0
+    pub preskip: u64 = 0
+    pub packets: Vec<Packet>,
+}
+
+struct Acc {
+    channels: u64 = 0
+    preskip: u64 = 0
+    track_number: u64 = 0
+    packets: Vec<Packet>,
+}
+
+fn byte_at(data: Vec<u8>, i: u64) -> u8 {
+    match data.get_cloned(i) {
+        .Some(b) => b,
+        .None => 0,
+    }
+}
+
+fn slice_bytes(data: Vec<u8>, start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let stop = if end < data.len() { end } else { data.len() }
+    let from = if start < stop { start } else { stop }
+    for i in from..stop {
+        out.push(byte_at(data, i))
+    }
+    out
+}
+
+fn vint_len(first: u64, max_len: u64) -> u64 {
+    loop (n: u64 = 1) {
+        if n >= max_len {
+            break n
+        } else if (first >> (8 - n)) % 2 == 1 {
+            break n
+        } else {
+            continue(n + 1)
+        }
+    }
+}
+
+/// Reads an EBML element ID (marker bits kept). Returns (0, pos) on failure.
+fn read_id(data: Vec<u8>, pos: u64) -> (u64, u64) {
+    if pos >= data.len() {
+        return (0, pos)
+    }
+    let first = byte_at(data, pos).to_u64()
+    if first == 0 {
+        return (0, pos)
+    }
+    let len = vint_len(first, 4)
+    if pos + len > data.len() {
+        return (0, pos)
+    }
+    let v = 0u64
+    for i in 0..len {
+        v = v * 256 + byte_at(data, pos + i).to_u64()
+    }
+    (v, pos + len)
+}
+
+/// Reads an EBML data-size varint. Returns (size, unknown, next_pos).
+fn read_size(data: Vec<u8>, pos: u64) -> (u64, bool, u64) {
+    if pos >= data.len() {
+        return (0, false, pos)
+    }
+    let first = byte_at(data, pos).to_u64()
+    if first == 0 {
+        return (0, false, pos)
+    }
+    let len = vint_len(first, 8)
+    if pos + len > data.len() {
+        return (0, false, pos)
+    }
+    let v = 0u64
+    for i in 0..len {
+        v = v * 256 + byte_at(data, pos + i).to_u64()
+    }
+    let mask: u64 = (1 << (7 * len)) - 1
+    let size = v & mask
+    (size, size == mask, pos + len)
+}
+
+fn uint_at(data: Vec<u8>, pos: u64, len: u64) -> u64 {
+    let v = 0u64
+    for i in 0..len {
+        v = v * 256 + byte_at(data, pos + i).to_u64()
+    }
+    v
+}
+
+fn handle_block(data: Vec<u8>, start: u64, end: u64, mut acc: Acc) {
+    let (track, _unknown, after_track) = read_size(data, start)
+    if acc.track_number == 0 || track != acc.track_number || after_track == start {
+        return
+    }
+    if after_track + 3 > end {
+        return
+    }
+    let flags = byte_at(data, after_track + 2).to_u64()
+    let lace = (flags / 2) % 4
+    let body = after_track + 3
+    if lace == 0 {
+        acc.packets.push(Packet { data: slice_bytes(data, body, end) })
+    } else if lace == 1 {
+        let count = byte_at(data, body).to_u64() + 1
+        let cursor = body + 1
+        let sizes: Vec<u64> = []
+        let total_sized = 0u64
+        for _i in 0..(count - 1) {
+            let sz = 0u64
+            let _done = loop (n: u64 = 0) {
+                if cursor >= end {
+                    break n
+                }
+                let b = byte_at(data, cursor).to_u64()
+                cursor += 1
+                sz += b
+                total_sized += b
+                if b < 255 {
+                    break n
+                } else {
+                    continue(n + 1)
+                }
+            }
+            sizes.push(sz)
+        }
+        if cursor + total_sized > end {
+            return
+        }
+        let off = cursor
+        for sz in sizes {
+            acc.packets.push(Packet { data: slice_bytes(data, off, off + sz) })
+            off += sz
+        }
+        acc.packets.push(Packet { data: slice_bytes(data, off, end) })
+    } else if lace == 3 {
+        let count = byte_at(data, body).to_u64() + 1
+        let header_end = body + 1
+        if count == 0 || header_end > end {
+            return
+        }
+        let frame = (end - header_end) / count
+        let off = header_end
+        for i in 0..count {
+            let stop = if i + 1 == count { end } else { off + frame }
+            acc.packets.push(Packet { data: slice_bytes(data, off, stop) })
+            off = stop
+        }
+    }
+}
+
+fn parse_track_entry(data: Vec<u8>, start: u64, end: u64, mut acc: Acc) {
+    let track_number = 0u64
+    let track_type = 0u64
+    let is_opus = false
+    let channels = 0u64
+    let preskip = 0u64
+    let _done = loop (p: u64 = start) {
+        if p + 1 > end {
+            break p
+        }
+        let (id, after_id) = read_id(data, p)
+        if after_id == p {
+            break p
+        }
+        let (size, unknown, body) = read_size(data, after_id)
+        let elem_end = if unknown || body + size > end { end } else { body + size }
+        if id == 0xD7 {
+            track_number = uint_at(data, body, elem_end - body)
+        } else if id == 0x83 {
+            track_type = uint_at(data, body, elem_end - body)
+        } else if id == 0x86 {
+            if elem_end - body == 6 && byte_at(data, body) == 65 && byte_at(data, body + 1) == 95 && byte_at(data, body + 2) == 79 && byte_at(data, body + 3) == 80 && byte_at(data, body + 4) == 85 && byte_at(data, body + 5) == 83 {
+                is_opus = true
+            }
+        } else if id == 0x63A2 {
+            if elem_end - body >= 19 && byte_at(data, body) == 79 && byte_at(data, body + 1) == 112 && byte_at(data, body + 2) == 117 && byte_at(data, body + 3) == 115 && byte_at(data, body + 4) == 72 && byte_at(data, body + 5) == 101 && byte_at(data, body + 6) == 97 && byte_at(data, body + 7) == 100 {
+                channels = byte_at(data, body + 9).to_u64()
+                preskip = byte_at(data, body + 10).to_u64() + byte_at(data, body + 11).to_u64() * 256
+            }
+        }
+        if elem_end <= p {
+            break p
+        }
+        continue(elem_end)
+    }
+    if track_type == 2 && is_opus {
+        acc.track_number = track_number
+        acc.channels = channels
+        acc.preskip = preskip
+    }
+}
+
+fn walk(data: Vec<u8>, start: u64, end: u64, mut acc: Acc) -> u64 {
+    loop (p: u64 = start) {
+        if p + 1 > end {
+            break p
+        }
+        let (id, after_id) = read_id(data, p)
+        if after_id == p {
+            break p
+        }
+        let (size, unknown, body) = read_size(data, after_id)
+        let elem_end = if unknown || body + size > end { end } else { body + size }
+        let next = if id == 0x18538067 || id == 0x1654AE6B || id == 0x1F43B675 || id == 0xA0 {
+            walk(data, body, elem_end, mut acc)
+        } else if id == 0xAE {
+            parse_track_entry(data, body, elem_end, mut acc)
+            elem_end
+        } else if id == 0xA3 || id == 0xA1 {
+            handle_block(data, body, elem_end, mut acc)
+            elem_end
+        } else {
+            elem_end
+        }
+        if next <= p {
+            break p
+        }
+        continue(next)
+    }
+}
+
+/// Parses a WebM file's audio track. Returns None when no Opus track exists.
+pub fn parse(data: Vec<u8>) -> Option<WebmAudio> {
+    let acc = Acc { channels: 0, preskip: 0, track_number: 0, packets: [] }
+    walk(data, 0, data.len(), mut acc)
+    if acc.track_number == 0 || acc.channels == 0 {
+        return .None
+    }
+    .Some(WebmAudio { channels: acc.channels, preskip: acc.preskip, packets: acc.packets })
+}
+
+fn cat(mut v: Vec<u8>, bs: Vec<u8>) {
+    for b in bs {
+        v.push(b)
+    }
+}
+
+fn demo_webm() -> Vec<u8> {
+    let v: Vec<u8> = []
+    cat(mut v, [0x1A, 0x45, 0xDF, 0xA3, 0x84, 1, 2, 3, 4])
+    cat(mut v, [0x18, 0x53, 0x80, 0x67, 0xFF])
+    cat(mut v, [0x16, 0x54, 0xAE, 0x6B, 0x80 + 38])
+    cat(mut v, [0xAE, 0x80 + 36])
+    cat(mut v, [0xD7, 0x81, 1])
+    cat(mut v, [0x83, 0x81, 2])
+    cat(mut v, [0x86, 0x86, 65, 95, 79, 80, 85, 83])
+    cat(mut v, [0x63, 0xA2, 0x80 + 19])
+    cat(mut v, [79, 112, 117, 115, 72, 101, 97, 100, 1, 2, 56, 1, 128, 187, 0, 0, 0, 0, 0])
+    cat(mut v, [0x1F, 0x43, 0xB6, 0x75, 0xFF])
+    cat(mut v, [0xA3, 0x80 + 7, 0x81, 0, 0, 0, 9, 8, 7])
+    v
+}
+
+test "demuxes a synthetic webm opus track" {
+    match parse(demo_webm()) {
+        .Some(w) => {
+            assert w.channels == 2
+            assert w.preskip == 312
+            assert w.packets.len() == 1
+            let pkt = match w.packets.get_cloned(0) {
+                .Some(p) => p.data,
+                .None => [],
+            }
+            assert pkt == [9, 8, 7]
+        }
+        .None => assert false,
+    }
+}
+
+test "rejects non-webm bytes" {
+    assert parse([]) == .None
+    assert parse([1, 2, 3, 4, 5, 6, 7, 8]) == .None
+}

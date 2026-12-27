@@ -1,0 +1,21 @@
+name: Nightly
+
+# Nightly full verification on free standard runners (public repo:
+# $0 compute): same reusable CI workflow as push/PR and releases,
+# so toolchain or upstream drift is caught within a day.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml

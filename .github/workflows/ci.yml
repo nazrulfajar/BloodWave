@@ -37,7 +37,7 @@ jobs:
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list >/dev/null
           sudo apt-get update -qq
-          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 libclang-rt-19-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libasound2-dev
+          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 libclang-rt-19-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libasound2-dev ffmpeg
           mkdir -p "$RUNNER_TEMP/llvm-bin"
           ln -s "$(command -v clang-19)" "$RUNNER_TEMP/llvm-bin/clang"
           ln -s "$(command -v lld-19)" "$RUNNER_TEMP/llvm-bin/lld"
@@ -56,6 +56,7 @@ jobs:
           blood test
           blood lint --json > lint.json || true
           cat lint.json || true
+          python3 -c "import json; d=json.load(open('lint.json')); print('lint errors=%s warnings=%s advice=%s' % (d['errors'], d['warnings'], d['advice'])); raise SystemExit(1 if d['errors'] > 0 else 0)"
       - name: Build and smoke test
         run: |
           mkdir -p dist staging
@@ -65,6 +66,14 @@ jobs:
           cp dist/bloodwave staging/bloodwave
           cp README.md LICENSE staging/
           tar -czf dist/bloodwave-linux-x86_64.tar.gz -C staging .
+          file dist/bloodwave
+          tar -tzf dist/bloodwave-linux-x86_64.tar.gz
+          test -s dist/bloodwave-linux-x86_64.tar.gz
+      - name: Opus decode-check (ffmpeg fixture)
+        run: |
+          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 /tmp/ref.wav
+          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 -c:a libopus -b:a 128k /tmp/sample.webm
+          ./dist/bloodwave --decode-check /tmp/sample.webm /tmp/ref.wav
       - uses: actions/upload-artifact@v4
         with:
           name: bloodwave-linux-x86_64
@@ -104,7 +113,9 @@ jobs:
           blood check
           blood test
           blood lint --json > lint.json
-          Write-Host "lint exit: $LASTEXITCODE (report only, see lint.json in log)"
+          $lint = Get-Content lint.json -Raw | ConvertFrom-Json
+          Write-Host "lint errors=$($lint.errors) warnings=$($lint.warnings) advice=$($lint.advice)"
+          if ($lint.errors -gt 0) { exit 1 }
           $LASTEXITCODE = 0
       - name: Build and smoke test
         shell: pwsh
@@ -119,6 +130,16 @@ jobs:
           Copy-Item dist/bloodwave.exe staging/
           Copy-Item README.md, LICENSE staging/
           Compress-Archive -Path staging\* -DestinationPath dist/bloodwave-windows-x86_64.zip
+          Get-ChildItem dist | Select-Object Name, Length
+      - name: Opus decode-check (ffmpeg fixture, if available)
+        shell: pwsh
+        run: |
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 "$env:RUNNER_TEMP\ref.wav"
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 -c:a libopus -b:a 128k "$env:RUNNER_TEMP\sample.webm"
+            .\dist\bloodwave.exe --decode-check "$env:RUNNER_TEMP\sample.webm" "$env:RUNNER_TEMP\ref.wav"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Host "ffmpeg absent, skipping decode-check" }
       - uses: actions/upload-artifact@v4
         with:
           name: bloodwave-windows-x86_64
@@ -144,6 +165,7 @@ jobs:
           blood test
           blood lint --json > lint.json || true
           cat lint.json || true
+          python3 -c "import json; d=json.load(open('lint.json')); print('lint errors=%s warnings=%s advice=%s' % (d['errors'], d['warnings'], d['advice'])); raise SystemExit(1 if d['errors'] > 0 else 0)"
       - name: Build macOS app and iOS static library, smoke test
         run: |
           mkdir -p dist staging-ios
@@ -155,6 +177,18 @@ jobs:
           tar -czf dist/bloodwave-macos-arm64.tar.gz -C staging-ios .
           blood build bloodwave.mobile --target ios-arm64 --emit staticlib --emit-header dist/bloodwave.h -o dist/libbloodwave.a
           ls -la dist
+          file dist/bloodwave
+          nm dist/libbloodwave.a 2>/dev/null | grep -E 'bw_(opus|audio|version|active)' | head -5
+          tar -tzf dist/bloodwave-macos-arm64.tar.gz
+      - name: Opus decode-check (ffmpeg fixture, if available)
+        run: |
+          if command -v ffmpeg >/dev/null 2>&1; then
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 /tmp/ref.wav
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 -c:a libopus -b:a 128k /tmp/sample.webm
+            ./dist/bloodwave --decode-check /tmp/sample.webm /tmp/ref.wav
+          else
+            echo "ffmpeg absent, skipping decode-check"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: bloodwave-macos-arm64
@@ -203,11 +237,15 @@ jobs:
           blood pkg lock
           blood check
           blood test
+          blood lint --json > lint.json || true
+          python3 -c "import json; d=json.load(open('lint.json')); print('lint errors=%s warnings=%s advice=%s' % (d['errors'], d['warnings'], d['advice'])); raise SystemExit(1 if d['errors'] > 0 else 0)"
       - name: Build Android cdylib and verify it
         run: |
           mkdir -p dist staging-android
           blood build bloodwave.mobile --target android-arm64 --emit cdylib --emit-header dist/bloodwave.h -o dist/libbloodwave.so
           file dist/libbloodwave.so
+          readelf -h dist/libbloodwave.so | grep -E 'Class:|Machine:'
+          nm -D dist/libbloodwave.so | grep bw_ | head -5 || true
           cp dist/libbloodwave.so dist/bloodwave.h staging-android/
           cp README.md LICENSE staging-android/
           tar -czf dist/bloodwave-android-arm64.tar.gz -C staging-android .

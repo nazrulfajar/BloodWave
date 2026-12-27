@@ -23,6 +23,9 @@ struct State {
     player: bloodwave.queue.Player,
     status: str = ""
     lines: Vec<bloodwave.lrc.LrcLine>,
+    handle: u64 = 0
+    engine_pos: u64 = 0
+    pcm: Option<bloodwave.audiofile.PcmSource> = .None
 }
 
 fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
@@ -140,18 +143,75 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { http.Client } {
+fn close_device(mut s: State) needs { bloodwave.audioengine.BwAudio } {
+    if s.handle != 0 {
+        bloodwave.audioengine.BwAudio.close(s.handle)
+        s.handle = 0
+    }
+}
+
+fn reset_audio(mut s: State) needs { bloodwave.audioengine.BwAudio } {
+    close_device(mut s)
+    s.pcm = .None
+    s.engine_pos = 0
+}
+
+fn load_current_pcm(s: State) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, bloodwave.stream.BwOpus } {
+    match s.player.current() {
+        .Some(tr) => try { bloodwave.stream.load_stream_pcm(tr.video_id.clone())? } catch { e => .None },
+        .None => .None,
+    }
+}
+
+fn ensure_pcm(mut s: State) -> bool needs { http.Client, bloodwave.stream.BwOpus } {
+    if s.pcm.is_none() {
+        s.pcm = load_current_pcm(s)
+    }
+    s.pcm.is_some()
+}
+
+fn open_device(mut s: State) -> bool needs { bloodwave.audioengine.BwAudio } {
+    if s.handle != 0 {
+        return true
+    }
+    match s.pcm.clone() {
+        .Some(src) => {
+            let is_float_u = if src.is_float { 1u64 } else { 0u64 }
+            let h = 0u64
+            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, is_float_u, mut h)
+            if rc == 0 {
+                s.handle = h
+                true
+            } else {
+                false
+            }
+        }
+        .None => false,
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus } {
     match msg {
         .PlayPause => {
-            s.player.toggle_play()
             if s.player.playing {
-                cmds.after(std.time.millis(250), .Tick)
-                s.status = "Playing (local files: --play <file.wav|flac> for bit-perfect audio)"
-            } else {
+                s.player.toggle_play()
+                close_device(mut s)
                 s.status = "Paused"
+            } else if ensure_pcm(mut s) {
+                if open_device(mut s) {
+                    s.player.playing = true
+                    cmds.after(std.time.millis(250), .Tick)
+                    s.status = "Streaming from YouTube Music"
+                } else {
+                    s.status = "Audio device open failed"
+                }
+            } else {
+                s.status = "Could not load audio for this track"
             }
         }
         .Next => {
+            reset_audio(mut s)
+            s.player.playing = false
             if s.player.advance() {
                 s.status = "Next track"
             } else {
@@ -160,6 +220,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .Prev => {
+            reset_audio(mut s)
+            s.player.playing = false
             s.player.back()
         }
         .ToggleShuffle => {
@@ -169,10 +231,11 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.player.cycle_repeat()
         }
         .TrackPicked(i) => {
+            reset_audio(mut s)
             s.player.index = i
             s.player.position_ms = 0
-            s.player.playing = true
-            cmds.after(std.time.millis(250), .Tick)
+            s.player.playing = false
+            s.status = "Selected - press Play"
         }
         .QueryChanged(text) => {
             s.query = text
@@ -189,20 +252,43 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .Tick => {
-            if s.player.playing {
-                s.player.position_ms = s.player.position_ms + 250
-                let dur = match s.player.current() {
-                    .Some(tr) => tr.duration_ms,
-                    .None => 0,
-                }
-                if dur > 0 && s.player.position_ms >= dur {
-                    if s.player.finish_natural() == false {
-                        s.player.playing = false
-                        s.status = "End of queue"
+            if s.player.playing && s.handle != 0 {
+                match s.pcm.clone() {
+                    .Some(src) => {
+                        let fb = src.channels * (src.bits / 8)
+                        let want = 48000 * fb / 4
+                        if fb == 0 || s.engine_pos >= src.data.len() {
+                            close_device(mut s)
+                            s.pcm = .None
+                            s.engine_pos = 0
+                            s.player.playing = false
+                            s.status = "Track finished - press Play for next"
+                        } else {
+                            let end = if s.engine_pos + want < src.data.len() { s.engine_pos + want } else { src.data.len() }
+                            let chunk = src.data.slice(s.engine_pos, end)
+                            let wr = bloodwave.audioengine.BwAudio.write(s.handle, chunk)
+                            if wr < 0 {
+                                close_device(mut s)
+                                s.player.playing = false
+                                s.status = "Audio write failed"
+                            } else {
+                                s.engine_pos = end
+                                s.player.position_ms = (end / fb) * 1000 / 48000
+                                if end >= src.data.len() {
+                                    close_device(mut s)
+                                    s.pcm = .None
+                                    s.engine_pos = 0
+                                    s.player.playing = false
+                                    s.status = "Track finished - press Play for next"
+                                } else {
+                                    cmds.after(std.time.millis(250), .Tick)
+                                }
+                            }
+                        }
                     }
-                }
-                if s.player.playing {
-                    cmds.after(std.time.millis(250), .Tick)
+                    .None => {
+                        s.player.playing = false
+                    }
                 }
             }
         }
@@ -287,6 +373,47 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 std.sys.Stdio.write_out("${tr.title} - ${tr.artist} [${tr.video_id}]\n")?
             }
             0
+        } else if args.contains("--resolve") {
+            let vid = arg_after(args.clone(), "--resolve")
+            let info = provide { http.Client.Host } { try { bloodwave.stream.resolve_audio(vid.clone())? } catch { e => .None } }
+            match info {
+                .Some(i) => {
+                    std.sys.Stdio.write_out("itag=${i.itag} size=${i.size} url=${i.url}\n")?
+                    0
+                }
+                .None => {
+                    std.sys.Stdio.write_out("no opus stream for $vid\n")?
+                    1
+                }
+            }
+        } else if args.contains("--play-url") {
+            let vid = arg_after(args.clone(), "--play-url")
+            let r = provide { std.sys.Host, http.Client.Host, bloodwave.stream.BwOpus, bloodwave.audioengine.BwAudio } {
+                match try { bloodwave.stream.load_stream_pcm(vid.clone())? } catch { e => .None } {
+                    .Some(src) => {
+                        let eng = bloodwave.audioengine.Engine.new(src)
+                        eng.play_device()
+                    }
+                    .None => bloodwave.audioengine.PlayResult { code: -11, backend: 0, bitperfect: false, bytes_written: 0 },
+                }
+            }
+            let bp = if r.bitperfect { "yes" } else { "no" }
+            std.sys.Stdio.write_out("played $vid: backend=${bloodwave.audioengine.backend_name(r.backend)} bitperfect=$bp bytes=${r.bytes_written} code=${r.code}\n")?
+            if r.code == 0 { 0 } else { 1 }
+        } else if args.contains("--decode-check") {
+            let rest = arg_after(args.clone(), "--decode-check")
+            let parts = rest.split(" ")
+            let webm_path = match parts.get_cloned(0) {
+                .Some(p) => p,
+                .None => "",
+            }
+            let wav_path = match parts.get_cloned(1) {
+                .Some(p) => p,
+                .None => "",
+            }
+            let (maxdiff, over, frames) = provide { std.sys.Host, bloodwave.stream.BwOpus } { bloodwave.stream.decode_check(webm_path, wav_path) }
+            std.sys.Stdio.write_out("decode-check frames=$frames maxdiff=${maxdiff} over2=$over\n")?
+            if frames > 0 && maxdiff <= 16 { 0 } else { 1 }
         } else if args.contains("--engine-selftest") {
             if bloodwave.audioengine.engine_self_test() {
                 std.sys.Stdio.write_out("bloodwave engine self-test ok (bit-exact null sink)\n")?
@@ -302,7 +429,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             std.sys.Stdio.write_out("played $path: backend=${bloodwave.audioengine.backend_name(r.backend)} bitperfect=$bp bytes=${r.bytes_written} code=${r.code}\n")?
             if r.code == 0 { 0 } else { 1 }
         } else {
-            provide { ui.WindowHost, http.Client.Host } {
+            provide { ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus } {
                 ui.run("BloodWave", 900.0, 640.0, initial_state(), draw, on)
             }
         }

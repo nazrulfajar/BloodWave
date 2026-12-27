@@ -23,7 +23,7 @@ the code here is MIT (see `LICENSE`).
 | Queue: next/prev, shuffle, repeat off/all/one, seek-by-position | Implemented and unit-tested (`queue.blood`) |
 | LRC lyrics with karaoke word timing | Implemented and unit-tested (`lrc.blood`): evenly spread word timings between lines |
 | Desktop UI (Windows/macOS/Linux) via Blood `pkg/ui` | Window, search field, clickable track list, transport controls, lyric lines |
-| Audio playback (local WAV/FLAC) | Implemented. PCM bytes reach the device unchanged at the file's exact rate/channels/depth: WASAPI exclusive (Windows), ALSA hw: direct (Linux), CoreAudio HAL hog mode (macOS); opening fails instead of resampling when the device cannot do the format. Android AAudio and iOS RemoteIO use the shared mixer and report bitperfect=no. Streaming playback (Opus/DASH) is not wired yet |
+| Audio playback (local WAV/FLAC) | Implemented. PCM bytes reach the device unchanged at the file's exact rate/channels/depth: WASAPI exclusive (Windows), ALSA hw: direct (Linux), CoreAudio HAL hog mode (macOS); opening fails instead of resampling when the device cannot do the format. Android AAudio and iOS RemoteIO use the shared mixer and report bitperfect=no. Streaming is connected: Play (UI) and --play-url resolve the Opus itag 251 stream, download, demux and decode it (vendored libopus), then play through the same engine. AAC/HLS/live sources are not handled yet |
 | Sign-in, downloads, themes, scrobbling | Not yet |
 
 ## Platform status
@@ -45,7 +45,7 @@ Everything below is built by GitHub Actions on free standard runners
   pinned Blood 0.0.24 (the installer verifies SHA256SUMS), then
   `blood pkg lock`, `blood check`, `blood test`, builds all five
   targets and smoke-runs the desktop binaries with `--self-test`.
-  Lint runs too but is report-only until the codebase is clean.
+  Lint is gated on zero errors (warnings/advice reported). Desktop jobs run an Opus decode-check against an ffmpeg-generated fixture, and a nightly workflow runs the same CI daily. Releases include SHA256SUMS.txt.
 - `.github/workflows/release.yml`: pushing a `vX.Y.Z` tag re-runs
   the same reusable workflow and publishes a GitHub Release with all
   platform artifacts attached. There are no signing secrets.
@@ -63,7 +63,10 @@ Local builds are intentionally not part of the workflow (see
     ytmusic.blood    Innertube search request + tolerant result parser
     audiofile.blood  WAV/FLAC decoding that keeps PCM bytes exact (no float conversion)
     audioengine.blood bit-perfect engine: null-sink proof + device playback via BwAudio
+    stream.blood     Innertube player resolver, download, Opus decode session
+    webm.blood       WebM/EBML demuxer for the Opus track (packets, channels, preskip)
     native/bwaudio.c C output backends: WASAPI exclusive, ALSA hw:, CoreAudio HAL, AAudio, RemoteIO
+    native/bwopus.c  libopus decode session; native/vendor/opus/ vendored libopus (BSD)
     mobile.blood     C ABI exports (bw_version_code, bw_active_line) for Android/iOS builds
 
 ## Running the CLI bits
@@ -72,6 +75,9 @@ Local builds are intentionally not part of the workflow (see
     bloodwave --search lo-fi beats   # prints "Title - Artist [video_id]" per result
     bloodwave --engine-selftest      # bit-exact decode+render proof via null sink, exits 0/1
     bloodwave --play song.wav        # play WAV/FLAC bit-perfectly; prints backend and bitperfect yes/no
+    bloodwave --resolve <video_id>   # print the Opus stream URL/size for a track
+    bloodwave --play-url <video_id>  # stream a YouTube Music track end to end
+    bloodwave --decode-check a.webm a.wav  # CI: decode Opus and compare to reference WAV
     bloodwave                        # desktop window
 
 ## Roadmap
