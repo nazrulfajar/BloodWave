@@ -86,10 +86,11 @@ jobs:
         if: matrix.target == 'android-arm64'
         shell: bash
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           ndk=27.3.13750724
           if [[ ! -d "$ANDROID_HOME/ndk/$ndk" ]]; then
-            sdkmanager "ndk;$ndk"
+            "$sdkmanager" "ndk;$ndk"
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
       - name: Install Blood on Unix
@@ -119,6 +120,9 @@ jobs:
           path: codec fixtures
       - name: Verify sources, build, test and package
         run: python scripts/ci/verify.py ${{ matrix.target }}
+      - name: Package macOS and iOS apps and test iPhone playback
+        if: matrix.target == 'macos-arm64'
+        run: bash scripts/ci/apple.sh
       - name: Package and verify Android APK and App Bundle
         if: matrix.target == 'android-arm64'
         run: bash scripts/ci/android.sh
@@ -144,6 +148,8 @@ jobs:
         with:
           name: bloodwave-ios-arm64
           path: |
+            dist/bloodwave-ios-arm64-unsigned.ipa
+            dist/bloodwave-ios-simulator-arm64.zip
             dist/libbloodwave.a
             dist/bloodwave.h
           if-no-files-found: error
@@ -164,7 +170,8 @@ jobs:
         shell: bash
         run: |
           assets=(bloodwave-linux-x86_64.tar.gz bloodwave-windows-x86_64.zip
-            bloodwave-macos-arm64.tar.gz bloodwave-android-arm64.tar.gz
+            bloodwave-macos-arm64.tar.gz bloodwave-macos-arm64.app.zip bloodwave-android-arm64.tar.gz
+            bloodwave-ios-arm64-unsigned.ipa bloodwave-ios-simulator-arm64.zip
             bloodwave-android-arm64.apk bloodwave-android-arm64.aab libbloodwave.a bloodwave.h)
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
