@@ -1,0 +1,4 @@
+*.blood text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+* text eol=lf

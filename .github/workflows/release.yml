@@ -1,0 +1,44 @@
+name: Release
+
+# CD: pushing a vX.Y.Z tag rebuilds every platform through the same
+# free standard runners as CI, then publishes one GitHub Release with
+# all five platform artifacts attached. No signing secrets exist in
+# this repo: desktop binaries are unsigned, Android is a bare .so,
+# iOS is a bare static library. See README.md "Platform status".
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bloodwave-*
+          merge-multiple: true
+          path: dist
+      - name: Create release with all platform artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "BloodWave $GITHUB_REF_NAME" \
+            --generate-notes

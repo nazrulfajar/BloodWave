@@ -1,0 +1,26 @@
+/// BloodWave: a YouTube Music client rewritten in Blood.
+/// See README.md for the status table.
+Package {
+    name: "bloodwave"
+    version: "0.1.0"
+    src: "."
+    entry: "bloodwave.main"
+    toolchain: "0.0.24"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] },
+        Grant { via: ["http", "tls"], caps: [.Fs] },
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
+    ]
+    ffi: Ffi {
+        symbols: ["bw_*"]
+    }
+    windows: Windows {
+        product: "BloodWave"
+        description: "YouTube Music client rewritten in Blood"
+        company: "Nazrul Fajar Ramadhani"
+    }
+}

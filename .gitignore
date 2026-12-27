@@ -1,0 +1,8 @@
+dist/
+staging/
+staging-*/
+*.tar.gz
+*.zip
+/bloodwave
+/bloodwave.exe
+lint.json

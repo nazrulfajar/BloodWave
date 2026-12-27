@@ -1,0 +1,207 @@
+name: CI
+
+# Free standard GitHub-hosted runners only. This repository is public,
+# so Actions compute is billed at $0. No self-hosted runners, no
+# third-party CI services. Blood is pinned (toolchain 0.0.24) and its
+# installer verifies SHA256SUMS before extracting anything.
+# Per KELAYAKAN.md: builds and tests run here, never on a dev machine.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.24"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang 19 + LLVM tools and UI libraries
+        run: |
+          sudo apt-get update -qq
+          sudo install -d -m 0755 /usr/share/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 libclang-rt-19-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev
+          mkdir -p "$RUNNER_TEMP/llvm-bin"
+          ln -s "$(command -v clang-19)" "$RUNNER_TEMP/llvm-bin/clang"
+          ln -s "$(command -v lld-19)" "$RUNNER_TEMP/llvm-bin/lld"
+          echo "$RUNNER_TEMP/llvm-bin" >> "$GITHUB_PATH"
+          clang --version | head -1
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check, test, lint (report only)
+        run: |
+          blood --version
+          blood pkg lock
+          blood check
+          blood test
+          blood lint --json > lint.json || true
+          cat lint.json || true
+      - name: Build and smoke test
+        run: |
+          mkdir -p dist staging
+          blood build bloodwave.main -o dist/bloodwave
+          ./dist/bloodwave --self-test
+          cp dist/bloodwave staging/bloodwave
+          cp README.md LICENSE staging/
+          tar -czf dist/bloodwave-linux-x86_64.tar.gz -C staging .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodwave-linux-x86_64
+          path: dist/bloodwave-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure Clang and lld-link are available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+          }
+          clang --version | Select-Object -First 1
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "install.ps1"
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
+          & $installer -Version $env:BLOOD_VERSION
+          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
+      - name: Check, test, lint (report only)
+        shell: pwsh
+        run: |
+          blood --version
+          blood pkg lock
+          blood check
+          blood test
+          blood lint --json > lint.json; if ($LASTEXITCODE -ne 0) { Write-Host "lint reported findings (non-blocking)" }
+      - name: Build and smoke test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist, staging | Out-Null
+          blood build bloodwave.main -o dist/bloodwave.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\dist\bloodwave.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item dist/bloodwave.exe staging/
+          Copy-Item README.md, LICENSE staging/
+          Compress-Archive -Path staging\* -DestinationPath dist/bloodwave-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodwave-windows-x86_64
+          path: dist/bloodwave-windows-x86_64.zip
+          if-no-files-found: error
+
+  macos-ios:
+    name: macOS + iOS (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check, test, lint (report only)
+        run: |
+          blood --version
+          blood pkg lock
+          blood check
+          blood test
+          blood lint --json > lint.json || true
+          cat lint.json || true
+      - name: Build macOS app and iOS static library, smoke test
+        run: |
+          mkdir -p dist staging-ios
+          blood build bloodwave.main -o dist/bloodwave
+          ./dist/bloodwave --self-test
+          cp dist/bloodwave staging-ios/bloodwave-macos
+          cp README.md LICENSE staging-ios/
+          tar -czf dist/bloodwave-macos-arm64.tar.gz -C staging-ios .
+          blood build bloodwave.mobile --target ios-arm64 --emit staticlib --emit-header dist/bloodwave.h -o dist/libbloodwave.a
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodwave-macos-arm64
+          path: dist/bloodwave-macos-arm64.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodwave-ios-arm64
+          path: |
+            dist/libbloodwave.a
+            dist/bloodwave.h
+          if-no-files-found: error
+
+  android:
+    name: Android arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang 19 + LLVM tools
+        run: |
+          sudo apt-get update -qq
+          sudo install -d -m 0755 /usr/share/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 libclang-rt-19-dev
+          mkdir -p "$RUNNER_TEMP/llvm-bin"
+          ln -s "$(command -v clang-19)" "$RUNNER_TEMP/llvm-bin/clang"
+          ln -s "$(command -v lld-19)" "$RUNNER_TEMP/llvm-bin/lld"
+          echo "$RUNNER_TEMP/llvm-bin" >> "$GITHUB_PATH"
+      - name: Install Android NDK
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)"
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check and test on the host
+        run: |
+          blood pkg lock
+          blood check
+          blood test
+      - name: Build Android cdylib and verify it
+        run: |
+          mkdir -p dist staging-android
+          blood build bloodwave.mobile --target android-arm64 --emit cdylib --emit-header dist/bloodwave.h -o dist/libbloodwave.so
+          file dist/libbloodwave.so
+          cp dist/libbloodwave.so dist/bloodwave.h staging-android/
+          cp README.md LICENSE staging-android/
+          tar -czf dist/bloodwave-android-arm64.tar.gz -C staging-android .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodwave-android-arm64
+          path: dist/bloodwave-android-arm64.tar.gz
+          if-no-files-found: error

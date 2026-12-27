@@ -1,0 +1,259 @@
+namespace bloodwave.ytmusic
+
+// YouTube Music search over the Innertube API, as the Android Music
+// client calls it. TLS here is Blood's own pkg/http stack: pre-alpha and
+// unaudited upstream, so treat this as an experiment, not production.
+
+pub fn json_escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+}
+
+pub fn search_body(query: str) -> str {
+    "{\"context\":{\"client\":{\"clientName\":\"ANDROID_MUSIC\",\"clientVersion\":\"9.50.51\",\"hl\":\"en\",\"gl\":\"US\"}},\"query\":\"${json_escape(query)}\"}"
+}
+
+fn as_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+fn child(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == key {
+                    break .Some(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn at(v: std.json.Value, i: u64) -> Option<std.json.Value> {
+    match v {
+        .List { items } => {
+            if i < items.len() {
+                .Some(items.get(i).clone())
+            } else {
+                .None
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn dig(v: std.json.Value, path: Vec<str>) -> Option<std.json.Value> {
+    let cur: Option<std.json.Value> = .Some(v)
+    for key in path {
+        cur = match cur {
+            .Some(x) => child(x, key),
+            .None => .None,
+        }
+    }
+    cur
+}
+
+fn text_of(v: std.json.Value) -> Option<str> {
+    match child(v, "text") {
+        .Some(t) => as_str(t),
+        .None => .None,
+    }
+}
+
+/// flexColumns[col]...runs[run].text of a search result item, or "".
+fn flex_run_text(item: std.json.Value, col: u64, run: u64) -> str {
+    match dig(item.clone(), ["flexColumns"]) {
+        .Some(cols) => match at(cols, col) {
+            .Some(c0) => match dig(c0, ["musicResponsiveListItemFlexColumnRenderer"]) {
+                .Some(inner) => match dig(inner.clone(), ["text"]) {
+                    .Some(t) => match dig(t, ["runs"]) {
+                        .Some(runs) => match at(runs, run) {
+                            .Some(r) => match text_of(r) {
+                                .Some(s) => s,
+                                .None => "",
+                            },
+                            .None => "",
+                        },
+                        .None => "",
+                    },
+                    .None => "",
+                },
+                .None => "",
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+/// All runs of one flex column joined with a single space.
+fn flex_runs_join(item: std.json.Value, col: u64) -> str {
+    let joined = ""
+    match dig(item.clone(), ["flexColumns"]) {
+        .Some(cols) => match at(cols, col) {
+            .Some(c0) => match dig(c0, ["musicResponsiveListItemFlexColumnRenderer"]) {
+                .Some(inner) => match dig(inner.clone(), ["text"]) {
+                    .Some(t) => match dig(t, ["runs"]) {
+                        .Some(runs) => match runs {
+                            .List { items } => {
+                                for r in items {
+                                    match text_of(r) {
+                                        .Some(s) => {
+                                            if s.trim() != "" && s.trim() != "•" {
+                                                if joined.is_empty() {
+                                                    joined = s.trim().clone()
+                                                } else {
+                                                    joined = "$joined ${s.trim()}"
+                                                }
+                                            }
+                                        }
+                                        .None => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        },
+                        .None => {}
+                    },
+                    .None => {}
+                },
+                .None => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+    joined
+}
+
+fn find_video_id(v: std.json.Value) -> Option<str> {
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            let direct: Option<str> = loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == "videoId" {
+                    break as_str(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+            match direct {
+                .Some(s) => .Some(s),
+                .None => loop (j: u64 = 0) {
+                    if j >= n {
+                        break .None
+                    } else {
+                        match find_video_id(values.get(j).clone()) {
+                            .Some(s) => break .Some(s),
+                            .None => continue(j + 1),
+                        }
+                    }
+                },
+            }
+        }
+        .List { items } => loop (i: u64 = 0) {
+            if i >= items.len() {
+                break .None
+            } else {
+                match find_video_id(items.get(i).clone()) {
+                    .Some(s) => break .Some(s),
+                    .None => continue(i + 1),
+                }
+            }
+        },
+        _ => .None,
+    }
+}
+
+fn track_from_item(item: std.json.Value) -> Option<bloodwave.track.Track> {
+    match find_video_id(item.clone()) {
+        .Some(id) => .Some(bloodwave.track.Track {
+            video_id: id,
+            title: flex_run_text(item.clone(), 0, 0),
+            artist: flex_run_text(item.clone(), 1, 0),
+            album: flex_runs_join(item.clone(), 1),
+            duration_ms: bloodwave.track.parse_duration_ms(flex_run_text(item, 2, 0)),
+        }),
+        .None => .None,
+    }
+}
+
+fn walk(v: std.json.Value, mut out: Vec<bloodwave.track.Track>) {
+    match v {
+        .List { items } => {
+            for it in items {
+                walk(it, mut out)
+            }
+        }
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            for i in 0..n {
+                if keys.get(i) == "musicResponsiveListItemRenderer" {
+                    match track_from_item(values.get(i).clone()) {
+                        .Some(t) => out.push(t),
+                        .None => {}
+                    }
+                }
+            }
+            for i in 0..n {
+                walk(values.get(i).clone(), mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collects every musicResponsiveListItemRenderer under `root` that
+/// carries a watch videoId. Shape-tolerant on purpose: Innertube
+/// nests results differently per surface and over time.
+pub fn parse_search(root: std.json.Value) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    walk(root, mut out)
+    out
+}
+
+pub fn empty_tracks() -> Vec<bloodwave.track.Track> {
+    []
+}
+
+/// Searches YouTube Music for `query`. Needs the http.Client service:
+/// http.Client.Host in a program, http.Client.Stub in tests.
+pub fn search(query: str) -> Vec<bloodwave.track.Track> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .with_header("Content-Type", "application/json")?
+        .with_header("User-Agent", "com.google.android.apps.youtube.music/9.50.51 (Linux; U; Android 14) gzip")
+        .with_header("X-YouTube-Client-Name", "21")
+        .with_header("X-YouTube-Client-Version", "9.50.51")
+    let payload: Vec<u8> = std.bytes.of_str(search_body(query))
+    let req = req.with_bytes_body(payload)
+    let root = http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
+    parse_search(root)
+}
+
+test "search parses a stubbed innertube response" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/youtubei/v1/search", 200, "{\"contents\":[{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Song One\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artist One\"},{\"text\":\" • \"},{\"text\":\"Album One\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"3:45\"}]}}}],\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"vid001\"}}}}]}")
+        let tracks = search("one")?
+        assert tracks.len() == 1
+        assert tracks.get(0).video_id == "vid001"
+        assert tracks.get(0).title == "Song One"
+        assert tracks.get(0).artist == "Artist One"
+        assert tracks.get(0).album == "Artist One Album One"
+        assert tracks.get(0).duration_ms == 225000
+    }
+}
+
+test "search body escapes quotes in the query" {
+    let body = search_body("a \"quoted\" song")
+    assert body.contains("a \\\"quoted\\\" song")
+}

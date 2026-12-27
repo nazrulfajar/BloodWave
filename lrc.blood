@@ -1,0 +1,191 @@
+namespace bloodwave.lrc
+
+pub struct Word {
+    pub text: str = ""
+    pub start_ms: u64 = 0,
+    pub end_ms: u64 = 0,
+}
+
+pub struct LrcLine {
+    pub start_ms: u64 = 0,
+    pub text: str = "",
+    pub words: Vec<Word>,
+}
+
+fn all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for c in s.chars() {
+        if c < 48 || c > 57 {
+            return false
+        }
+    }
+    true
+}
+
+fn pow10(n: u64) -> u64 {
+    let r = 1u64
+    for _ in 0..n {
+        r *= 10
+    }
+    r
+}
+
+/// "12.5" / "12.50" / "12.500" style fraction digits to milliseconds.
+fn frac_to_ms(frac: str) -> u64 {
+    if !all_digits(frac) {
+        return 0
+    }
+    let v = bloodwave.track.parse_u64_or(frac, 0)
+    let d = frac.len()
+    if d <= 1 {
+        v * 100
+    } else if d == 2 {
+        v * 10
+    } else if d == 3 {
+        v
+    } else {
+        v / pow10(d - 3)
+    }
+}
+
+/// Parses an LRC time tag body such as "01:23.45" into milliseconds.
+/// Returns None for metadata tags such as "ti:Title" or "offset:120".
+pub fn parse_tag_ms(tag: str) -> Option<u64> {
+    let parts = tag.trim().split(":")
+    if parts.len() != 2 {
+        return .None
+    }
+    if !all_digits(parts.get(0).trim()) {
+        return .None
+    }
+    let sec_parts = parts.get(1).trim().split(".")
+    if !all_digits(sec_parts.get(0).trim()) {
+        return .None
+    }
+    let mm = bloodwave.track.parse_u64_or(parts.get(0).trim(), 0)
+    let sec = bloodwave.track.parse_u64_or(sec_parts.get(0).trim(), 0)
+    let frac = if sec_parts.len() > 1 { frac_to_ms(sec_parts.get(1).trim()) } else { 0 }
+    .Some(mm * 60000 + sec * 1000 + frac)
+}
+
+fn find_byte(s: str, b: u8) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= s.len() {
+            break .None
+        } else if s.byte(i) == b {
+            break .Some(i)
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+/// Parses LRC text into timed lines. Word timings inside a line are
+/// spread evenly between the line start and the next line start (or
+/// `song_ms` for the last line): LRC carries no per-word timings of
+/// its own, unlike the TTML/YRC sources the original app prefers.
+pub fn parse_lrc(text: str, song_ms: u64) -> Vec<LrcLine> {
+    let raw: Vec<LrcLine> = []
+    for line in text.lines() {
+        if line.starts_with("[") {
+            match find_byte(line, 93) {
+                .Some(close) => {
+                    match parse_tag_ms(line[1..close]) {
+                        .Some(start) => raw.push(LrcLine {
+                            start_ms: start,
+                            text: line[close + 1..].trim().clone(),
+                            words: [],
+                        }),
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    let timed: Vec<LrcLine> = []
+    for i in 0..raw.len() {
+        let orig = raw.get(i).clone()
+        let line_start = orig.start_ms
+        let line_end = if i + 1 < raw.len() {
+            raw.get(i + 1).start_ms
+        } else if song_ms > line_start {
+            song_ms
+        } else {
+            line_start + 4000
+        }
+        if line_end <= line_start {
+            line_end = line_start + 4000
+        }
+        let texts: Vec<str> = []
+        for w in orig.text.split(" ") {
+            if !w.is_empty() {
+                texts.push(w.clone())
+            }
+        }
+        let words: Vec<Word> = []
+        let count = texts.len()
+        if count > 0 {
+            let span = (line_end - line_start) / count
+            for j in 0..count {
+                let ws = line_start + span * j
+                let we = if j + 1 == count { line_end } else { line_start + span * (j + 1) }
+                words.push(Word { text: texts.get(j).clone(), start_ms: ws, end_ms: we })
+            }
+        }
+        timed.push(LrcLine { start_ms: orig.start_ms, text: orig.text, words: words })
+    }
+    timed
+}
+
+/// Index of the line being sung at `ms`: the last line whose start is
+/// at or before `ms`, or None before the first line.
+pub fn active_index(lines: Vec<LrcLine>, ms: u64) -> Option<u64> {
+    loop (i: u64 = lines.len()) {
+        if i == 0 {
+            break .None
+        } else if lines.get(i - 1).start_ms <= ms {
+            break .Some(i - 1)
+        } else {
+            continue(i - 1)
+        }
+    }
+}
+
+test "parses timed lines and skips metadata tags" {
+    let lines = parse_lrc("[ti:Some Title]\n[00:01.00]hello world\n[00:03.50]next line\nplain line\n", 10000)
+    assert lines.len() == 2
+    assert lines.get(0).text == "hello world"
+    assert lines.get(0).start_ms == 1000
+    assert lines.get(1).start_ms == 3500
+}
+
+test "word timings spread evenly across the line" {
+    let lines = parse_lrc("[00:01.00]hello world\n[00:03.50]next\n", 10000)
+    let words = lines.get(0).words.clone()
+    assert words.len() == 2
+    assert words.get(0).start_ms == 1000
+    assert words.get(0).end_ms == 2250
+    assert words.get(1).start_ms == 2250
+    assert words.get(1).end_ms == 3500
+}
+
+test "active index boundaries" {
+    let lines = parse_lrc("[00:01.00]one\n[00:03.50]two\n", 10000)
+    assert active_index(lines.clone(), 0) == .None
+    assert active_index(lines.clone(), 999) == .None
+    assert active_index(lines.clone(), 1000) == .Some(0)
+    assert active_index(lines.clone(), 3499) == .Some(0)
+    assert active_index(lines.clone(), 3500) == .Some(1)
+    assert active_index(lines.clone(), 999999) == .Some(1)
+}
+
+test "time tags need digits on both sides of the colon" {
+    assert parse_tag_ms("01:23.45") == .Some(83450)
+    assert parse_tag_ms("01:23") == .Some(83000)
+    assert parse_tag_ms("ti:Title") == .None
+    assert parse_tag_ms("offset:-120") == .None
+    assert parse_tag_ms("no colon") == .None
+}

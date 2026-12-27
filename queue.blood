@@ -1,0 +1,156 @@
+namespace bloodwave.queue
+
+@derive(Copy, Eq)
+pub enum RepeatMode { Off, All, One }
+
+/// Playback queue state: the part of a music player that decides what
+/// plays next. Audio output itself is not wired yet (see README).
+pub struct Player {
+    pub tracks: Vec<bloodwave.track.Track>,
+    pub index: u64 = 0,
+    pub playing: bool = false,
+    pub shuffle: bool = false,
+    pub repeat: RepeatMode = .Off,
+    pub position_ms: u64 = 0,
+    seed: u64 = 22222,
+}
+
+pub fn Player.new(tracks: Vec<bloodwave.track.Track>) -> Player {
+    Player {
+        tracks: tracks,
+        index: 0,
+        playing: false,
+        shuffle: false,
+        repeat: .Off,
+        position_ms: 0,
+        seed: 22222,
+    }
+}
+
+pub fn Player.current(s: Player) -> Option<bloodwave.track.Track> {
+    if s.tracks.is_empty() || s.index >= s.tracks.len() {
+        .None
+    } else {
+        .Some(s.tracks.get(s.index).clone())
+    }
+}
+
+pub fn Player.toggle_play(mut s: Player) {
+    s.playing = !s.playing
+}
+
+pub fn Player.cycle_repeat(mut s: Player) {
+    s.repeat = match s.repeat {
+        .Off => .All,
+        .All => .One,
+        .One => .Off,
+    }
+}
+
+/// Manual "next". Returns false when the queue is exhausted.
+pub fn Player.advance(mut s: Player) -> bool {
+    s.position_ms = 0
+    let n = s.tracks.len()
+    if n == 0 {
+        return false
+    }
+    if n == 1 {
+        return s.repeat == .All
+    }
+    if s.shuffle {
+        // Small LCG keeps shuffle deterministic for a given seed:
+        // no Random service needed, tests stay reproducible.
+        s.seed = (s.seed * 1103515245 + 12345) % 2147483648
+        let pick = s.seed % n
+        s.index = if pick == s.index { (pick + 1) % n } else { pick }
+        return true
+    }
+    if s.index + 1 < n {
+        s.index += 1
+        return true
+    }
+    if s.repeat == .All {
+        s.index = 0
+        return true
+    }
+    false
+}
+
+/// Manual "previous": restarts the song when well past its start,
+/// otherwise steps back (or wraps to the last track under repeat-all).
+pub fn Player.back(mut s: Player) -> bool {
+    if s.position_ms > 3000 {
+        s.position_ms = 0
+        return true
+    }
+    s.position_ms = 0
+    if s.index > 0 {
+        s.index -= 1
+        return true
+    }
+    if s.repeat == .All && !s.tracks.is_empty() {
+        s.index = s.tracks.len() - 1
+        return true
+    }
+    false
+}
+
+/// The current song ended on its own: honour repeat-one, else advance.
+pub fn Player.finish_natural(mut s: Player) -> bool {
+    if s.repeat == .One {
+        s.position_ms = 0
+        return !s.tracks.is_empty()
+    }
+    s.advance()
+}
+
+fn dummy(id: str, title: str) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: id,
+        title: title,
+        artist: "Artist",
+        album: "",
+        duration_ms: 1000,
+    }
+}
+
+test "advance walks the queue and stops at the end" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C")])
+    assert p.current().title == "A"
+    assert p.advance()
+    assert p.current().title == "B"
+    assert p.advance()
+    assert p.advance() == false
+    assert p.current().title == "C"
+}
+
+test "repeat-all wraps and repeat-one replays" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B")])
+    p.cycle_repeat()
+    assert p.repeat == .All
+    assert p.advance()
+    assert p.advance()
+    assert p.current().title == "A"
+    p.cycle_repeat()
+    assert p.repeat == .One
+    assert p.finish_natural()
+    assert p.current().title == "A"
+}
+
+test "shuffle never picks the current track and back restarts" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C")])
+    p.shuffle = true
+    let before = p.index
+    assert p.advance()
+    assert p.index != before
+    p.position_ms = 9000
+    assert p.back()
+    assert p.position_ms == 0
+}
+
+test "empty queue advances nowhere" {
+    let p = Player.new([])
+    assert p.advance() == false
+    assert p.back() == false
+    assert p.current().is_none()
+}
