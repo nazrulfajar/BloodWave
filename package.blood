@@ -22,9 +22,9 @@ Package {
             c_sources: [
                 "native/bwaudio.c",
                 "native/bwopus.c",
+            "native/vendor/opus/src/opus_encoder.c",
             "native/vendor/opus/src/opus.c",
             "native/vendor/opus/src/opus_decoder.c",
-            "native/vendor/opus/src/opus_encoder.c",
             "native/vendor/opus/src/extensions.c",
             "native/vendor/opus/src/opus_multistream.c",
             "native/vendor/opus/src/opus_multistream_encoder.c",
@@ -159,7 +159,7 @@ Package {
             include_dirs: ["native", "native/vendor/opus/include", "native/vendor/opus/celt", "native/vendor/opus/silk", "native/vendor/opus/silk/float", "native/vendor/opus/src"]
             c_flags: ["-DOPUS_BUILD", "-DUSE_ALLOCA"]
         }
-        macos: Link { frameworks: ["AudioToolbox", "CoreAudio"], ld_flags: ["-Wl,-all_load"] }
+        macos: Link { frameworks: ["AudioToolbox", "CoreAudio"] }
         linux: Link { libs: ["asound"] }
         windows: Link { libs: ["ole32"] }
     }
