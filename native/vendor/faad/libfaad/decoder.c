@@ -54,7 +54,7 @@ uint16_t dbg_count;
 #endif
 
 #if !defined(PACKAGE_VERSION)
-#error "PACKAGE_VERSION must be defined"
+#define PACKAGE_VERSION "faad2-bloodwave"
 #endif
 
 /* static function declarations */
