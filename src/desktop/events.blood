@@ -26,6 +26,93 @@ fn load_local(mut s: State) needs { std.sys.Fs, bloodwave.audioengine.BwAudio } 
     }
 }
 
+fn on_ui_msg(mut s: State, move msg: Msg) -> bool {
+    match msg {
+        .Navigate(target) => {
+            s.prev_page = s.page
+            s.page = target
+            true
+        }
+        .PageBack => {
+            let old = s.page
+            s.page = s.prev_page
+            s.prev_page = old
+            true
+        }
+        .ToggleQueue => {
+            s.queue_open = !s.queue_open
+            true
+        }
+        .ToggleLyrics => {
+            if s.page == Page.Lyrics {
+                s.page = s.prev_page
+            } else {
+                s.prev_page = s.page
+                s.page = Page.Lyrics
+            }
+            true
+        }
+        .MoodPicked(mood) => {
+            s.mood = mood
+            true
+        }
+        .SearchTabPicked(tab) => {
+            s.search_tab = tab
+            true
+        }
+        .TrackMenu(i) => {
+            if i < s.player.tracks.len() {
+                let tr = track_at(s.player.tracks, i)
+                s.status = "Menu: ${tr.title} - ${tr.artist}"
+            }
+            true
+        }
+        .SwitchSetting(ix) => {
+            if ix == 0 {
+                s.set_autoplay = !s.set_autoplay
+            } else if ix == 1 {
+                s.set_volume = !s.set_volume
+            } else if ix == 2 {
+                s.set_transition = !s.set_transition
+            } else if ix == 3 {
+                s.set_big_lyrics = !s.set_big_lyrics
+            } else if ix == 4 {
+                s.set_save_history = !s.set_save_history
+            } else if ix == 5 {
+                s.set_yearly_recap = !s.set_yearly_recap
+            }
+            true
+        }
+        .SeekBack => {
+            if s.player.playing || s.phase != .Idle {
+                s.status = "Seek tersedia saat jeda"
+            } else if s.player.position_ms >= 10000 {
+                s.player.position_ms -= 10000
+                s.status = "Mundur 10 detik"
+            } else {
+                s.player.position_ms = 0
+                s.status = "Mundur 10 detik"
+            }
+            true
+        }
+        .SeekFwd => {
+            if s.player.playing || s.phase != .Idle {
+                s.status = "Seek tersedia saat jeda"
+            } else {
+                let dur = match s.player.current() {
+                    .Some(tr) => tr.duration_ms,
+                    .None => 0,
+                }
+                let fwd = s.player.position_ms + 10000
+                s.player.position_ms = if fwd > dur { dur } else { fwd }
+                s.status = "Maju 10 detik"
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
     match msg {
         .PlayPause => {
@@ -105,6 +192,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     playback_tick(mut s, mut cmds)
                 }
             }
+        }
+        other => {
+            on_ui_msg(mut s, other)
         }
     }
     cmds

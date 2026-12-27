@@ -145,7 +145,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             if r.code == 0 { 0 } else { 1 }
         } else {
             provide { ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
-                ui.run("BloodWave", 900.0, 640.0, initial_state(), draw, on)
+                ui.run("BloodWave", 1440.0, 832.0, initial_state(), draw, on)
             }
         }
     } catch {

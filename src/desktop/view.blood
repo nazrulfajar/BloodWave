@@ -1,5 +1,8 @@
 namespace bloodwave
 
+@derive(Copy, Eq)
+enum Page { Home, SearchPage, Library, LocalSongs, Recent, Liked, Lyrics, Artist, Album, Playlist, Settings, Recap }
+
 enum Msg {
     PlayPause,
     Next,
@@ -12,6 +15,16 @@ enum Msg {
     Tick(u64),
     TrackPicked(u64),
     QueryChanged(str),
+    Navigate(Page),
+    PageBack,
+    ToggleQueue,
+    ToggleLyrics,
+    MoodPicked(str),
+    SearchTabPicked(str),
+    TrackMenu(u64),
+    SwitchSetting(u64),
+    SeekBack,
+    SeekFwd,
 }
 
 @derive(Copy, Eq)
@@ -39,6 +52,17 @@ struct State {
     hls_endlist: bool = false
     live_mode: bool = false
     next_seq: u64 = 0
+    page: Page = .Home
+    prev_page: Page = .Home
+    queue_open: bool = false
+    mood: str = "Semua"
+    search_tab: str = "Semua"
+    set_autoplay: bool = true
+    set_volume: bool = true
+    set_transition: bool = false
+    set_big_lyrics: bool = false
+    set_save_history: bool = true
+    set_yearly_recap: bool = true
 }
 
 fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
@@ -60,6 +84,17 @@ fn initial_state() -> State {
         player: bloodwave.queue.Player.new([]),
         status: "Search YouTube Music or open a local audio file.",
         lines: [],
+        page: .Home,
+        prev_page: .Home,
+        queue_open: false,
+        mood: "Semua",
+        search_tab: "Semua",
+        set_autoplay: true,
+        set_volume: true,
+        set_transition: false,
+        set_big_lyrics: false,
+        set_save_history: true,
+        set_yearly_recap: true,
     }
 }
 
@@ -114,47 +149,34 @@ fn track_at(tracks: Vec<bloodwave.track.Track>, i: u64) -> bloodwave.track.Track
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root_style = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
-    let field_style = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(10.0, 6.0), radius: 6.0 })
-    let now_title = match s.player.current() {
-        .Some(tr) => tr.title,
-        .None => "Nothing queued",
-    }
-    let now_dur = match s.player.current() {
-        .Some(tr) => tr.duration_ms,
-        .None => 0,
-    }
-    let lyric = lyric_now(s.lines, s.player.position_ms)
-    let lyric_up = lyric_next(s.lines, s.player.position_ms)
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_style }) { mut v =>
-        v.text("title", "BloodWave", v.style(ui.Style { font: ui.Font { scale: 1.8, face: ui.FACE_USER } }))
-        v.text("status", s.status, ui.StyleId.none())
-        v.field("search", "Search YouTube Music", s.query, ui.FieldSpec { style: field_style }, |move text| .QueryChanged(move text))
-        v.field("path", "Local WAV or FLAC path", s.path, ui.FieldSpec { style: field_style }, |move text| .PathChanged(move text))
-        v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
-            v.button("searchbtn", "Search", .Search)
-            v.button("openbtn", "Open file", .OpenLocal)
-            v.button("prevbtn", "Prev", .Prev)
-            v.button("playbtn", if s.phase != .Idle { "Cancel" } else if s.player.playing { "Pause" } else { "Play" }, .PlayPause)
-            v.button("nextbtn", "Next", .Next)
-            v.button("shufflebtn", if s.player.shuffle { "Shuffle on" } else { "Shuffle off" }, .ToggleShuffle)
-            v.button("repeatbtn", "Repeat: ${repeat_label(s.player.repeat)}", .CycleRepeat)
-        }
-        v.scroll("tracks", ui.Box { h: .Fill }) { mut v =>
-            for i in 0..s.player.tracks.len() {
-                let tr = track_at(s.player.tracks, i)
-                let marker = if i == s.player.index { "> " } else { "" }
-                v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
-                    v.on_click(.TrackPicked(i))
-                    v.label("$marker${tr.title} - ${tr.artist}")
+    let st = bw_styles(mut v)
+    v.col("root", ui.Box { h: .Fill, style: st.canvas_bg }) { mut v =>
+        v.row("main", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+            bw_sidebar(s, mut v, st)
+            v.col("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: st.divider }, |mut _v| {})
+            v.col("right", ui.Box { w: .Fill, h: .Fill, style: st.canvas_bg }) { mut v =>
+                v.stack("rightstack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("glow", ui.Box { w: .Fill, h: .Fixed(360.0) }) { mut v =>
+                        v.col("glowtop", ui.Box { w: .Fill, h: .Fixed(169.0), style: st.glow_top }, |mut _v| {})
+                        v.col("glowbot", ui.Box { w: .Fill, h: .Fixed(191.0), style: st.glow_bot }, |mut _v| {})
+                    }
+                    v.row("contentrow", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                        v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            bw_header(s, mut v, st)
+                            if s.phase != .Idle {
+                                v.text_box("status", s.status.clone(), .Fill, .Fixed(18.0), st.txt_muted13)
+                            }
+                            v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 24.0 } }) { mut v =>
+                                bw_page(s, mut v, st)
+                            }
+                        }
+                        if s.queue_open {
+                            bw_queue_panel(s, mut v, st)
+                        }
+                    }
                 }
             }
         }
-        if !s.lines.is_empty() {
-            v.text("lyricnext", lyric_up, ui.StyleId.none())
-            v.text("lyric", lyric, v.style(ui.Style { font: ui.Font { scale: 1.4, face: ui.FACE_USER } }))
-        }
-        v.text("now", "Now: $now_title  ${bloodwave.track.fmt_ms(s.player.position_ms)} / ${bloodwave.track.fmt_ms(now_dur)}", ui.StyleId.none())
+        bw_player_shell(s, mut v, st)
     }
 }

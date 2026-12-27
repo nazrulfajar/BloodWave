@@ -1,0 +1,255 @@
+namespace bloodwave
+
+// Kerangka aplikasi: sidebar, header, antrean, player bar, dan pemilih halaman.
+
+fn bw_is_library_page(p: Page) -> bool {
+    match p {
+        .Library => true,
+        .LocalSongs => true,
+        .Recent => true,
+        .Liked => true,
+        .Artist => true,
+        .Album => true,
+        .Playlist => true,
+        .Settings => true,
+        .Recap => true,
+        .Home => false,
+        .SearchPage => false,
+        .Lyrics => false,
+    }
+}
+
+fn bw_page_title(p: Page) -> str {
+    match p {
+        .Home => "Beranda",
+        .SearchPage => "Cari",
+        .Library => "Pustaka",
+        .LocalSongs => "Lagu di Perangkat",
+        .Recent => "Baru Diputar",
+        .Liked => "Lagu Disukai",
+        .Lyrics => "Lirik",
+        .Artist => "Artis",
+        .Album => "Album",
+        .Playlist => "Playlist",
+        .Settings => "Pengaturan",
+        .Recap => "Rekap 2026",
+    }
+}
+
+fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let lib = bw_is_library_page(s.page)
+    v.col("sidebar", ui.Box { w: .Fixed(247.0), h: .Fill, style: st.bar_bg, gap: 0.0 }) { mut v =>
+        v.spacer("topspace", .Fill, .Fixed(71.0))
+        v.row("brand", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+            v.text_box("mark", "|||", .Fixed(28.0), .Fixed(24.0), st.txt_mark)
+            v.text_box("name", "BloodWave", .Fill, .Fixed(28.0), st.txt_brand)
+        }
+        v.spacer("gapbrand", .Fill, .Fixed(38.0))
+        v.col("navlist", ui.Box { gap: 3.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            bw_nav_row(mut v, st, "nav-home", "Beranda", Page.Home, s.page == Page.Home)
+            bw_nav_row(mut v, st, "nav-search", "Cari", Page.SearchPage, s.page == Page.SearchPage)
+            bw_nav_row(mut v, st, "nav-library", "Pustaka", Page.Library, s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked)
+        }
+        if lib {
+            v.spacer("gc", .Fill, .Fixed(24.0))
+            v.row("collabelrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(22.0) }) { mut v =>
+                v.text_box("collabel", "Koleksi", .Fill, .Fixed(18.0), st.txt_muted13)
+            }
+            v.col("navlist2", ui.Box { gap: 3.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                bw_nav_row(mut v, st, "nav-artist", "Artis", Page.Artist, s.page == Page.Artist)
+                bw_nav_row(mut v, st, "nav-album", "Album", Page.Album, s.page == Page.Album)
+                bw_nav_row(mut v, st, "nav-playlist", "Playlist", Page.Playlist, s.page == Page.Playlist)
+                bw_nav_row(mut v, st, "nav-recap", "Rekap", Page.Recap, s.page == Page.Recap)
+            }
+            v.spacer("gq", .Fill, .Fixed(16.0))
+            v.col("navsettings", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                bw_nav_row(mut v, st, "nav-settings", "Pengaturan", Page.Settings, s.page == Page.Settings)
+            }
+            v.spacer("grow", .Fill, .Fill)
+        } else {
+            v.spacer("gses", .Fill, .Fixed(40.0))
+            v.row("sesrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(22.0) }) { mut v =>
+                v.text_box("seslabel", "Sesi ini", .Fill, .Fixed(18.0), st.txt_muted13)
+            }
+            v.spacer("gq", .Fill, .Fixed(6.0))
+            v.col("queuewrap", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                v.row("nav-queue", ui.Box { h: .Fixed(48.0), style: if s.queue_open { st.nav_on } else { st.nav_off }, align: .Center, gap: 14.0 }) { mut v =>
+                    v.on_click(Msg.ToggleQueue)
+                    v.spacer("qind", .Fixed(3.0), .Fixed(20.0))
+                    v.spacer("lblpad", .Fixed(35.0), .Fixed(1.0))
+                    v.text_box("label", "Antrean", .Fill, .Fixed(22.0), if s.queue_open { st.txt_nav_on } else { st.txt_nav })
+                    v.col("badge", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: st.count_badge, align: .Center }) { mut v =>
+                        v.text_box("cnt", "${s.player.tracks.len()}", .Fixed(24.0), .Fixed(18.0), st.txt_badge)
+                    }
+                    v.spacer("qr", .Fixed(14.0), .Fixed(1.0))
+                }
+            }
+            v.spacer("grow", .Fill, .Fill)
+            if bw_cur_title(s).is_empty() {
+                v.row("nowemptyrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(22.0) }) { mut v =>
+                    v.text_box("nowempty", "Belum ada lagu diputar", .Fill, .Fixed(20.0), st.txt_muted14)
+                }
+                v.spacer("bottome", .Fill, .Fixed(30.0))
+            } else {
+                v.row("nowlabelrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(24.0) }) { mut v =>
+                    v.text_box("nowlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(20.0), st.txt_accent13)
+                }
+                v.spacer("gcover", .Fill, .Fixed(11.0))
+                v.row("nowcoverrow", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    bw_cover(mut v, "nowcover", bw_cur_title(s), 192.0, 56.0, st.cover_lg, st.letter_lg)
+                }
+                v.spacer("bottompad", .Fill, .Fixed(32.0))
+            }
+        }
+    }
+}
+
+fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let show_back = s.page != Page.Home && s.page != Page.SearchPage && s.page != Page.Library
+    v.col("header", ui.Box { h: .Fixed(88.0), gap: 0.0 }) { mut v =>
+        v.spacer("hpad", .Fill, .Fixed(8.0))
+        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
+            if show_back {
+                v.button_box("back", "<", .Fixed(40.0), .Fixed(40.0), st.btn_ghost, Msg.PageBack)
+                v.spacer("bksp", .Fixed(12.0), .Fixed(1.0))
+            }
+            v.text_box("pagetitle", bw_page_title(s.page), .Fixed(300.0), .Fixed(44.0), st.txt_page)
+            v.spacer("hsp", .Fill, .Fill)
+            v.col("searchcol", ui.Box { w: .Fixed(471.0) }) { mut v =>
+                v.field("headsearch", "Cari lagu, artis, atau album", s.query.clone(), ui.FieldSpec { style: st.field }, |move text| .QueryChanged(move text))
+            }
+            v.spacer("hsb", .Fixed(8.0), .Fixed(1.0))
+            v.button_box("searchbtn", "Cari", .Fixed(96.0), .Fixed(48.0), st.btn_red, Msg.Search)
+        }
+    }
+}
+
+fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("queuepanel", ui.Box { w: .Fixed(320.0), h: .Fill, style: st.queue_bg, gap: 12.0 }) { mut v =>
+        v.scroll("queue-scroll", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            v.row("qhead", ui.Box { align: .Center }) { mut v =>
+                v.text_box("qtitle", "Antrean", .Fill, .Fixed(30.0), st.txt_section24)
+                v.button_box("qclose", "Tutup", .Fixed(76.0), .Fixed(38.0), st.btn_ghost, Msg.ToggleQueue)
+            }
+            if s.player.tracks.is_empty() {
+                v.text_box("qempty", "Antrean kosong", .Fill, .Fixed(22.0), st.txt_muted16)
+                v.text_box("qempty2", "Cari lagu atau buka file untuk mengisinya.", .Fill, .Fixed(20.0), st.txt_muted14)
+            } else {
+                v.text_box("qlabel", "Diputar", .Fill, .Fixed(18.0), st.txt_accent13)
+                let cur = track_at(s.player.tracks, s.player.index)
+                v.row("qnow", ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
+                    v.on_click(Msg.TrackPicked(s.player.index))
+                    bw_cover(mut v, "cover", cur.title.clone(), 52.0, 30.0, st.cover_sm, st.letter_sm)
+                    v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text_box("title", cur.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                        v.text_box("artist", cur.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+                    }
+                }
+                v.text_box("qprev", "Sebelumnya", .Fill, .Fixed(24.0), st.txt_section24)
+                for i in 0..s.player.tracks.len() {
+                    if i < s.player.index {
+                        let tr = track_at(s.player.tracks, i)
+                        v.row_ix(i, ui.Box { h: .Fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.TrackPicked(i))
+                            v.text_box("num", bw_num2(i + 1), .Fixed(28.0), .Fixed(18.0), st.txt_muted13)
+                            bw_cover(mut v, "cover", tr.title.clone(), 38.0, 22.0, st.cover_sm, st.letter_sm)
+                            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                                v.text_box("title", tr.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+                            }
+                        }
+                    }
+                }
+                v.text_box("qnext", "Berikutnya", .Fill, .Fixed(24.0), st.txt_section24)
+                for i in 0..s.player.tracks.len() {
+                    if i > s.player.index {
+                        let tr = track_at(s.player.tracks, i)
+                        v.row_ix(i, ui.Box { h: .Fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.TrackPicked(i))
+                            v.text_box("num", bw_num2(i + 1), .Fixed(28.0), .Fixed(18.0), st.txt_muted13)
+                            bw_cover(mut v, "cover", tr.title.clone(), 38.0, 22.0, st.cover_sm, st.letter_sm)
+                            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                                v.text_box("title", tr.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn bw_paint_progress(mut c: ui.canvas.Ctx, fill_end: f32) {
+    let track = ui.canvas.StrokeStyle { width: 4.0, ink: bw_track(), ..ui.canvas.StrokeStyle.plain(bw_track()) }
+    let fill = ui.canvas.StrokeStyle { width: 4.0, ink: bw_red(), ..ui.canvas.StrokeStyle.plain(bw_red()) }
+    c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(454.0, 4.0), track)
+    c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(fill_end, 4.0), fill)
+}
+
+fn bw_player_shell(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("playershell", ui.Box { h: .Fixed(94.0), pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 6.0 } }) { mut v =>
+        bw_player_bar(s, mut v, st)
+    }
+}
+
+fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let dur = match s.player.current() {
+        .Some(tr) => tr.duration_ms,
+        .None => 0,
+    }
+    let pos = s.player.position_ms
+    let ratio = if dur > 0 { pos.to_f32() / dur.to_f32() } else { 0.0 }
+    let clamped = if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio }
+    let fill_end = 456.0 * clamped
+    let source = if s.local_file { "" } else if bw_cur_artist(s).is_empty() { "" } else { "  ·  YouTube Music" }
+    let play_label = if s.phase != .Idle { "Stop" } else if s.player.playing { "Pause" } else { "Play" }
+    v.col("player", ui.Box { h: .Fill, style: st.player_bg, gap: 6.0 }) { mut v =>
+        v.row("prow", ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Center }) { mut v =>
+            v.col("pnow", ui.Box { w: .Fixed(258.0), gap: 2.0 }) { mut v =>
+                v.text_box("ptitle", if bw_cur_title(s).is_empty() { "Belum ada lagu" } else { bw_cur_title(s) }, .Fill, .Fixed(24.0), st.txt_bar_title)
+                v.text_box("partist", "${bw_cur_artist(s)}$source", .Fill, .Fixed(18.0), st.txt_muted14)
+            }
+            v.spacer("psp1", .Fill, .Fill)
+            v.row("controls", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                v.button_box("prev", "Prev", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.Prev)
+                v.button_box("back10", "-10", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.SeekBack)
+                v.button_box("play", play_label, .Fixed(48.0), .Fixed(48.0), st.btn_red, Msg.PlayPause)
+                v.button_box("fwd10", "+10", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.SeekFwd)
+                v.button_box("next", "Next", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.Next)
+            }
+            v.spacer("psp2", .Fill, .Fill)
+            v.row("pright", ui.Box { gap: 0.0, align: .Center }) { mut v =>
+                v.button_box("lyricsbtn", "Lirik", .Fixed(96.0), .Fixed(48.0), if s.page == Page.Lyrics { st.btn_bar_on } else { st.btn_bar }, Msg.ToggleLyrics)
+                v.spacer("rs", .Fixed(22.0), .Fixed(1.0))
+                v.button_box("queuebtn", "Antrean ^", .Fixed(140.0), .Fixed(48.0), if s.queue_open { st.btn_bar_on } else { st.btn_bar }, Msg.ToggleQueue)
+            }
+        }
+        v.row("progressrow", ui.Box { h: .Fixed(16.0), gap: 0.0, align: .Center }) { mut v =>
+            v.spacer("prl", .Fill, .Fill)
+            v.text_box("pos", bloodwave.track.fmt_ms(pos), .Fixed(40.0), .Fixed(16.0), st.txt_time)
+            v.spacer("prg1", .Fixed(12.0), .Fixed(1.0))
+            v.canvas("progress", ui.Size { w: 456.0, h: 8.0 }, |mut c, _| { bw_paint_progress(mut c, fill_end) })
+            v.spacer("prg2", .Fixed(12.0), .Fixed(1.0))
+            v.text_box("dur", bloodwave.track.fmt_ms(dur), .Fixed(40.0), .Fixed(16.0), st.txt_time)
+            v.spacer("prr", .Fill, .Fill)
+        }
+    }
+}
+
+fn bw_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    match s.page {
+        .Home => bw_home(s, mut v, st),
+        .SearchPage => bw_search(s, mut v, st),
+        .Library => bw_library(s, mut v, st),
+        .LocalSongs => bw_local(s, mut v, st),
+        .Recent => bw_recent(s, mut v, st),
+        .Liked => bw_liked(s, mut v, st),
+        .Lyrics => bw_lyrics(s, mut v, st),
+        .Artist => bw_artist(s, mut v, st),
+        .Album => bw_album(s, mut v, st),
+        .Playlist => bw_playlist(s, mut v, st),
+        .Settings => bw_settings(s, mut v, st),
+        .Recap => bw_recap(s, mut v, st),
+    }
+}

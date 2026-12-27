@@ -25,7 +25,7 @@ build_app() {
   xcrun --sdk "$sdk" clang -target "$target" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -fobjc-arc -fblocks -O2 -I"$libdir" platforms/ios/main.m "$libdir/libbloodwave.a" \
     -Wl,-dead_strip -framework CoreGraphics -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework AVFoundation \
-    -framework CoreMedia -framework AudioToolbox -framework CoreAudio -framework Security \
+    -framework CoreMedia -framework AudioToolbox -framework CoreAudio -framework Security -framework QuartzCore \
     -o "$app/BloodWave"
   plutil -lint "$app/Info.plist"
   lipo "$app/BloodWave" -verify_arch arm64

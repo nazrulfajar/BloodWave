@@ -1,0 +1,429 @@
+namespace bloodwave
+
+// Token & style bersama, widget kecil, dan helper agregasi tracks.
+
+// Token warna BloodWave (DESIGN.md / FigCraft "04 / Panduan BloodWave").
+
+fn bw_red() -> ui.Color { ui.Color.srgb(220u8, 31u8, 58u8, 1.0) }
+
+fn bw_accent() -> ui.Color { ui.Color.srgb(255u8, 113u8, 132u8, 1.0) }
+
+fn bw_canvas() -> ui.Color { ui.Color.srgb(14u8, 14u8, 14u8, 1.0) }
+
+fn bw_bar() -> ui.Color { ui.Color.srgb(25u8, 24u8, 26u8, 1.0) }
+
+fn bw_surface() -> ui.Color { ui.Color.srgb(34u8, 33u8, 36u8, 1.0) }
+
+fn bw_control() -> ui.Color { ui.Color.srgb(48u8, 45u8, 49u8, 1.0) }
+
+fn bw_text() -> ui.Color { ui.Color.srgb(250u8, 248u8, 248u8, 1.0) }
+
+fn bw_muted() -> ui.Color { ui.Color.srgb(189u8, 185u8, 188u8, 1.0) }
+
+fn bw_faint() -> ui.Color { ui.Color.srgb(201u8, 185u8, 189u8, 1.0) }
+
+fn bw_hero() -> ui.Color { ui.Color.srgb(94u8, 20u8, 36u8, 1.0) }
+
+fn bw_nav_on_bg() -> ui.Color { ui.Color.srgb(57u8, 32u8, 39u8, 1.0) }
+
+fn bw_sun() -> ui.Color { ui.Color.srgb(255u8, 138u8, 92u8, 1.0) }
+
+fn bw_border() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.13) }
+
+fn bw_border_soft() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) }
+
+fn bw_track() -> ui.Color { ui.Color.srgb(82u8, 75u8, 79u8, 1.0) }
+
+fn bw_glow_a() -> ui.Color { ui.Color.srgb(57u8, 17u8, 24u8, 1.0) }
+
+fn bw_glow_b() -> ui.Color { ui.Color.srgb(32u8, 16u8, 20u8, 1.0) }
+
+fn bw_glow_c() -> ui.Color { ui.Color.srgb(14u8, 14u8, 14u8, 1.0) }
+
+@derive(Copy)
+struct DesignStyles {
+    pub canvas_bg: ui.StyleId,
+    pub bar_bg: ui.StyleId,
+    pub panel: ui.StyleId,
+    pub queue_bg: ui.StyleId,
+    pub player_bg: ui.StyleId,
+    pub hero_red: ui.StyleId,
+    pub cover_sm: ui.StyleId,
+    pub cover_md: ui.StyleId,
+    pub cover_lg: ui.StyleId,
+    pub cover_hero: ui.StyleId,
+    pub nav_on: ui.StyleId,
+    pub nav_off: ui.StyleId,
+    pub chip_on: ui.StyleId,
+    pub chip_off: ui.StyleId,
+    pub btn_red: ui.StyleId,
+    pub btn_ghost: ui.StyleId,
+    pub btn_ghost_on: ui.StyleId,
+    pub field: ui.StyleId,
+    pub toggle_on: ui.StyleId,
+    pub toggle_off: ui.StyleId,
+    pub knob: ui.StyleId,
+    pub txt_page: ui.StyleId,
+    pub txt_section: ui.StyleId,
+    pub txt_section24: ui.StyleId,
+    pub txt_card: ui.StyleId,
+    pub txt_card_on: ui.StyleId,
+    pub txt_white16: ui.StyleId,
+    pub txt_muted14: ui.StyleId,
+    pub txt_muted13: ui.StyleId,
+    pub txt_muted16: ui.StyleId,
+    pub txt_accent15: ui.StyleId,
+    pub txt_accent14: ui.StyleId,
+    pub txt_accent13: ui.StyleId,
+    pub txt_nav: ui.StyleId,
+    pub txt_nav_on: ui.StyleId,
+    pub txt_brand: ui.StyleId,
+    pub txt_mark: ui.StyleId,
+    pub txt_hero_name: ui.StyleId,
+    pub txt_big36: ui.StyleId,
+    pub txt_number: ui.StyleId,
+    pub txt_time: ui.StyleId,
+    pub txt_lyric: ui.StyleId,
+    pub txt_lyric_now: ui.StyleId,
+    pub txt_lyric_big: ui.StyleId,
+    pub txt_lyric_big_now: ui.StyleId,
+    pub letter_sm: ui.StyleId,
+    pub letter_md: ui.StyleId,
+    pub letter_lg: ui.StyleId,
+    pub letter_hero: ui.StyleId,
+    pub txt_sun: ui.StyleId,
+    pub glow_top: ui.StyleId,
+    pub glow_bot: ui.StyleId,
+    pub divider: ui.StyleId,
+    pub nav_ind: ui.StyleId,
+    pub btn_flat: ui.StyleId,
+    pub btn_bar: ui.StyleId,
+    pub btn_bar_on: ui.StyleId,
+    pub btn_bare: ui.StyleId,
+    pub cover_xs: ui.StyleId,
+    pub txt_bar_title: ui.StyleId,
+    pub count_badge: ui.StyleId,
+    pub txt_badge: ui.StyleId,
+}
+
+fn bw_styles(mut v: ui.View<Msg>) -> DesignStyles {
+    DesignStyles {
+        canvas_bg: v.style(ui.Style { bg: .Some(bw_canvas()) }),
+        bar_bg: v.style(ui.Style { bg: .Some(bw_bar()) }),
+        panel: v.style(ui.Style { bg: .Some(bw_surface()), radius: 16.0, pad: ui.Insets.all(16.0), clip_children: true }),
+        queue_bg: v.style(ui.Style { bg: .Some(bw_bar()), pad: ui.Insets.all(18.0) }),
+        player_bg: v.style(ui.Style { bg: .Some(bw_surface()), radius: 30.0, border_w: 1.0, border: .Some(bw_border()), pad: ui.Insets { left: 20.0, top: 7.0, right: 20.0, bottom: 7.0 } }),
+        hero_red: v.style(ui.Style { bg: .Some(bw_hero()), radius: 18.0, pad: ui.Insets.all(24.0), clip_children: true }),
+        cover_sm: v.style(ui.Style { bg: .Some(bw_control()), radius: 10.0, clip_children: true }),
+        cover_md: v.style(ui.Style { bg: .Some(bw_control()), radius: 12.0, clip_children: true }),
+        cover_lg: v.style(ui.Style { bg: .Some(bw_control()), radius: 16.0, clip_children: true }),
+        cover_hero: v.style(ui.Style { bg: .Some(bw_control()), radius: 20.0, clip_children: true }),
+        cover_xs: v.style(ui.Style { bg: .Some(bw_control()), radius: 7.0, clip_children: true }),
+        glow_top: v.style(ui.Style { gradient: .Some(ui.Gradient { from: bw_glow_a(), to: bw_glow_b(), vertical: true }) }),
+        glow_bot: v.style(ui.Style { gradient: .Some(ui.Gradient { from: bw_glow_b(), to: bw_glow_c(), vertical: true }) }),
+        divider: v.style(ui.Style { bg: .Some(bw_border_soft()) }),
+        nav_ind: v.style(ui.Style { bg: .Some(bw_red()), radius: 1.5 }),
+        btn_flat: v.style(ui.Style { bg: .Some(bw_surface()), radius: 24.0, color: .Some(bw_text()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }),
+        btn_bar: v.style(ui.Style { bg: .Some(bw_surface()), radius: 24.0, color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }),
+        btn_bar_on: v.style(ui.Style { bg: .Some(bw_surface()), radius: 24.0, color: .Some(bw_accent()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        btn_bare: v.style(ui.Style { bg: .Some(bw_canvas()), radius: 20.0, color: .Some(bw_muted()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        txt_bar_title: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) }),
+        count_badge: v.style(ui.Style { bg: .Some(bw_control()), radius: 12.0 }),
+        txt_badge: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM), text_align: .Some(.Center) }),
+        nav_on: v.style(ui.Style { bg: .Some(bw_nav_on_bg()), radius: 13.0 }),
+        nav_off: v.style(ui.Style { bg: .Some(bw_bar()), radius: 13.0 }),
+        chip_on: v.style(ui.Style { bg: .Some(bw_red()), radius: 11.0, color: .Some(bw_text()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }),
+        chip_off: v.style(ui.Style { bg: .Some(bw_surface()), radius: 11.0, color: .Some(bw_text()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }),
+        btn_red: v.style(ui.Style { bg: .Some(bw_red()), radius: 24.0, color: .Some(bw_text()), font: ui.Font.sized(15.0, ui.FACE_BOLD) }),
+        btn_ghost: v.style(ui.Style { bg: .Some(bw_control()), radius: 12.0, color: .Some(bw_text()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) }),
+        btn_ghost_on: v.style(ui.Style { bg: .Some(bw_surface()), radius: 12.0, color: .Some(bw_accent()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }),
+        field: v.style(ui.Style { bg: .Some(bw_control()), radius: 24.0, border_w: 1.0, border: .Some(bw_border()), pad: ui.Insets.xy(18.0, 8.0), color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_REGULAR) }),
+        toggle_on: v.style(ui.Style { bg: .Some(bw_red()), radius: 13.0 }),
+        toggle_off: v.style(ui.Style { bg: .Some(bw_control()), radius: 13.0 }),
+        knob: v.style(ui.Style { bg: .Some(bw_text()), radius: 10.0 }),
+        txt_page: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(34.0, ui.FACE_BOLD) }),
+        txt_section: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(26.0, ui.FACE_BOLD) }),
+        txt_section24: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(24.0, ui.FACE_BOLD) }),
+        txt_card: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        txt_card_on: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        txt_white16: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_REGULAR) }),
+        txt_muted14: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }),
+        txt_muted13: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }),
+        txt_muted16: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(16.0, ui.FACE_REGULAR) }),
+        txt_accent15: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) }),
+        txt_accent14: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }),
+        txt_accent13: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }),
+        txt_nav: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }),
+        txt_nav_on: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        txt_brand: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD) }),
+        txt_mark: v.style(ui.Style { color: .Some(bw_red()), font: ui.Font.sized(20.0, ui.FACE_BOLD) }),
+        txt_hero_name: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(48.0, ui.FACE_BOLD) }),
+        txt_big36: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(36.0, ui.FACE_BOLD) }),
+        txt_number: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(80.0, ui.FACE_BOLD) }),
+        txt_time: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO) }),
+        txt_lyric: v.style(ui.Style { color: .Some(bw_faint()), font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) }),
+        txt_lyric_now: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(28.0, ui.FACE_BOLD) }),
+        txt_lyric_big: v.style(ui.Style { color: .Some(bw_faint()), font: ui.Font.sized(34.0, ui.FACE_SEMIBOLD) }),
+        txt_lyric_big_now: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(34.0, ui.FACE_BOLD) }),
+        letter_sm: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(20.0, ui.FACE_BOLD) }),
+        letter_md: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(24.0, ui.FACE_BOLD) }),
+        letter_lg: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(44.0, ui.FACE_BOLD) }),
+        letter_hero: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(84.0, ui.FACE_BOLD) }),
+        txt_sun: v.style(ui.Style { color: .Some(bw_sun()), font: ui.Font.sized(44.0, ui.FACE_BOLD) }),
+    }
+}
+
+fn bw_num2(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+fn bw_initial(title: str) -> str {
+    if title.is_empty() { "?" } else { title[0..1].clone() }
+}
+
+fn bw_cur_title(s: State) -> str {
+    match s.player.current() {
+        .Some(tr) => tr.title,
+        .None => "",
+    }
+}
+
+fn bw_cur_artist(s: State) -> str {
+    match s.player.current() {
+        .Some(tr) => tr.artist,
+        .None => "",
+    }
+}
+
+fn bw_cur_album(s: State) -> str {
+    match s.player.current() {
+        .Some(tr) => tr.album,
+        .None => "",
+    }
+}
+
+fn bw_total_ms(tracks: Vec<bloodwave.track.Track>) -> u64 {
+    let total = 0u64
+    for i in 0..tracks.len() {
+        total += track_at(tracks, i).duration_ms
+    }
+    total
+}
+
+fn bw_count_artist(tracks: Vec<bloodwave.track.Track>, artist: str) -> u64 {
+    let n = 0u64
+    for i in 0..tracks.len() {
+        if track_at(tracks, i).artist == artist {
+            n += 1
+        }
+    }
+    n
+}
+
+fn bw_count_album(tracks: Vec<bloodwave.track.Track>, album: str) -> u64 {
+    let n = 0u64
+    for i in 0..tracks.len() {
+        if track_at(tracks, i).album == album {
+            n += 1
+        }
+    }
+    n
+}
+
+fn bw_album_total(tracks: Vec<bloodwave.track.Track>, album: str) -> u64 {
+    let total = 0u64
+    for i in 0..tracks.len() {
+        let tr = track_at(tracks, i)
+        if tr.album == album {
+            total += tr.duration_ms
+        }
+    }
+    total
+}
+
+fn bw_seen_before(tracks: Vec<bloodwave.track.Track>, ix: u64, kind: u64) -> bool {
+    let me = track_at(tracks, ix)
+    let dup = false
+    for j in 0..ix {
+        let other = track_at(tracks, j)
+        if kind == 0 {
+            if other.artist == me.artist {
+                dup = true
+            }
+        } else if other.album == me.album {
+            dup = true
+        }
+    }
+    dup
+}
+
+fn bw_distinct_count(tracks: Vec<bloodwave.track.Track>, kind: u64) -> u64 {
+    let n = 0u64
+    for i in 0..tracks.len() {
+        let tr = track_at(tracks, i)
+        let key_ok = if kind == 0 { !tr.artist.is_empty() } else { !tr.album.is_empty() }
+        if key_ok && !bw_seen_before(tracks, i, kind) {
+            n += 1
+        }
+    }
+    n
+}
+
+fn bw_best_artist(tracks: Vec<bloodwave.track.Track>) -> (str, u64) {
+    let best_name = ""
+    let best_ms = 0u64
+    for i in 0..tracks.len() {
+        if !bw_seen_before(tracks, i, 0) {
+            let tr = track_at(tracks, i)
+            let total = 0u64
+            for j in 0..tracks.len() {
+                let o = track_at(tracks, j)
+                if o.artist == tr.artist {
+                    total += o.duration_ms
+                }
+            }
+            if total > best_ms {
+                best_name = tr.artist.clone()
+                best_ms = total
+            }
+        }
+    }
+    (best_name, best_ms)
+}
+
+fn bw_best_album(tracks: Vec<bloodwave.track.Track>) -> (str, u64) {
+    let best_name = ""
+    let best_ms = 0u64
+    for i in 0..tracks.len() {
+        let tr = track_at(tracks, i)
+        if !tr.album.is_empty() && !bw_seen_before(tracks, i, 1) {
+            let total = bw_album_total(tracks, tr.album.clone())
+            if total > best_ms {
+                best_name = tr.album.clone()
+                best_ms = total
+            }
+        }
+    }
+    (best_name, best_ms)
+}
+
+fn bw_top_idx(tracks: Vec<bloodwave.track.Track>, a: u64, b: u64, c: u64) -> u64 {
+    let best = std.u64.MAX
+    let best_ms = 0u64
+    let found = false
+    for i in 0..tracks.len() {
+        if i != a && i != b && i != c {
+            let d = track_at(tracks, i).duration_ms
+            if !found || d > best_ms {
+                best = i
+                best_ms = d
+                found = true
+            }
+        }
+    }
+    best
+}
+
+fn bw_cover(mut v: ui.View<Msg>, key: str, title: str, size: f32, text_h: f32, box_st: ui.StyleId, letter_st: ui.StyleId) {
+    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: box_st }) { mut v =>
+        v.spacer("t", .Fill, .Fill)
+        v.row("m", ui.Box { align: .Center }) { mut v =>
+            v.spacer("l", .Fill, .Fill)
+            v.text_box("ch", bw_initial(title), .Fixed(size * 0.6), .Fixed(text_h), letter_st)
+            v.spacer("r", .Fill, .Fill)
+        }
+        v.spacer("b", .Fill, .Fill)
+    }
+}
+
+fn bw_track_row(mut v: ui.View<Msg>, st: DesignStyles, ix: u64, tr: bloodwave.track.Track, current: bool) {
+    v.row_ix(ix, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center }) { mut v =>
+        v.on_click(Msg.TrackPicked(ix))
+        v.text_box("num", bw_num2(ix + 1), .Fixed(28.0), .Fixed(18.0), if current { st.txt_accent13 } else { st.txt_muted13 })
+        bw_cover(mut v, "cover", tr.title.clone(), 40.0, 24.0, st.cover_sm, st.letter_sm)
+        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+            v.text_box("title", tr.title.clone(), .Fill, .Fixed(20.0), if current { st.txt_card_on } else { st.txt_card })
+            v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+        }
+        if current {
+            v.text_box("playing", "Diputar", .Fixed(64.0), .Fixed(18.0), st.txt_accent14)
+        }
+        v.text_box("dur", bloodwave.track.fmt_ms(tr.duration_ms), .Fixed(48.0), .Fixed(18.0), st.txt_muted13)
+    }
+}
+
+fn bw_quick_row(mut v: ui.View<Msg>, st: DesignStyles, ix: u64, tr: bloodwave.track.Track, current: bool) {
+    v.row_ix(ix, ui.Box { h: .Fixed(60.0), gap: 15.0, align: .Center }) { mut v =>
+        v.on_click(Msg.TrackPicked(ix))
+        bw_cover(mut v, "cover", tr.title.clone(), 48.0, 26.0, st.cover_xs, st.letter_sm)
+        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+            v.text_box("title", tr.title.clone(), .Fill, .Fixed(20.0), if current { st.txt_card_on } else { st.txt_card })
+            v.text_box("detail", "${tr.artist}  ·  ${bloodwave.track.fmt_ms(tr.duration_ms)}", .Fill, .Fixed(18.0), st.txt_muted14)
+        }
+        v.button_box("menu", "...", .Fixed(32.0), .Fixed(44.0), st.btn_bare, Msg.TrackMenu(ix))
+    }
+}
+
+fn bw_empty(mut v: ui.View<Msg>, st: DesignStyles, title: str, detail: str) {
+    v.col("empty", ui.Box { gap: 8.0 }) { mut v =>
+        v.text_box("etitle", title, .Fill, .Fixed(36.0), st.txt_section)
+        v.text_box("edetail", detail, .Fill, .Fixed(22.0), st.txt_muted14)
+        v.spacer("egap", .Fill, .Fixed(6.0))
+        v.row("eactions", ui.Box { gap: 12.0 }) { mut v =>
+            v.button_box("gosearch", "Cari lagu", .Fixed(132.0), .Fixed(48.0), st.btn_red, Msg.Navigate(Page.SearchPage))
+            v.button_box("goopen", "Buka file", .Fixed(132.0), .Fixed(48.0), st.btn_ghost, Msg.Navigate(Page.LocalSongs))
+        }
+    }
+}
+
+fn bw_recap_card(mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("recapcard", ui.Box { style: st.hero_red, h: .Fixed(210.0), gap: 8.0 }) { mut v =>
+        v.on_click(Msg.Navigate(Page.Recap))
+        v.row("rtop", ui.Box { align: .Center }) { mut v =>
+            v.col("rtext", ui.Box { gap: 6.0 }) { mut v =>
+                v.text_box("rtitle", "Rekap 2026", .Fixed(280.0), .Fixed(48.0), st.txt_big36)
+                v.text_box("rsub", "Musikmu tahun ini", .Fixed(280.0), .Fixed(20.0), st.txt_muted14)
+            }
+            v.spacer("rsp", .Fill, .Fill)
+            v.text_box("rsun", "2026", .Fixed(150.0), .Fixed(52.0), st.txt_sun)
+        }
+        v.spacer("rmid", .Fill, .Fill)
+        v.text_box("rgo", "Lihat rekap  >", .Fixed(160.0), .Fixed(20.0), st.txt_accent15)
+    }
+}
+
+fn bw_nav_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, target: Page, active: bool) {
+    let row_st = if active { st.nav_on } else { st.nav_off }
+    let txt_st = if active { st.txt_nav_on } else { st.txt_nav }
+    v.row(key, ui.Box { h: .Fixed(48.0), style: row_st, align: .Center, gap: 14.0 }) { mut v =>
+        v.on_click(Msg.Navigate(target))
+        if active {
+            v.col("ind", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: st.nav_ind }, |mut _v| {})
+        } else {
+            v.spacer("ind", .Fixed(3.0), .Fixed(20.0))
+        }
+        v.spacer("lblpad", .Fixed(35.0), .Fixed(1.0))
+        v.text_box("label", label, .Fill, .Fixed(22.0), txt_st)
+    }
+}
+
+fn bw_lib_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, detail: str, target: Page) {
+    v.row(key, ui.Box { h: .Fixed(54.0), align: .Center, gap: 12.0 }) { mut v =>
+        v.on_click(Msg.Navigate(target))
+        v.text_box("label", label, .Fill, .Fixed(22.0), st.txt_card)
+        v.text_box("detail", detail, .Fixed(190.0), .Fixed(20.0), st.txt_muted14)
+        v.text_box("go", ">", .Fixed(24.0), .Fixed(22.0), st.txt_accent15)
+    }
+}
+
+fn bw_switch_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, on: bool, ix: u64) {
+    v.row(key, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fill, .Fixed(22.0), st.txt_white16)
+        v.stack("sw", ui.Box { w: .Fixed(52.0), h: .Fixed(28.0), align: .Center }) { mut v =>
+            v.col("track", ui.Box { style: if on { st.toggle_on } else { st.toggle_off }, w: .Fixed(48.0), h: .Fixed(26.0) }, |mut _v| {})
+            v.col("knob", ui.Box { style: st.knob, w: .Fixed(20.0), h: .Fixed(20.0) }, |mut _v| {})
+            v.button_box("hit", "", .Fill, .Fill, ui.StyleId.none(), Msg.SwitchSetting(ix))
+            v.describe_switch(on)
+        }
+    }
+}

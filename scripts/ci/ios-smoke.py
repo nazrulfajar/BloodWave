@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import time
 
 
 def sim(*args, **kwargs):
@@ -19,6 +20,11 @@ uid = phone["udid"]
 try:
     sim("bootstatus", uid, "-b", timeout=240)
     sim("install", uid, sys.argv[1])
+    sim("launch", uid, "com.nazrulfajar.bloodwave", timeout=60,
+        stdout=subprocess.DEVNULL)
+    time.sleep(3)
+    sim("io", uid, "screenshot", "ui-mobile-home-ios.png")
+    sim("terminate", uid, "com.nazrulfajar.bloodwave")
     outcome = sim("launch", "--console", uid, "com.nazrulfajar.bloodwave", "--smoke",
                   timeout=90, stdout=subprocess.PIPE, text=True)
     print(outcome.stdout)
