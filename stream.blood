@@ -549,7 +549,7 @@ pub fn compare_best_lag(a: Vec<u8>, b: Vec<u8>) -> (u64, u64, u64, i64) {
         let rstart = if lag < 0 { -lag } else { 0i64 }
         let nb_lag2 = nb - lag
         let rstop = if nb_lag2 < na { nb_lag2 } else { na }
-        let mut sum2 = 0u64
+        let sum2 = 0u64
         let _done2 = loop (idx: u64 = 0) {
             let pos = rstart + idx.to_i64() * 4
             if pos >= rstop {
