@@ -23,3 +23,17 @@ test "compare_pcm16 measures sample differences" {
     assert over == 0
     assert n == 3
 }
+
+test "resolver falls back to HLS when Opus is absent" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, "{\"streamingData\":{\"hlsManifestUrl\":\"https://example.com/live.m3u8\"}}")
+        let info = resolve_audio("demo")?
+        match info {
+            .Some(i) => {
+                assert i.kind == 1
+                assert i.manifest_url == "https://example.com/live.m3u8"
+            }
+            .None => assert false,
+        }
+    }
+}

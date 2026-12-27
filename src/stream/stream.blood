@@ -7,8 +7,12 @@ pub fn load_stream_pcm(video_id: str) -> Option<bloodwave.audiofile.PcmSource> n
         .Some(i) => i,
         .None => return .None,
     }
+    load_resolved(info)?
+}
+
+fn load_resolved(info: StreamInfo) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwOpus, BwAac } fails { http.ClientError, http.InvalidHeader } {
     if info.kind == 1 {
-        return load_hls_pcm(info.manifest_url.clone())?
+        return load_hls_pcm(info.manifest_url)?
     }
     let bytes_opt = download(info.url, 67108864)?
     let bytes = match bytes_opt {
@@ -37,7 +41,7 @@ pub fn decode_hls_segment(seg_url: str) -> Option<bloodwave.audiofile.PcmSource>
 }
 
 pub fn load_hls_pcm(manifest_url: str) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwAac } fails { http.ClientError, http.InvalidHeader } {
-    let playlist = match fetch_hls_playlist(manifest_url.clone()) {
+    let playlist = match fetch_hls_playlist(manifest_url) {
         .Some(p) => p,
         .None => return .None,
     }
@@ -58,21 +62,6 @@ pub fn load_hls_pcm(manifest_url: str) -> Option<bloodwave.audiofile.PcmSource> 
     decode_aac_ts(ts_bytes)
 }
 
-fn write_all(device: u64, data: Vec<u8>) -> bool needs { bloodwave.audioengine.BwAudio } {
-    let total = data.len()
-    loop (pos: u64 = 0) {
-        if pos >= total {
-            break true
-        }
-        let end = if pos + 65536 < total { pos + 65536 } else { total }
-        let chunk = data.slice(pos, end)
-        if bloodwave.audioengine.BwAudio.write(device, chunk) < 0 {
-            break false
-        }
-        continue(end)
-    }
-}
-
 /// Plays a stream end to end. Progressive Opus plays once; HLS
 /// (VOD or live) keeps fetching and playing new segments until
 /// ENDLIST. Each live segment gets a fresh AAC decoder session, so
@@ -84,7 +73,7 @@ pub fn play_live(video_id: str) -> i64 needs { http.Client, BwOpus, BwAac, blood
         .None => return -2,
     }
     if info.kind == 0 {
-        let src = match try { load_stream_pcm(video_id)? } catch { e => return -3 } {
+        let src = match try { load_resolved(info)? } catch { e => return -3 } {
             .Some(s) => s,
             .None => return -4,
         }
@@ -94,10 +83,20 @@ pub fn play_live(video_id: str) -> i64 needs { http.Client, BwOpus, BwAac, blood
     }
     let manifest_url = info.manifest_url.clone()
     let device = 0u64
+    let result = play_segments(manifest_url, mut device)
+    if device != 0 {
+        bloodwave.audioengine.BwAudio.close(device)
+    }
+    result
+}
+
+fn play_segments(manifest_url: str, mut device: u64) -> i64 needs { http.Client, BwAac, bloodwave.audioengine.BwAudio, std.tasks.Tasks } {
+    let rate = 0u64
+    let channels = 0u64
     let processed_seq = 0u64
     let started = false
     loop (round: u64 = 0) {
-        let playlist = match fetch_hls_playlist(manifest_url.clone()) {
+        let playlist = match fetch_hls_playlist(manifest_url) {
             .Some(p) => p,
             .None => {
                 let _slept = try { std.tasks.sleep(std.time.millis(2000))? } catch { e => return -5 }
@@ -119,27 +118,30 @@ pub fn play_live(video_id: str) -> i64 needs { http.Client, BwOpus, BwAac, blood
                 match decode_hls_segment(seg_url) {
                     .Some(src) => {
                         if device == 0 {
+                            rate = src.sample_rate
+                            channels = src.channels
                             let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, 0, mut device)
                             if rc != 0 {
                                 return -8
                             }
                         }
-                        if write_all(device, src.data) == false {
+                        if src.sample_rate != rate || src.channels != channels {
+                            return -8
+                        }
+                        let eng = bloodwave.audioengine.Engine.new(src)
+                        if eng.write_to(device) != 0 {
                             return -9
                         }
                         progressed = true
                     }
-                    .None => {}
+                    .None => return -7,
                 }
                 processed_seq = seq + 1
                 started = true
             }
         }
         if playlist.endlist {
-            if device != 0 {
-                bloodwave.audioengine.BwAudio.close(device)
-            }
-            return 0
+            return if started { 0 } else { -7 }
         }
         if !progressed {
             let _slept = try { std.tasks.sleep(std.time.millis(2000))? } catch { e => return -5 }

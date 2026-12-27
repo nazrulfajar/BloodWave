@@ -8,3 +8,17 @@ test "hash distinguishes different audio" {
     assert hash_bytes([1, 2, 3]) != hash_bytes([1, 2, 4])
     assert hash_bytes([1, 2, 3]) == hash_bytes([1, 2, 3])
 }
+
+test "output chunks never split an interleaved frame" {
+    assert chunk_bytes(0) == 0
+    assert chunk_bytes(6) == 65532
+    for channels in 1..9u64 {
+        for width in 2..5u64 {
+            let fb = channels * width
+            let n = chunk_bytes(fb)
+            assert n > 0 && n <= 65536
+            assert n % fb == 0
+            assert n + fb > 65536
+        }
+    }
+}

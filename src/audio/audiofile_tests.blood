@@ -17,3 +17,19 @@ test "wav parser rejects garbage" {
     assert parse_wav([]) == .None
     assert parse_wav([82, 73, 70, 70]) == .None
 }
+
+test "rejects a truncated data chunk and incomplete PCM frames" {
+    let wav = demo_wav()
+    assert parse_wav(wav.slice(0, wav.len() - 4).to_vec()) == .None
+    wav[40] = 15
+    assert parse_wav(wav) == .None
+}
+
+test "rejects invalid block alignment and zero bit depth" {
+    let wav = demo_wav()
+    wav[32] = 3
+    assert parse_wav(wav) == .None
+    wav[32] = 4
+    wav[34] = 0
+    assert parse_wav(wav) == .None
+}

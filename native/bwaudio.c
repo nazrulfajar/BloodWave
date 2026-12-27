@@ -417,9 +417,10 @@ int64_t bw_audio_write(uint64_t handle_u, const uint8_t *data, uint64_t len_u) {
     BwAudio *a = (BwAudio *)(uintptr_t)handle_u;
     if (!a || !data || len_u == 0) return -1;
     size_t len = (size_t)len_u;
+    size_t frame_bytes = a->channels * (a->bits / 8);
+    if (!frame_bytes || len % frame_bytes != 0) return -1;
 
 #if defined(_WIN32)
-    size_t frame_bytes = a->channels * (a->bits / 8);
     size_t off = 0;
     while (off < len) {
         UINT32 padding = 0;
@@ -431,7 +432,7 @@ int64_t bw_audio_write(uint64_t handle_u, const uint8_t *data, uint64_t len_u) {
         size_t max_bytes = (size_t)avail * frame_bytes;
         if (can > max_bytes) can = max_bytes;
         uint32_t frames = (uint32_t)(can / frame_bytes);
-        if (frames == 0) { Sleep(5); continue; }
+        if (frames == 0) return -1;
         uint8_t *dst = NULL;
         hr = a->render->lpVtbl->GetBuffer(a->render, frames, &dst);
         if (FAILED(hr) || !dst) return -3;
@@ -443,7 +444,6 @@ int64_t bw_audio_write(uint64_t handle_u, const uint8_t *data, uint64_t len_u) {
     return (int64_t)len;
 
 #elif defined(__linux__) && !defined(__ANDROID__) && !defined(__APPLE__)
-    size_t frame_bytes = a->channels * (a->bits / 8);
     size_t frames_total = len / frame_bytes;
     size_t done = 0;
     while (done < frames_total) {
@@ -453,6 +453,7 @@ int64_t bw_audio_write(uint64_t handle_u, const uint8_t *data, uint64_t len_u) {
             if (written < 0) return -2;
             continue;
         }
+        if (written == 0) return -2;
         done += (size_t)written;
     }
     return (int64_t)len;

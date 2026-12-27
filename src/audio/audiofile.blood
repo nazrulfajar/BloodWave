@@ -52,6 +52,7 @@ pub fn parse_wav(data: Vec<u8>) -> Option<PcmSource> {
     let channels = 0u64
     let sample_rate = 0u64
     let bits = 0u64
+    let block_align = 0u64
     let data_start = 0u64
     let data_len = 0u64
     let have_fmt = false
@@ -63,11 +64,15 @@ pub fn parse_wav(data: Vec<u8>) -> Option<PcmSource> {
         }
         let size = u32le_at(data, pos + 4)
         let body = pos + 8
+        if size > data.len() - body {
+            return .None
+        }
         if tag_at(data, pos, "fmt ") {
             if size >= 16 && body + 16 <= data.len() {
                 fmt_tag = u16le_at(data, body)
                 channels = u16le_at(data, body + 2)
                 sample_rate = u32le_at(data, body + 4)
+                block_align = u16le_at(data, body + 12)
                 bits = u16le_at(data, body + 14)
                 if fmt_tag == 65534 && size >= 40 && body + 40 <= data.len() {
                     fmt_tag = u16le_at(data, body + 24)
@@ -76,8 +81,7 @@ pub fn parse_wav(data: Vec<u8>) -> Option<PcmSource> {
             }
         } else if tag_at(data, pos, "data") {
             data_start = body
-            let avail = data.len() - body
-            data_len = if size < avail { size } else { avail }
+            data_len = size
             have_data = true
         }
         pos += 8 + size + (size % 2)
@@ -88,6 +92,13 @@ pub fn parse_wav(data: Vec<u8>) -> Option<PcmSource> {
     }
     let is_float = fmt_tag == 3
     if fmt_tag != 1 && !is_float {
+        return .None
+    }
+    if (is_float && bits != 32) || (bits != 16 && bits != 24 && bits != 32) {
+        return .None
+    }
+    let frame_bytes = channels * (bits / 8)
+    if block_align != frame_bytes || data_len == 0 || data_len % frame_bytes != 0 {
         return .None
     }
     let bytes: Vec<u8> = []

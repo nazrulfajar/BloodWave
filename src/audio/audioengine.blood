@@ -90,23 +90,38 @@ pub fn Engine.play_device(mut e: Engine) -> PlayResult needs { BwAudio } {
     }
     let backend = BwAudio.backend(handle)
     let bitperfect = BwAudio.bitperfect(handle) == 1
+    let rc = e.write_to(handle)
+    BwAudio.close(handle)
+    PlayResult { code: rc, backend: backend, bitperfect: bitperfect, bytes_written: e.position }
+}
+
+/// Round down to whole frames: 65536 is not divisible by e.g. 24-bit stereo.
+fn chunk_bytes(frame_bytes: u64) -> u64 {
+    if frame_bytes == 0 { 0 } else { (65536 / frame_bytes) * frame_bytes }
+}
+
+pub fn Engine.write_to(mut e: Engine, handle: u64) -> i64 needs { BwAudio } {
+    let fb = e.frame_bytes()
+    let step = chunk_bytes(fb)
     let total = e.source.data.len()
-    let final_result = loop (pos: u64 = e.position) {
-        if pos >= total {
-            break PlayResult { code: 0, backend: backend, bitperfect: bitperfect, bytes_written: pos }
+    if step == 0 || total % fb != 0 || e.position % fb != 0 || e.position > total {
+        return -11
+    }
+    loop (pos: u64 = e.position) {
+        if pos == total {
+            break 0
         }
-        let end = if pos + 65536 < total { pos + 65536 } else { total }
-        let chunk = e.source.data.slice(pos, end)
-        let written = BwAudio.write(handle, chunk)
+        let end = std.num.min(pos + step, total)
+        let written = BwAudio.write(handle, e.source.data.slice(pos, end))
         if written < 0 {
-            e.position = pos
-            break PlayResult { code: written, backend: backend, bitperfect: bitperfect, bytes_written: pos }
+            break written
+        }
+        if written.to_u64() != end - pos {
+            break -12
         }
         e.position = end
         continue(end)
     }
-    BwAudio.close(handle)
-    final_result
 }
 
 pub fn backend_name(id: i64) -> str {
