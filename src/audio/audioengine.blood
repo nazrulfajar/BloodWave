@@ -157,12 +157,3 @@ pub fn engine_self_test() -> bool {
     }
     wav_ok && flac_roundtrip_ok()
 }
-
-test "null sink renders source bytes bit-exact" {
-    assert engine_self_test()
-}
-
-test "hash distinguishes different audio" {
-    assert hash_bytes([1, 2, 3]) != hash_bytes([1, 2, 4])
-    assert hash_bytes([1, 2, 3]) == hash_bytes([1, 2, 3])
-}

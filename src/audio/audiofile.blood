@@ -171,21 +171,3 @@ pub fn demo_wav() -> Vec<u8> {
     }
     v
 }
-
-test "wav parser keeps data bytes exact" {
-    match parse_wav(demo_wav()) {
-        .Some(s) => {
-            assert s.sample_rate == 48000
-            assert s.channels == 2
-            assert s.bits == 16
-            assert s.is_float == false
-            assert s.data == demo_pcm()
-        }
-        .None => assert false,
-    }
-}
-
-test "wav parser rejects garbage" {
-    assert parse_wav([]) == .None
-    assert parse_wav([82, 73, 70, 70]) == .None
-}

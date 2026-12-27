@@ -1,0 +1,155 @@
+namespace bloodwave
+
+fn self_test_ok() -> bool {
+    let p = bloodwave.queue.Player.new([
+        demo_track("a", "A", "Artist", 1000),
+        demo_track("b", "B", "Artist", 1000),
+    ])
+    let lines = bloodwave.lrc.parse_lrc("[00:01.00]hello world\n[00:03.50]next\n", 10000)
+    p.advance() && bloodwave.lrc.active_index(lines, 3500) == .Some(1) && bloodwave.track.parse_duration_ms("3:45") == 225000
+}
+
+fn join_from(args: Vec<str>, start: u64) -> str {
+    let joined = ""
+    for i in start..args.len() {
+        let a = match args.get_cloned(i) {
+            .Some(s) => s,
+            .None => "",
+        }
+        if joined.is_empty() {
+            joined = a.clone()
+        } else {
+            joined = "$joined $a"
+        }
+    }
+    joined
+}
+
+fn arg_after(args: Vec<str>, flag: str) -> str {
+    loop (i: u64 = 0) {
+        if i >= args.len() {
+            break ""
+        }
+        let cur = match args.get_cloned(i) {
+            .Some(a) => a,
+            .None => "",
+        }
+        if cur == flag {
+            break join_from(args, i + 1)
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+fn arg_pair(args: Vec<str>, flag: str) -> (str, str) {
+    let first = ""
+    let second = ""
+    let _done = loop (i: u64 = 0) {
+        if i >= args.len() {
+            break i
+        }
+        let cur = match args.get_cloned(i) {
+            .Some(a) => a,
+            .None => "",
+        }
+        if cur == flag {
+            first = match args.get_cloned(i + 1) {
+                .Some(a) => a,
+                .None => "",
+            }
+            second = match args.get_cloned(i + 2) {
+                .Some(a) => a,
+                .None => "",
+            }
+            break i
+        }
+        continue(i + 1)
+    }
+    (first, second)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let args = std.os.args()
+        if args.contains("--self-test") {
+            if self_test_ok() {
+                std.sys.Stdio.write_out("bloodwave self-test ok\n")?
+                0
+            } else {
+                std.sys.Stdio.write_out("bloodwave self-test FAILED\n")?
+                1
+            }
+        } else if args.contains("--search") {
+            let q = arg_after(args, "--search")
+            let tracks = provide { http.Client.Host } { bloodwave.ytmusic.search(q)? }
+            for tr in tracks {
+                std.sys.Stdio.write_out("${tr.title} - ${tr.artist} [${tr.video_id}]\n")?
+            }
+            0
+        } else if args.contains("--resolve") {
+            let vid = arg_after(args, "--resolve")
+            let info = provide { http.Client.Host } { try { bloodwave.stream.resolve_audio(vid.clone())? } catch { e => .None } }
+            match info {
+                .Some(i) => {
+                    std.sys.Stdio.write_out("itag=${i.itag} kind=${i.kind} size=${i.size} url=${i.url} manifest=${i.manifest_url}\n")?
+                    0
+                }
+                .None => {
+                    std.sys.Stdio.write_out("no opus stream for $vid\n")?
+                    1
+                }
+            }
+        } else if args.contains("--play-url") {
+            let vid = arg_after(args, "--play-url")
+            let r = provide { http.Client.Host, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
+                match try { bloodwave.stream.load_stream_pcm(vid.clone())? } catch { e => .None } {
+                    .Some(src) => {
+                        let eng = bloodwave.audioengine.Engine.new(src)
+                        eng.play_device()
+                    }
+                    .None => bloodwave.audioengine.PlayResult { code: -11, backend: 0, bitperfect: false, bytes_written: 0 },
+                }
+            }
+            let bp = if r.bitperfect { "yes" } else { "no" }
+            std.sys.Stdio.write_out("played $vid: backend=${bloodwave.audioengine.backend_name(r.backend)} bitperfect=$bp bytes=${r.bytes_written} code=${r.code}\n")?
+            if r.code == 0 { 0 } else { 1 }
+        } else if args.contains("--play-live") {
+            let vid = arg_after(args, "--play-live")
+            let code = provide { http.Client.Host, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } { bloodwave.stream.play_live(vid) }
+            std.sys.Stdio.write_out("play-live code=$code\n")?
+            if code == 0 { 0 } else { 1 }
+        } else if args.contains("--decode-check-aac") {
+            let (ts_path, wav_path) = arg_pair(args, "--decode-check-aac")
+            let (maxdiff, over, frames, lag) = provide { std.sys.Host, bloodwave.stream.BwAac } { bloodwave.stream.decode_check_aac(ts_path, wav_path) }
+            std.sys.Stdio.write_out("decode-check-aac frames=$frames maxdiff=${maxdiff} over2=$over lag=$lag\n")?
+            if frames > 0 && maxdiff <= 128 { 0 } else { 1 }
+        } else if args.contains("--decode-check") {
+            let (webm_path, wav_path) = arg_pair(args, "--decode-check")
+            let (maxdiff, over, frames) = provide { std.sys.Host, bloodwave.stream.BwOpus } { bloodwave.stream.decode_check(webm_path, wav_path) }
+            std.sys.Stdio.write_out("decode-check frames=$frames maxdiff=${maxdiff} over2=$over\n")?
+            if frames > 0 && maxdiff <= 64 { 0 } else { 1 }
+        } else if args.contains("--engine-selftest") {
+            if bloodwave.audioengine.engine_self_test() {
+                std.sys.Stdio.write_out("bloodwave engine self-test ok (bit-exact null sink)\n")?
+                0
+            } else {
+                std.sys.Stdio.write_out("bloodwave engine self-test FAILED\n")?
+                1
+            }
+        } else if args.contains("--play") {
+            let path = arg_after(args, "--play")
+            let r = provide { std.sys.Host, bloodwave.audioengine.BwAudio } { bloodwave.audioengine.play_file(path) }
+            let bp = if r.bitperfect { "yes" } else { "no" }
+            std.sys.Stdio.write_out("played $path: backend=${bloodwave.audioengine.backend_name(r.backend)} bitperfect=$bp bytes=${r.bytes_written} code=${r.code}\n")?
+            if r.code == 0 { 0 } else { 1 }
+        } else {
+            provide { ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
+                ui.run("BloodWave", 900.0, 640.0, initial_state(), draw, on)
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => 1,
+        e => 1,
+    }
+}

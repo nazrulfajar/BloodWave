@@ -1,0 +1,7 @@
+namespace bloodwave.mobile
+
+test "mobile exports answer over the demo lines" {
+    assert bw_version_code() == 1
+    assert bw_active_line(0) == 0
+    assert bw_active_line(2500) == 1
+}

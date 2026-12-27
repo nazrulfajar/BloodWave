@@ -1,0 +1,155 @@
+namespace bloodwave.stream
+
+fn byte_at(data: Vec<u8>, i: u64) -> u8 {
+    match data.get_cloned(i) {
+        .Some(b) => b,
+        .None => 0,
+    }
+}
+
+fn s16_at(data: Vec<u8>, frame: u64) -> i64 {
+    let u = byte_at(data, frame * 2).to_u64() + byte_at(data, frame * 2 + 1).to_u64() * 256
+    if u >= 32768 {
+        u.to_i64() - 65536
+    } else {
+        u.to_i64()
+    }
+}
+
+/// Compares two s16 PCM byte strings. Returns (max abs diff,
+/// samples differing by more than 2, samples compared).
+pub fn compare_pcm16(a: Vec<u8>, b: Vec<u8>) -> (u64, u64, u64) {
+    let maxdiff = 0u64
+    let over = 0u64
+    let na = a.len() / 2
+    let nb = b.len() / 2
+    let n = if na < nb { na } else { nb }
+    for i in 0..n {
+        let av = s16_at(a, i)
+        let bv = s16_at(b, i)
+        let d = if av >= bv { av - bv } else { bv - av }
+        let du = d.to_u64()
+        if du > maxdiff {
+            maxdiff = du
+        }
+        if du > 2 {
+            over += 1
+        }
+    }
+    (maxdiff, over, n)
+}
+
+/// CI helper: decode a WebM/Opus file and compare it against a
+/// reference WAV. Returns (0, 999, 0) on any failure to load/decode.
+pub fn decode_check(webm_path: str, wav_path: str) -> (u64, u64, u64) needs { std.sys.Fs, BwOpus } {
+    let webm_bytes = try { std.sys.Fs.read(webm_path)? } catch { e => return (0, 999, 0) }
+    let wav_bytes = try { std.sys.Fs.read(wav_path)? } catch { e => return (0, 999, 0) }
+    let pcm = match decode_webm(webm_bytes) {
+        .Some(s) => s,
+        .None => return (0, 999, 0),
+    }
+    let refe = match bloodwave.audiofile.parse_wav(wav_bytes) {
+        .Some(s) => s,
+        .None => return (0, 999, 0),
+    }
+    compare_pcm16(pcm.data, refe.data)
+}
+
+fn abs_i64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+/// Like compare_pcm16 but searches the small lag (in interleaved
+/// samples) that best aligns b onto a, for codecs with priming
+/// delay (AAC). Returns (maxdiff, over2, compared, lag).
+pub fn compare_best_lag(a: Vec<u8>, b: Vec<u8>) -> (u64, u64, u64, i64) {
+    let na = (a.len() / 2).to_i64()
+    let nb = (b.len() / 2).to_i64()
+    let best_lag = 0i64
+    let best_sum = 0u64
+    let have_best = false
+    for cand0 in 0..1024u64 {
+        let lag: i64 = cand0.to_i64() * 16 - 8192
+        let start = if lag < 0 { -lag } else { 0i64 }
+        let nb_lag = nb - lag
+        let stop = if nb_lag < na { nb_lag } else { na }
+        let sum = 0u64
+        let _done = loop (idx: u64 = 0) {
+            let pos = start + idx.to_i64() * 16
+            if pos >= stop {
+                break idx
+            }
+            let av = s16_at(a, pos.to_u64())
+            let bv = s16_at(b, (pos + lag).to_u64())
+            let d = if av >= bv { av - bv } else { bv - av }
+            sum += d.to_u64()
+            continue(idx + 1)
+        }
+        if !have_best || sum < best_sum || (sum == best_sum && abs_i64(lag) < abs_i64(best_lag)) {
+            best_sum = sum
+            best_lag = lag
+            have_best = true
+        }
+    }
+    let refine_sum = 0u64
+    let have_refine = false
+    for cand0 in 0..33u64 {
+        let lag: i64 = best_lag + cand0.to_i64() - 16
+        let rstart = if lag < 0 { -lag } else { 0i64 }
+        let nb_lag2 = nb - lag
+        let rstop = if nb_lag2 < na { nb_lag2 } else { na }
+        let sum2 = 0u64
+        let _done2 = loop (idx: u64 = 0) {
+            let pos = rstart + idx.to_i64() * 4
+            if pos >= rstop {
+                break idx
+            }
+            let av = s16_at(a, pos.to_u64())
+            let bv = s16_at(b, (pos + lag).to_u64())
+            let d = if av >= bv { av - bv } else { bv - av }
+            sum2 += d.to_u64()
+            continue(idx + 1)
+        }
+        if !have_refine || sum2 < refine_sum {
+            refine_sum = sum2
+            best_lag = lag
+            have_refine = true
+        }
+    }
+    let start = if best_lag < 0 { -best_lag } else { 0i64 }
+    let nb_lag = nb - best_lag
+    let stop = if nb_lag < na { nb_lag } else { na }
+    let start = if start + 4096 < stop { start + 4096 } else { start }
+    let maxdiff = 0u64
+    let over = 0u64
+    for pos0 in start..stop {
+        let av = s16_at(a, pos0.to_u64())
+        let bv = s16_at(b, (pos0 + best_lag).to_u64())
+        let d = if av >= bv { av - bv } else { bv - av }
+        let du = d.to_u64()
+        if du > maxdiff {
+            maxdiff = du
+        }
+        if du > 2 {
+            over += 1
+        }
+    }
+    let n = if stop > start { (stop - start).to_u64() } else { 0 }
+    (maxdiff, over, n, best_lag)
+}
+
+/// CI helper for AAC: demux+decode a TS file and compare against a
+/// reference WAV with lag search. (0, 999, 0, 0) on failure.
+pub fn decode_check_aac(ts_path: str, wav_path: str) -> (u64, u64, u64, i64) needs { std.sys.Fs, BwAac } {
+    let ts_bytes = try { std.sys.Fs.read(ts_path)? } catch { e => return (0, 999, 0, 0) }
+    let wav_bytes = try { std.sys.Fs.read(wav_path)? } catch { e => return (0, 999, 0, 0) }
+    let pcm = match decode_aac_ts(ts_bytes) {
+        .Some(s) => s,
+        .None => return (0, 999, 0, 0),
+    }
+    let refe = match bloodwave.audiofile.parse_wav(wav_bytes) {
+        .Some(s) => s,
+        .None => return (0, 999, 0, 0),
+    }
+    compare_best_lag(pcm.data, refe.data)
+}

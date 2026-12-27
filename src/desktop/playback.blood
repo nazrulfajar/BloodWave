@@ -1,0 +1,218 @@
+namespace bloodwave
+
+fn close_device(mut s: State) needs { bloodwave.audioengine.BwAudio } {
+    if s.handle != 0 {
+        bloodwave.audioengine.BwAudio.close(s.handle)
+        s.handle = 0
+    }
+}
+
+fn reset_audio(mut s: State) needs { bloodwave.audioengine.BwAudio } {
+    close_device(mut s)
+    s.pcm = .None
+    s.engine_pos = 0
+}
+
+fn reset_loading(mut s: State) {
+    s.phase = 0
+    s.kind = 0
+    s.dl_url = ""
+    s.manifest_url = ""
+    s.dl_buf = []
+    s.dl_pos = 0
+    s.dl_total = 0
+    s.hls_segments = []
+    s.hls_index = 0
+    s.hls_endlist = false
+    s.live_mode = false
+    s.next_seq = 0
+}
+
+fn start_loading(mut s: State) -> bool needs { http.Client } {
+    let vid = match s.player.current() {
+        .Some(tr) => tr.video_id.clone(),
+        .None => "",
+    }
+    if vid.is_empty() {
+        return false
+    }
+    let info_opt = try { bloodwave.stream.resolve_audio(vid)? } catch { e => return false }
+    let info = match info_opt {
+        .Some(i) => i,
+        .None => return false,
+    }
+    reset_loading(mut s)
+    if info.kind == 1 {
+        let playlist = match bloodwave.stream.fetch_hls_playlist(info.manifest_url.clone()) {
+            .Some(p) => p,
+            .None => return false,
+        }
+        s.kind = 1
+        s.manifest_url = info.manifest_url.clone()
+        s.live_mode = !playlist.endlist
+        s.hls_endlist = playlist.endlist
+        s.hls_segments = playlist.segments
+        s.hls_index = 0
+        s.next_seq = playlist.media_sequence
+        s.phase = 2
+        true
+    } else {
+        s.kind = 0
+        s.dl_url = info.url.clone()
+        s.dl_total = info.size
+        s.phase = 1
+        true
+    }
+}
+
+fn live_append_segment(mut s: State) -> bool needs { http.Client, bloodwave.stream.BwAac } {
+    let playlist = match bloodwave.stream.fetch_hls_playlist(s.manifest_url.clone()) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    let base = playlist.media_sequence
+    let idx = if s.next_seq >= base { s.next_seq - base } else { 0 }
+    if idx >= playlist.segments.len() {
+        s.hls_endlist = playlist.endlist
+        return false
+    }
+    let seg = match playlist.segments.get_cloned(idx) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let url = bloodwave.hls.resolve_url(s.manifest_url.clone(), seg.uri.clone())
+    let src = match bloodwave.stream.decode_hls_segment(url) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let cur = match s.pcm.clone() {
+        .Some(c) => c,
+        .None => return false,
+    }
+    for b in src.data {
+        cur.data.push(b)
+    }
+    s.pcm = .Some(cur)
+    s.next_seq = base + idx + 1
+    s.hls_endlist = playlist.endlist
+    true
+}
+
+fn open_device(mut s: State) -> bool needs { bloodwave.audioengine.BwAudio } {
+    if s.handle != 0 {
+        return true
+    }
+    match s.pcm.clone() {
+        .Some(src) => {
+            let is_float_u = if src.is_float { 1u64 } else { 0u64 }
+            let h = 0u64
+            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, is_float_u, mut h)
+            if rc == 0 {
+                s.handle = h
+                true
+            } else {
+                false
+            }
+        }
+        .None => false,
+    }
+}
+
+fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioengine.BwAudio } {
+    if open_device(mut s) {
+        s.player.playing = true
+        cmds.after(std.time.millis(250), .Tick)
+        s.status = "Playing"
+    } else {
+        s.status = "Audio device open failed"
+    }
+}
+
+fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
+    if s.phase == 1 {
+        let end = if s.dl_total == 0 {
+            s.dl_pos + 524288
+        } else if s.dl_pos + 524288 < s.dl_total {
+            s.dl_pos + 524288
+        } else {
+            s.dl_total
+        }
+        let last = if end == 0 { 0u64 } else { end - 1 }
+        let chunk = try { bloodwave.stream.download_range(s.dl_url.clone(), s.dl_pos, last)? } catch { e => .None }
+        match chunk {
+            .Some(bytes) => {
+                let blen = bytes.len()
+                if blen == 0 && s.dl_total > 0 && s.dl_pos < s.dl_total {
+                    reset_loading(mut s)
+                    s.status = "Download failed"
+                } else {
+                    for b in bytes {
+                        s.dl_buf.push(b)
+                    }
+                    s.dl_pos = s.dl_buf.len()
+                    let done = if s.dl_total > 0 { s.dl_pos >= s.dl_total } else { blen < 524288 }
+                    if done {
+                        match bloodwave.stream.decode_webm(s.dl_buf.clone()) {
+                            .Some(src) => {
+                                s.pcm = .Some(src)
+                                s.dl_buf = []
+                                s.phase = 0
+                                s.status = "Loaded"
+                                start_playback(mut s, mut cmds)
+                            }
+                            .None => {
+                                reset_loading(mut s)
+                                s.status = "Decode failed"
+                            }
+                        }
+                    } else {
+                        s.status = "Downloading stream..."
+                        cmds.after(std.time.millis(50), .Tick)
+                    }
+                }
+            }
+            .None => {
+                reset_loading(mut s)
+                s.status = "Download failed"
+            }
+        }
+    } else if s.phase == 2 {
+        if s.hls_index < s.hls_segments.len() {
+            let seg = match s.hls_segments.get_cloned(s.hls_index) {
+                .Some(x) => x,
+                .None => bloodwave.hls.Segment { uri: "", duration_ms: 0 },
+            }
+            let url = bloodwave.hls.resolve_url(s.manifest_url.clone(), seg.uri.clone())
+            let seg_bytes = try { bloodwave.stream.download(url.clone(), 33554432)? } catch { e => .None }
+            match seg_bytes {
+                .Some(bytes) => {
+                    for b in bytes {
+                        s.dl_buf.push(b)
+                    }
+                    s.hls_index += 1
+                    s.next_seq += 1
+                    s.status = "Downloading segments..."
+                    cmds.after(std.time.millis(10), .Tick)
+                }
+                .None => {
+                    reset_loading(mut s)
+                    s.status = "Segment download failed"
+                }
+            }
+        } else {
+            match bloodwave.stream.decode_aac_ts(s.dl_buf.clone()) {
+                .Some(src) => {
+                    s.pcm = .Some(src)
+                    s.dl_buf = []
+                    s.phase = 0
+                    s.status = "Loaded"
+                    start_playback(mut s, mut cmds)
+                }
+                .None => {
+                    reset_loading(mut s)
+                    s.status = "Decode failed"
+                }
+            }
+        }
+    }
+}

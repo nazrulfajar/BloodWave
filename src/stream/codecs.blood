@@ -1,0 +1,107 @@
+namespace bloodwave.stream
+
+extern service BwAac {
+    fn create(mut handle: u64) -> i64 = "bw_aac_create"
+    fn decode_frame(handle: u64, frame: [u8]) -> i64 = "bw_aac_decode_frame"
+    fn channels(handle: u64) -> i64 = "bw_aac_channels"
+    fn rate(handle: u64) -> i64 = "bw_aac_rate"
+    fn read_word(handle: u64, byte_offset: u64) -> u64 = "bw_aac_read_word"
+    fn free(handle: u64) -> i64 = "bw_aac_free"
+}
+
+extern service BwOpus {
+    fn create(channels: u64, preskip: u64, mut handle: u64) -> i64 = "bw_opus_create"
+    fn decode_packet(handle: u64, packet: [u8]) -> i64 = "bw_opus_decode_packet"
+    fn read_word(handle: u64, byte_offset: u64) -> u64 = "bw_opus_read_word"
+    fn free(handle: u64) -> i64 = "bw_opus_free"
+}
+
+/// Demuxes a WebM file and decodes every Opus packet to PCM.
+pub fn decode_webm(data: Vec<u8>) -> Option<bloodwave.audiofile.PcmSource> needs { BwOpus } {
+    let parsed = match bloodwave.webm.parse(data) {
+        .Some(w) => w,
+        .None => return .None,
+    }
+    if parsed.channels == 0 || parsed.channels > 2 {
+        return .None
+    }
+    let handle = 0u64
+    let rc = BwOpus.create(parsed.channels, parsed.preskip, mut handle)
+    if rc != 0 {
+        return .None
+    }
+    let out: Vec<u8> = []
+    for packet in parsed.packets {
+        let samples = BwOpus.decode_packet(handle, packet.data)
+        if samples < 0 {
+            BwOpus.free(handle)
+            return .None
+        }
+        let nbytes = samples.to_u64() * parsed.channels * 2
+        let words = (nbytes + 7) / 8
+        for w in 0..words {
+            let word = BwOpus.read_word(handle, w * 8)
+            for k in 0..8u64 {
+                let idx = w * 8 + k
+                if idx < nbytes {
+                    out.push(((word >> (8 * k)) % 256).to_u8())
+                }
+            }
+        }
+    }
+    BwOpus.free(handle)
+    .Some(bloodwave.audiofile.PcmSource {
+        sample_rate: 48000,
+        channels: parsed.channels,
+        bits: 16,
+        is_float: false,
+        data: out,
+    })
+}
+
+pub fn decode_aac_frames(frames: Vec<bloodwave.ts.AdtsFrame>) -> Option<bloodwave.audiofile.PcmSource> needs { BwAac } {
+    let handle = 0u64
+    if BwAac.create(mut handle) != 0 {
+        return .None
+    }
+    let out: Vec<u8> = []
+    for frame in frames {
+        let samples = BwAac.decode_frame(handle, frame.data)
+        if samples < 0 {
+            BwAac.free(handle)
+            return .None
+        }
+        let nbytes = samples.to_u64() * 2
+        let words = (nbytes + 7) / 8
+        for w in 0..words {
+            let word = BwAac.read_word(handle, w * 8)
+            for k in 0..8u64 {
+                let idx = w * 8 + k
+                if idx < nbytes {
+                    out.push(((word >> (8 * k)) % 256).to_u8())
+                }
+            }
+        }
+    }
+    let channels = BwAac.channels(handle)
+    let rate = BwAac.rate(handle)
+    BwAac.free(handle)
+    if channels <= 0 || rate <= 0 {
+        return .None
+    }
+    .Some(bloodwave.audiofile.PcmSource {
+        sample_rate: rate.to_u64(),
+        channels: channels.to_u64(),
+        bits: 16,
+        is_float: false,
+        data: out,
+    })
+}
+
+pub fn decode_aac_ts(data: Vec<u8>) -> Option<bloodwave.audiofile.PcmSource> needs { BwAac } {
+    let frames = bloodwave.ts.demux(data)
+    if frames.is_empty() {
+        return .None
+    }
+    decode_aac_frames(frames)
+}

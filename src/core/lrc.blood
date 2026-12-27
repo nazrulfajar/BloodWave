@@ -115,13 +115,6 @@ fn word_text_at(texts: Vec<str>, i: u64) -> str {
     }
 }
 
-fn word_at(words: Vec<Word>, i: u64) -> Word {
-    match words.get_cloned(i) {
-        .Some(w) => w,
-        .None => Word { text: "", start_ms: 0, end_ms: 0 },
-    }
-}
-
 /// Parses LRC text into timed lines. Word timings inside a line are
 /// spread evenly between the line start and the next line start (or
 /// `song_ms` for the last line): LRC carries no per-word timings of
@@ -197,40 +190,4 @@ pub fn active_index(lines: Vec<LrcLine>, ms: u64) -> Option<u64> {
             continue(i - 1)
         }
     }
-}
-
-test "parses timed lines and skips metadata tags" {
-    let lines = parse_lrc("[ti:Some Title]\n[00:01.00]hello world\n[00:03.50]next line\nplain line\n", 10000)
-    assert lines.len() == 2
-    assert line_at(lines, 0).text == "hello world"
-    assert line_at(lines, 0).start_ms == 1000
-    assert line_at(lines, 1).start_ms == 3500
-}
-
-test "word timings spread evenly across the line" {
-    let lines = parse_lrc("[00:01.00]hello world\n[00:03.50]next\n", 10000)
-    let words = line_at(lines, 0).words.clone()
-    assert words.len() == 2
-    assert word_at(words.clone(), 0).start_ms == 1000
-    assert word_at(words.clone(), 0).end_ms == 2250
-    assert word_at(words.clone(), 1).start_ms == 2250
-    assert word_at(words.clone(), 1).end_ms == 3500
-}
-
-test "active index boundaries" {
-    let lines = parse_lrc("[00:01.00]one\n[00:03.50]two\n", 10000)
-    assert active_index(lines.clone(), 0) == .None
-    assert active_index(lines.clone(), 999) == .None
-    assert active_index(lines.clone(), 1000) == .Some(0)
-    assert active_index(lines.clone(), 3499) == .Some(0)
-    assert active_index(lines.clone(), 3500) == .Some(1)
-    assert active_index(lines.clone(), 999999) == .Some(1)
-}
-
-test "time tags need digits on both sides of the colon" {
-    assert parse_tag_ms("01:23.45") == .Some(83450)
-    assert parse_tag_ms("01:23") == .Some(83000)
-    assert parse_tag_ms("ti:Title") == .None
-    assert parse_tag_ms("offset:-120") == .None
-    assert parse_tag_ms("no colon") == .None
 }

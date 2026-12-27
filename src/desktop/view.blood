@@ -1,0 +1,152 @@
+namespace bloodwave
+
+enum Msg {
+    PlayPause,
+    Next,
+    Prev,
+    ToggleShuffle,
+    CycleRepeat,
+    Search,
+    Tick,
+    TrackPicked(u64),
+    QueryChanged(str),
+}
+
+struct State {
+    query: str = ""
+    player: bloodwave.queue.Player,
+    status: str = ""
+    lines: Vec<bloodwave.lrc.LrcLine>,
+    handle: u64 = 0
+    engine_pos: u64 = 0
+    pcm: Option<bloodwave.audiofile.PcmSource> = .None
+    phase: u64 = 0
+    kind: u64 = 0
+    dl_url: str = ""
+    manifest_url: str = ""
+    dl_buf: Vec<u8>,
+    dl_pos: u64 = 0
+    dl_total: u64 = 0
+    hls_segments: Vec<bloodwave.hls.Segment>,
+    hls_index: u64 = 0
+    hls_endlist: bool = false
+    live_mode: bool = false
+    next_seq: u64 = 0
+}
+
+fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: "",
+        duration_ms: duration_ms,
+    }
+}
+
+fn initial_state() -> State {
+    State {
+        query: "",
+        dl_buf: [],
+        hls_segments: [],
+        player: bloodwave.queue.Player.new([
+            demo_track("demo-wave", "Midnight Wave (demo)", "BloodWave", 225000),
+            demo_track("demo-signal", "Quiet Signal (demo)", "BloodWave", 198000),
+            demo_track("demo-harbor", "Harbor Lights (demo)", "BloodWave", 241000),
+        ]),
+        status: "Demo queue loaded. Search YouTube Music, then press Play.",
+        lines: bloodwave.lrc.parse_lrc("[00:00.00]A quiet wave on the midnight shore\n[00:04.00]It carries every song we made\n[00:08.00]And folds them into light\n[00:12.00]While the harbor sleeps below\n", 225000),
+    }
+}
+
+fn repeat_label(r: bloodwave.queue.RepeatMode) -> str {
+    match r {
+        .Off => "off",
+        .All => "all",
+        .One => "one",
+    }
+}
+
+fn lyric_now(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
+    match bloodwave.lrc.active_index(lines.clone(), position_ms) {
+        .Some(i) => match lines.get_cloned(i) {
+            .Some(l) => l.text,
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+fn lyric_next(lines: Vec<bloodwave.lrc.LrcLine>, position_ms: u64) -> str {
+    match bloodwave.lrc.active_index(lines.clone(), position_ms) {
+        .Some(i) => {
+            if i + 1 < lines.len() {
+                match lines.get_cloned(i + 1) {
+                    .Some(l) => l.text,
+                    .None => "",
+                }
+            } else {
+                ""
+            }
+        }
+        .None => {
+            if lines.is_empty() {
+                ""
+            } else {
+                match lines.get_cloned(0) {
+                    .Some(l) => l.text,
+                    .None => "",
+                }
+            }
+        }
+    }
+}
+
+fn track_at(tracks: Vec<bloodwave.track.Track>, i: u64) -> bloodwave.track.Track {
+    match tracks.get_cloned(i) {
+        .Some(tr) => tr,
+        .None => bloodwave.track.Track { video_id: "", title: "", artist: "", album: "", duration_ms: 0 },
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root_style = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    let field_style = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(10.0, 6.0), radius: 6.0 })
+    let now_title = match s.player.current() {
+        .Some(tr) => tr.title,
+        .None => "Nothing queued",
+    }
+    let now_dur = match s.player.current() {
+        .Some(tr) => tr.duration_ms,
+        .None => 0,
+    }
+    let lyric = lyric_now(s.lines.clone(), s.player.position_ms)
+    let lyric_up = lyric_next(s.lines.clone(), s.player.position_ms)
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_style }) { mut v =>
+        v.text("title", "BloodWave", v.style(ui.Style { font: ui.Font { scale: 1.8, face: ui.FACE_USER } }))
+        v.text("status", s.status, ui.StyleId.none())
+        v.field("search", "Search YouTube Music", s.query, ui.FieldSpec { style: field_style }, |move text| .QueryChanged(move text))
+        v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("searchbtn", "Search", .Search)
+            v.button("prevbtn", "Prev", .Prev)
+            v.button("playbtn", if s.player.playing { "Pause" } else { "Play" }, .PlayPause)
+            v.button("nextbtn", "Next", .Next)
+            v.button("shufflebtn", if s.player.shuffle { "Shuffle on" } else { "Shuffle off" }, .ToggleShuffle)
+            v.button("repeatbtn", "Repeat: ${repeat_label(s.player.repeat)}", .CycleRepeat)
+        }
+        v.scroll("tracks", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..s.player.tracks.len() {
+                let tr = track_at(s.player.tracks, i)
+                let marker = if i == s.player.index { "> " } else { "" }
+                v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                    v.on_click(.TrackPicked(i))
+                    v.label("$marker${tr.title} - ${tr.artist}")
+                }
+            }
+        }
+        v.text("lyricnext", lyric_up, ui.StyleId.none())
+        v.text("lyric", if lyric.is_empty() { "(no lyric line yet)" } else { lyric }, v.style(ui.Style { font: ui.Font { scale: 1.4, face: ui.FACE_USER } }))
+        v.text("now", "Now: $now_title  ${bloodwave.track.fmt_ms(s.player.position_ms)} / ${bloodwave.track.fmt_ms(now_dur)}", ui.StyleId.none())
+    }
+}

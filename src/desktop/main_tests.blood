@@ -1,0 +1,11 @@
+namespace bloodwave
+
+test "arg_pair keeps spaced paths intact" {
+    let (a, b) = arg_pair(["--decode-check", "C:\\Users\\VIVOBOOK PRO\\f.webm", "C:\\Users\\VIVOBOOK PRO\\f.wav"], "--decode-check")
+    assert a == "C:\\Users\\VIVOBOOK PRO\\f.webm"
+    assert b == "C:\\Users\\VIVOBOOK PRO\\f.wav"
+}
+
+test "self test logic holds" {
+    assert self_test_ok()
+}

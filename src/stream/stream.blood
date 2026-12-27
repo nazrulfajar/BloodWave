@@ -1,0 +1,149 @@
+namespace bloodwave.stream
+
+/// Full chain: resolve -> download -> demux -> decode to PCM.
+pub fn load_stream_pcm(video_id: str) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwOpus, BwAac } fails { http.ClientError, http.InvalidHeader } {
+    let info_opt = resolve_audio(video_id)?
+    let info = match info_opt {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    if info.kind == 1 {
+        return load_hls_pcm(info.manifest_url.clone())?
+    }
+    let bytes_opt = download(info.url, 67108864)?
+    let bytes = match bytes_opt {
+        .Some(b) => b,
+        .None => return .None,
+    }
+    decode_webm(bytes)
+}
+
+pub fn fetch_hls_playlist(manifest_url: str) -> Option<bloodwave.hls.Playlist> needs { http.Client } {
+    let bytes = try { download(manifest_url.clone(), 4194304)? } catch { e => return .None }
+    let b = match bytes {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    let text = try { std.text.from_utf8(b)? } catch { e => return .None }
+    .Some(bloodwave.hls.parse(text))
+}
+
+pub fn decode_hls_segment(seg_url: str) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwAac } {
+    let bytes = match try { download(seg_url.clone(), 33554432)? } catch { e => return .None } {
+        .Some(b) => b,
+        .None => return .None,
+    }
+    decode_aac_ts(bytes)
+}
+
+pub fn load_hls_pcm(manifest_url: str) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwAac } fails { http.ClientError, http.InvalidHeader } {
+    let playlist = match fetch_hls_playlist(manifest_url.clone()) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if playlist.segments.is_empty() {
+        return .None
+    }
+    let ts_bytes: Vec<u8> = []
+    for seg in playlist.segments {
+        let seg_url = bloodwave.hls.resolve_url(manifest_url, seg.uri.clone())
+        let seg_bytes = match download(seg_url, 33554432)? {
+            .Some(b) => b,
+            .None => return .None,
+        }
+        for b in seg_bytes {
+            ts_bytes.push(b)
+        }
+    }
+    decode_aac_ts(ts_bytes)
+}
+
+fn write_all(device: u64, data: Vec<u8>) -> bool needs { bloodwave.audioengine.BwAudio } {
+    let total = data.len()
+    loop (pos: u64 = 0) {
+        if pos >= total {
+            break true
+        }
+        let end = if pos + 65536 < total { pos + 65536 } else { total }
+        let chunk = data.slice(pos, end)
+        if bloodwave.audioengine.BwAudio.write(device, chunk) < 0 {
+            break false
+        }
+        continue(end)
+    }
+}
+
+/// Plays a stream end to end. Progressive Opus plays once; HLS
+/// (VOD or live) keeps fetching and playing new segments until
+/// ENDLIST. Each live segment gets a fresh AAC decoder session, so
+/// priming samples may cause a small glitch per segment boundary.
+pub fn play_live(video_id: str) -> i64 needs { http.Client, BwOpus, BwAac, bloodwave.audioengine.BwAudio, std.tasks.Tasks } {
+    let info_opt = try { resolve_audio(video_id)? } catch { e => return -1 }
+    let info = match info_opt {
+        .Some(i) => i,
+        .None => return -2,
+    }
+    if info.kind == 0 {
+        let src = match try { load_stream_pcm(video_id)? } catch { e => return -3 } {
+            .Some(s) => s,
+            .None => return -4,
+        }
+        let eng = bloodwave.audioengine.Engine.new(src)
+        let r = eng.play_device()
+        return r.code
+    }
+    let manifest_url = info.manifest_url.clone()
+    let device = 0u64
+    let processed_seq = 0u64
+    let started = false
+    loop (round: u64 = 0) {
+        let playlist = match fetch_hls_playlist(manifest_url.clone()) {
+            .Some(p) => p,
+            .None => {
+                let _slept = try { std.tasks.sleep(std.time.millis(2000))? } catch { e => return -5 }
+                continue(round + 1)
+            }
+        }
+        if !started {
+            processed_seq = playlist.media_sequence
+        }
+        let progressed = false
+        for seg_index in 0..playlist.segments.len() {
+            let seq = playlist.media_sequence + seg_index
+            if seq >= processed_seq {
+                let seg = match playlist.segments.get_cloned(seg_index) {
+                    .Some(s) => s,
+                    .None => bloodwave.hls.Segment { uri: "", duration_ms: 0 },
+                }
+                let seg_url = bloodwave.hls.resolve_url(manifest_url, seg.uri.clone())
+                match decode_hls_segment(seg_url) {
+                    .Some(src) => {
+                        if device == 0 {
+                            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, 0, mut device)
+                            if rc != 0 {
+                                return -8
+                            }
+                        }
+                        if write_all(device, src.data) == false {
+                            return -9
+                        }
+                        progressed = true
+                    }
+                    .None => {}
+                }
+                processed_seq = seq + 1
+                started = true
+            }
+        }
+        if playlist.endlist {
+            if device != 0 {
+                bloodwave.audioengine.BwAudio.close(device)
+            }
+            return 0
+        }
+        if !progressed {
+            let _slept = try { std.tasks.sleep(std.time.millis(2000))? } catch { e => return -5 }
+        }
+        continue(round + 1)
+    }
+}

@@ -1,0 +1,25 @@
+namespace bloodwave.stream
+
+test "resolver picks the opus format from a stubbed player response" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[{\"itag\":140,\"url\":\"https://example.com/aac\",\"contentLength\":\"123\"},{\"itag\":251,\"url\":\"https://example.com/opus\",\"contentLength\":\"456\"}]}}")
+        let info = resolve_audio("videoid123")?
+        match info {
+            .Some(i) => {
+                assert i.itag == 251
+                assert i.url == "https://example.com/opus"
+                assert i.size == 456
+            }
+            .None => assert false,
+        }
+    }
+}
+
+test "compare_pcm16 measures sample differences" {
+    let a: Vec<u8> = [0, 0, 232, 3, 0, 128]
+    let b: Vec<u8> = [0, 0, 233, 3, 0, 128]
+    let (maxdiff, over, n) = compare_pcm16(a, b)
+    assert maxdiff == 1
+    assert over == 0
+    assert n == 3
+}

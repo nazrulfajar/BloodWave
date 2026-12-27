@@ -1,0 +1,189 @@
+namespace bloodwave.stream
+
+pub const UA: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+pub struct StreamInfo {
+    pub url: str = ""
+    pub size: u64 = 0
+    pub itag: u64 = 0
+    pub kind: u64 = 0
+    pub manifest_url: str = ""
+}
+
+pub fn player_body(video_id: str) -> str {
+    "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"${UA}\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"gl\":\"US\"}},\"videoId\":\"${bloodwave.ytmusic.json_escape(video_id)}\",\"contentCheckOk\":true,\"racyCheckOk\":true}"
+}
+
+fn jchild(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == key {
+                    break .Some(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn jtext(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+fn jnum(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Number { value } => .Some(bloodwave.track.parse_u64_or(value.text, 0)),
+        _ => .None,
+    }
+}
+
+fn obj_field_num(keys: buf<str>, values: buf<std.json.Value>, key: str) -> u64 {
+    let n = std.num.min(keys.len(), values.len())
+    loop (i: u64 = 0) {
+        if i >= n {
+            break 0
+        } else if keys.get(i) == key {
+            match jnum(values.get(i).clone()) {
+                .Some(x) => break x,
+                .None => break 0,
+            }
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+fn obj_field_text(keys: buf<str>, values: buf<std.json.Value>, key: str) -> str {
+    let n = std.num.min(keys.len(), values.len())
+    loop (i: u64 = 0) {
+        if i >= n {
+            break ""
+        } else if keys.get(i) == key {
+            match jtext(values.get(i).clone()) {
+                .Some(x) => break x,
+                .None => break "",
+            }
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+fn find_format(v: std.json.Value, itag: u64) -> Option<StreamInfo> {
+    match v {
+        .Object { keys, values } => {
+            if obj_field_num(keys, values, "itag") == itag {
+                let url = obj_field_text(keys, values, "url")
+                if !url.is_empty() {
+                    let size_text = obj_field_text(keys, values, "contentLength")
+                    return .Some(StreamInfo { url: url, size: bloodwave.track.parse_u64_or(size_text, 0), itag: itag, kind: 0, manifest_url: "" })
+                }
+            }
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else {
+                    match find_format(values.get(i).clone(), itag) {
+                        .Some(info) => break .Some(info),
+                        .None => continue(i + 1),
+                    }
+                }
+            }
+        }
+        .List { items } => loop (i: u64 = 0) {
+            if i >= items.len() {
+                break .None
+            } else {
+                match find_format(items.get(i).clone(), itag) {
+                    .Some(info) => break .Some(info),
+                    .None => continue(i + 1),
+                }
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Resolves a video id to its Opus stream (itag 251) if one exists.
+pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .with_header("Content-Type", "application/json")?
+        .with_header("User-Agent", UA)?
+        .with_header("X-YouTube-Client-Name", "101")?
+        .with_header("X-YouTube-Client-Version", "1.02")?
+        .with_header("Origin", "https://www.youtube.com")?
+    let payload: Vec<u8> = std.bytes.of_str(player_body(video_id))
+    let req = req.with_bytes_body(payload)
+    let root = http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
+    let prog = find_format(root.clone(), 251)
+    match prog {
+        .Some(info) => .Some(info),
+        .None => match find_manifest_url(root) {
+            .Some(mu) => .Some(StreamInfo { url: "", size: 0, itag: 0, kind: 1, manifest_url: mu }),
+            .None => .None,
+        },
+    }
+}
+
+fn find_manifest_url(v: std.json.Value) -> Option<str> {
+    match v {
+        .Object { keys, values } => {
+            let direct = obj_field_text(keys, values, "hlsManifestUrl")
+            if !direct.is_empty() {
+                return .Some(direct)
+            }
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else {
+                    match find_manifest_url(values.get(i).clone()) {
+                        .Some(u) => break .Some(u),
+                        .None => continue(i + 1),
+                    }
+                }
+            }
+        }
+        .List { items } => loop (i: u64 = 0) {
+            if i >= items.len() {
+                break .None
+            } else {
+                match find_manifest_url(items.get(i).clone()) {
+                    .Some(u) => break .Some(u),
+                    .None => continue(i + 1),
+                }
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Downloads a stream URL, following redirects (googlevideo
+/// redirects to a signed host). Bounded by max_bytes.
+pub fn download(url: str, max_bytes: u64) -> Option<Vec<u8>> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.get(url)
+        .with_header("User-Agent", UA)?
+        .with_max_response_bytes(max_bytes)
+    let resp = http.execute_with_redirects(req, http.RedirectConfig {})?.filter_status_ok()?
+    .Some(resp.body)
+}
+
+pub fn download_range(url: str, start: u64, end_inclusive: u64) -> Option<Vec<u8>> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let range = "bytes=${start}-${end_inclusive}"
+    let req = http.ClientRequest.get(url)
+        .with_header("User-Agent", UA)?
+        .with_header("Range", range)?
+        .with_max_response_bytes(16777216)
+    let resp = http.execute_with_redirects(req, http.RedirectConfig {})?.filter_status_ok()?
+    .Some(resp.body)
+}

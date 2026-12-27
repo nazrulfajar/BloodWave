@@ -1,0 +1,15 @@
+namespace bloodwave.track
+
+test "duration text parses to milliseconds" {
+    assert parse_duration_ms("3:45") == 225000
+    assert parse_duration_ms("1:02:03") == 3723000
+    assert parse_duration_ms("45") == 45000
+    assert parse_duration_ms("") == 0
+    assert parse_duration_ms("live") == 0
+}
+
+test "fmt_ms renders clock text" {
+    assert fmt_ms(0) == "0:00"
+    assert fmt_ms(61000) == "1:01"
+    assert fmt_ms(3723000) == "1:02:03"
+}
