@@ -24,30 +24,14 @@ fn all_digits(s: str) -> bool {
     true
 }
 
-fn pow10(n: u64) -> u64 {
-    let r = 1u64
-    for _ in 0..n {
-        r *= 10
-    }
-    r
-}
-
-/// "12.5" / "12.50" / "12.500" style fraction digits to milliseconds.
+/// LRC fractions are decimal seconds; truncate sub-millisecond precision.
 fn frac_to_ms(frac: str) -> u64 {
     if !all_digits(frac) {
         return 0
     }
-    let v = bloodwave.track.parse_u64_or(frac, 0)
-    let d = frac.len()
-    if d <= 1 {
-        v * 100
-    } else if d == 2 {
-        v * 10
-    } else if d == 3 {
-        v
-    } else {
-        v / pow10(d - 3)
-    }
+    let digits = std.num.min(frac.len(), 3u64)
+    let value = bloodwave.track.parse_u64_or(frac[0..digits], 0)
+    if digits == 1 { value * 100 } else if digits == 2 { value * 10 } else { value }
 }
 
 /// Parses an LRC time tag body such as "01:23.45" into milliseconds.
@@ -76,8 +60,8 @@ pub fn parse_tag_ms(tag: str) -> Option<u64> {
     if !all_digits(sec_text.trim()) {
         return .None
     }
-    let mm = bloodwave.track.parse_u64_or(mm_text.trim(), 0)
-    let sec = bloodwave.track.parse_u64_or(sec_text.trim(), 0)
+    let mm = bloodwave.track.parse_u64_or(mm_text.trim(), std.u64.MAX)
+    let sec = bloodwave.track.parse_u64_or(sec_text.trim(), std.u64.MAX)
     let frac = if sec_parts.len() > 1 {
         match sec_parts.get_cloned(1) {
             .Some(f) => frac_to_ms(f.trim()),
@@ -85,6 +69,11 @@ pub fn parse_tag_ms(tag: str) -> Option<u64> {
         }
     } else {
         0
+    }
+    // Reserve the four-second fallback used for the last line.
+    let limit = std.u64.MAX - 4000 - frac
+    if sec > limit / 1000 || mm > (limit - sec * 1000) / 60000 {
+        return .None
     }
     .Some(mm * 60000 + sec * 1000 + frac)
 }

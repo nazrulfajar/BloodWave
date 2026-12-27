@@ -20,7 +20,8 @@ test "wav parser rejects garbage" {
 
 test "rejects a truncated data chunk and incomplete PCM frames" {
     let wav = demo_wav()
-    assert parse_wav(wav.slice(0, wav.len() - 4).to_vec()) == .None
+    wav[40] = 20
+    assert parse_wav(wav) == .None
     wav[40] = 15
     assert parse_wav(wav) == .None
 }

@@ -42,3 +42,9 @@ test "time tags need digits on both sides of the colon" {
     assert parse_tag_ms("offset:-120") == .None
     assert parse_tag_ms("no colon") == .None
 }
+
+test "long fractions truncate and impossible timestamps are skipped" {
+    assert parse_tag_ms("00:01.12345678901234567890123456789") == .Some(1123)
+    assert parse_tag_ms("18446744073709551615:00") == .None
+    assert parse_tag_ms("00:18446744073709551615") == .None
+}

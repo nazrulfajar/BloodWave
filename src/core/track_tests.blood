@@ -13,3 +13,8 @@ test "fmt_ms renders clock text" {
     assert fmt_ms(61000) == "1:01"
     assert fmt_ms(3723000) == "1:02:03"
 }
+
+test "oversized durations cannot overflow the playback clock" {
+    assert parse_duration_ms("18446744073709551615") == 0
+    assert parse_duration_ms("18446744073709551:59") == 0
+}

@@ -21,8 +21,13 @@ pub fn parse_u64_or(text: str, fallback: u64) -> u64 {
 pub fn parse_duration_ms(text: str) -> u64 {
     let parts = text.trim().split(":")
     let secs = 0u64
+    let limit = std.u64.MAX / 1000
     for part in parts {
-        secs = secs * 60 + parse_u64_or(part.trim(), 0)
+        let value = parse_u64_or(part.trim(), 0)
+        if value > limit || secs > (limit - value) / 60 {
+            return 0
+        }
+        secs = secs * 60 + value
     }
     secs * 1000
 }

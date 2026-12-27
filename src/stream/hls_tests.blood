@@ -20,3 +20,11 @@ test "resolve relative and absolute segment urls" {
     assert resolve_url("https://example.com/a/b/pl.m3u8", "https://cdn.example.com/x.ts") == "https://cdn.example.com/x.ts"
     assert resolve_url("https://example.com/a/b/pl.m3u8", "/root.ts") == "https://example.com/root.ts"
 }
+
+test "segment URIs resolve against the path, never the signature query" {
+    let base = "https://a.test/live/v1/pl.m3u8?token=a/b"
+    assert resolve_url(base, "part.ts") == "https://a.test/live/v1/part.ts"
+    assert resolve_url(base, "../part.ts") == "https://a.test/live/part.ts"
+    assert resolve_url(base, "//cdn.test/part.ts") == "https://cdn.test/part.ts"
+    assert resolve_url(base, "file:///local") == ""
+}

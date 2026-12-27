@@ -60,38 +60,14 @@ pub fn parse(text: str) -> Playlist {
     Playlist { segments: segments, media_sequence: media_sequence, target_duration_s: target_duration_s, endlist: endlist }
 }
 
-/// Resolves a segment URI against a playlist URL: absolute HTTP(S)
-/// URIs pass through, root-relative paths join scheme+host, other
-/// relative paths join the playlist's directory.
-fn last_slash(s: str) -> u64 {
-    loop (i: u64 = s.len()) {
-        if i == 0 {
-            break 0
-        } else if s.byte(i - 1) == 47 {
-            break i - 1
-        } else {
-            continue(i - 1)
-        }
-    }
-}
-
+/// Use the HTTP client's URL rules so query strings, network paths and
+/// parent directories have the same meaning as in a redirect.
 pub fn resolve_url(base: str, seg: str) -> str {
-    if seg.starts_with("http://") || seg.starts_with("https://") {
-        return seg.clone()
+    try {
+        let parsed = http.parse_url(base)?
+        let target = http.resolve_location(parsed, seg)?
+        http.url_text(target)
+    } catch {
+        e => "",
     }
-    let scheme_end = try { base.find("://")? } catch { e => return seg.clone() }
-    if seg.starts_with("/") {
-        let host_start = scheme_end + 3
-        let path_start = try { base.find_from("/", host_start)? } catch { e => base.len() }
-        let out = base[0..path_start].clone()
-        out.push(seg)
-        return out
-    }
-    let slash = last_slash(base)
-    if slash == 0 && !base.starts_with("/") {
-        return seg.clone()
-    }
-    let joined = base[0..slash + 1].clone()
-    joined.push(seg)
-    joined
 }
