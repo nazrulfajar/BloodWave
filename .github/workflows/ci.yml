@@ -86,6 +86,7 @@ jobs:
         if: matrix.target == 'android-arm64'
         shell: bash
         run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
           ndk=27.3.13750724
           if [[ ! -d "$ANDROID_HOME/ndk/$ndk" ]]; then
             sdkmanager "ndk;$ndk"
@@ -118,6 +119,21 @@ jobs:
           path: codec fixtures
       - name: Verify sources, build, test and package
         run: python scripts/ci/verify.py ${{ matrix.target }}
+      - name: Package and verify Android APK and App Bundle
+        if: matrix.target == 'android-arm64'
+        run: bash scripts/ci/android.sh
+      - name: Enable emulator acceleration
+        if: matrix.target == 'android-arm64'
+        run: sudo chmod a+rw /dev/kvm
+      - name: Launch the packaged ARM64 app via Android's native bridge
+        if: matrix.target == 'android-arm64'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash scripts/ci/android-smoke.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bloodwave-${{ matrix.target }}
@@ -148,7 +164,8 @@ jobs:
         shell: bash
         run: |
           assets=(bloodwave-linux-x86_64.tar.gz bloodwave-windows-x86_64.zip
-            bloodwave-macos-arm64.tar.gz bloodwave-android-arm64.tar.gz libbloodwave.a bloodwave.h)
+            bloodwave-macos-arm64.tar.gz bloodwave-android-arm64.tar.gz
+            bloodwave-android-arm64.apk bloodwave-android-arm64.aab libbloodwave.a bloodwave.h)
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           sha256sum --strict -c SHA256SUMS.txt

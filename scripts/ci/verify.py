@@ -75,7 +75,7 @@ def build_mobile(target):
         nm = ["nm", "-D", "--defined-only"]
     symbols = run(*nm, library, stdout=subprocess.PIPE, text=True).stdout
     declarations = header.read_text(encoding="utf-8")
-    for symbol in ("bw_version_code", "bw_active_line"):
+    for symbol in ("bw_version_code", "bw_active_line", "bw_mobile", "bw_next"):
         name = "_" + symbol if ios else symbol
         if not re.search(rf"\bT\s+{name}$", symbols, re.MULTILINE) or symbol not in declarations:
             raise SystemExit(f"Missing public export or declaration: {symbol}")
