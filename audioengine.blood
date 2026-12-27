@@ -125,7 +125,10 @@ pub fn backend_name(id: i64) -> str {
 pub fn play_file(path: str) -> PlayResult needs { std.sys.Fs, BwAudio } {
     let src = try { bloodwave.audiofile.load_source(path)? } catch { e => return PlayResult { code: -10, backend: 0, bitperfect: false, bytes_written: 0 } }
     match src {
-        .Some(s) => Engine.new(s).play_device(),
+        .Some(s) => {
+            let e = Engine.new(s)
+            e.play_device()
+        },
         .None => PlayResult { code: -11, backend: 0, bitperfect: false, bytes_written: 0 },
     }
 }

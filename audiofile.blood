@@ -59,7 +59,7 @@ pub fn parse_wav(data: Vec<u8>) -> Option<PcmSource> {
     let pos = 12u64
     let _finished = loop (guard: u64 = 0) {
         if guard > data.len() || pos + 8 > data.len() {
-            break 0
+            break 0u64
         }
         let size = u32le_at(data, pos + 4)
         let body = pos + 8
