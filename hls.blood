@@ -35,11 +35,16 @@ pub fn parse(text: str) -> Playlist {
     for raw_line in text.lines() {
         let line = raw_line.trim().clone()
         if line.starts_with("#EXTINF:") {
-            let rest = line[8..]
-            let dur_text = match rest.split(",").get_cloned(0) {
-                .Some(s) => s.clone(),
-                .None => "",
+            let comma = loop (i: u64 = 8) {
+                if i >= line.len() {
+                    break i
+                } else if line.byte(i) == 44 {
+                    break i
+                } else {
+                    continue(i + 1)
+                }
             }
+            let dur_text = line[8..comma].clone()
             pending_ms = (parse_f64_or(dur_text) * 1000.0).to_u64()
         } else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
             media_sequence = parse_u64_after(line, "#EXT-X-MEDIA-SEQUENCE:")
@@ -78,13 +83,17 @@ pub fn resolve_url(base: str, seg: str) -> str {
     if seg.starts_with("/") {
         let host_start = scheme_end + 3
         let path_start = try { base.find_from("/", host_start)? } catch { e => base.len() }
-        return base[0..path_start].clone() + seg
+        let out = base[0..path_start].clone()
+        out.push(seg)
+        return out
     }
     let slash = last_slash(base)
     if slash == 0 && !base.starts_with("/") {
         return seg.clone()
     }
-    base[0..slash + 1].clone() + seg
+    let joined = base[0..slash + 1].clone()
+    joined.push(seg)
+    joined
 }
 
 test "parse a vod media playlist" {

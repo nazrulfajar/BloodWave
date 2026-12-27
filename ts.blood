@@ -74,7 +74,7 @@ fn parse_pmt(data: Vec<u8>, start: u64, end: u64, mut acc: Acc) {
     let limit = if section_end - 4 < end { section_end - 4 } else { end }
     let prog_info_len = (byte_at(data, s + 10).to_u64() % 16) * 256 + byte_at(data, s + 11).to_u64()
     let mut_off = s + 12 + prog_info_len
-    loop (off: u64 = mut_off) {
+    let _done = loop (off: u64 = mut_off) {
         if off + 5 > limit {
             break off
         }
