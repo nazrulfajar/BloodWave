@@ -71,8 +71,8 @@ jobs:
           test -s dist/bloodwave-linux-x86_64.tar.gz
       - name: Opus decode-check (ffmpeg fixture)
         run: |
-          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 /tmp/ref.wav
-          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 -c:a libopus -b:a 128k /tmp/sample.webm
+          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2:amplitude=0.25" -ar 48000 -ac 2 /tmp/ref.wav
+          ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2:amplitude=0.25" -ar 48000 -ac 2 -c:a libopus -b:a 128k /tmp/sample.webm
           ./dist/bloodwave --decode-check /tmp/sample.webm /tmp/ref.wav
       - uses: actions/upload-artifact@v4
         with:
@@ -98,9 +98,9 @@ jobs:
         run: |
           $installer = Join-Path $env:RUNNER_TEMP "install.ps1"
           $ok = $false
-          for ($i = 1; $i -le 3 -and -not $ok; $i++) {
+          for ($i = 1; $i -le 6 -and -not $ok; $i++) {
             try { Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer; $ok = $true }
-            catch { Write-Host "download attempt $i failed: $_"; Start-Sleep -Seconds 5 }
+            catch { Write-Host "download attempt $i failed: $_"; Start-Sleep -Seconds 20 }
           }
           if (-not $ok) { exit 1 }
           & $installer -Version $env:BLOOD_VERSION
@@ -135,8 +135,8 @@ jobs:
         shell: pwsh
         run: |
           if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
-            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 "$env:RUNNER_TEMP\ref.wav"
-            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 -c:a libopus -b:a 128k "$env:RUNNER_TEMP\sample.webm"
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2:amplitude=0.25" -ar 48000 -ac 2 "$env:RUNNER_TEMP\ref.wav"
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2:amplitude=0.25" -ar 48000 -ac 2 -c:a libopus -b:a 128k "$env:RUNNER_TEMP\sample.webm"
             .\dist\bloodwave.exe --decode-check "$env:RUNNER_TEMP\sample.webm" "$env:RUNNER_TEMP\ref.wav"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else { Write-Host "ffmpeg absent, skipping decode-check" }
@@ -183,8 +183,8 @@ jobs:
       - name: Opus decode-check (ffmpeg fixture, if available)
         run: |
           if command -v ffmpeg >/dev/null 2>&1; then
-            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 /tmp/ref.wav
-            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2" -ar 48000 -ac 2 -c:a libopus -b:a 128k /tmp/sample.webm
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2:amplitude=0.25" -ar 48000 -ac 2 /tmp/ref.wav
+            ffmpeg -y -loglevel error -f lavfi -i "sine=frequency=440:duration=2:amplitude=0.25" -ar 48000 -ac 2 -c:a libopus -b:a 128k /tmp/sample.webm
             ./dist/bloodwave --decode-check /tmp/sample.webm /tmp/ref.wav
           else
             echo "ffmpeg absent, skipping decode-check"

@@ -159,7 +159,7 @@ Package {
             include_dirs: ["native", "native/vendor/opus/include", "native/vendor/opus/celt", "native/vendor/opus/silk", "native/vendor/opus/silk/float", "native/vendor/opus/src"]
             c_flags: ["-DOPUS_BUILD", "-DUSE_ALLOCA"]
         }
-        macos: Link { frameworks: ["AudioToolbox", "CoreAudio"] }
+        macos: Link { frameworks: ["AudioToolbox", "CoreAudio"], ld_flags: ["-Wl,-all_load"] }
         linux: Link { libs: ["asound"] }
         windows: Link { libs: ["ole32"] }
     }
