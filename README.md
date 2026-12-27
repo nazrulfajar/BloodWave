@@ -1,43 +1,56 @@
 # BloodWave
 
-A YouTube Music client rewritten in [Blood](https://github.com/anomalyco/blood),
-targeting Windows, macOS, Linux, Android and iOS.
-
 ![CI](https://github.com/nazrulfajar/BloodWave/actions/workflows/ci.yml/badge.svg)
 
-The application is written in Blood with C audio backends and vendored
-codecs. BloodWave's own sources are MIT licensed (see `LICENSE`).
-See the codec licensing notes below before redistributing binaries.
+BloodWave plays local audio and searches YouTube Music. It uses
+[Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+for the shared catalog and queue logic, Blood `pkg/ui` on desktop, Android
+Views on Android and UIKit on iOS.
 
-> **Pre-alpha warning.** Blood is pre-alpha with no compatibility
-> promise before 1.0. Its TLS/HTTP stack (`pkg/http`, `pkg/tls`) is
-> unaudited and upstream says not to use it in production. Search
-> uses it anyway so the rewrite can be tested end to end — treat
-> BloodWave the same way: an experiment, not production software.
+> **Experimental builds.** The desktop HTTP/TLS stack is pre-alpha and
+> unaudited. The mobile apps use the system HTTPS clients. Online search
+> and playback depend on an unofficial service that can refuse requests.
+> There is no sign-in, background playback on mobile, or store distribution.
 
-## What works today
+## Run an app
 
-| Area | Status |
-| --- | --- |
-| Search YouTube Music (Innertube, `ANDROID_MUSIC` client) | Implemented in Blood (`ytmusic.blood`), stub-tested in CI, usable from the UI Search button and from `bloodwave --search <query>` |
-| Queue: next/prev, shuffle, repeat off/all/one | Implemented and unit-tested (`queue.blood`) |
-| LRC lyrics with karaoke word timing | Implemented and unit-tested (`lrc.blood`): evenly spread word timings between lines |
-| Desktop UI (Windows/macOS/Linux) via Blood `pkg/ui` | Window, search field, clickable track list, transport controls, lyric lines |
-| Audio playback (local WAV/FLAC) | Implemented. PCM bytes reach the device unchanged at the file's exact rate/channels/depth: WASAPI exclusive (Windows), ALSA hw: direct (Linux), CoreAudio HAL hog mode (macOS); opening fails instead of resampling when the device cannot do the format. Android AAudio and iOS RemoteIO use the shared mixer and report bitperfect=no. Streaming is connected: Play (UI) and --play-url resolve the Opus itag 251 stream, download, demux and decode it (vendored libopus), then play through the same engine. HLS/AAC (VOD and live) is handled too: playlist parsing, TS demux, AAC decode via vendored faad2 (GPLv2, see native/vendor/faad/COPYING; binaries containing it are GPLv2, BloodWave's own code remains MIT) |
-| Sign-in, downloads, themes, scrobbling | Not yet |
+Download the artifact for your platform from a successful [CI run](https://github.com/nazrulfajar/BloodWave/actions/workflows/ci.yml).
+Unpack GitHub's outer ZIP first. GitHub Releases also offer individual files.
 
-## Platform status
+| Platform | Application | Requirements |
+| --- | --- | --- |
+| Windows | `bloodwave-windows-x86_64.zip` → `bloodwave.exe` | x86_64; unsigned |
+| Linux | `bloodwave-linux-x86_64.tar.gz` → `./bloodwave` | x86_64, Vulkan/wgpu and a graphical session |
+| macOS | `bloodwave-macos-arm64.app.zip` → `BloodWave.app` | Apple silicon; ad hoc signature, no notarization. The `.tar.gz` contains the CLI binary. |
+| Android | `bloodwave-android-arm64.apk` | Android 9+ (API 28), `arm64-v8a`. Install the test-signed APK. Each build uses a fresh disposable key; replacing a different build requires removing the previous install and its data. |
+| iOS Simulator | `bloodwave-ios-simulator-arm64.zip` → `BloodWave.app` | Apple silicon, Xcode with iOS 17.4+ simulator. Install by dragging the extracted app onto a running simulator. |
+| iPhone/iPad | `bloodwave-ios-arm64-unsigned.ipa` | iOS 17.4+. Requires Apple signing and provisioning before installation. |
 
-Everything below is built by GitHub Actions on free standard runners
-(this repo is public, so compute is $0), never on a developer machine.
+The unsigned Android `.aab` is for distribution tooling. The Android library
+archive, iOS `.a` and generated C header remain available to embedders.
+CI has no production signing credentials.
 
-| Target | Artifact on release | Runner | Notes |
-| --- | --- | --- | --- |
-| Linux x86_64 | `bloodwave-linux-x86_64.tar.gz` | `ubuntu-24.04` | `blood check` + `blood test` + build + `--self-test` smoke run. Opening the window needs a Vulkan/wgpu runtime on the user's machine |
-| Windows x86_64 | `bloodwave-windows-x86_64.zip` | `windows-2025` | Same gate. Blood's Windows support is experimental upstream |
-| macOS arm64 | `bloodwave-macos-arm64.tar.gz` | `macos-latest` | Same gate, unsigned |
-| Android arm64 | `bloodwave-android-arm64.tar.gz` (`libbloodwave.so` + header) | `ubuntu-24.04` + NDK 27 | Blood `cdylib` for `android-arm64` (API 28+). A NativeActivity/BloodView host app still has to be packaged around it |
-| iOS arm64 | `libbloodwave.a` + header | `macos-latest` | Blood `staticlib` for `ios-arm64` (iOS 17.4+). An Xcode host app using `BloodViewController` still has to link it |
+### Listening
+
+- **Desktop:** enter the full WAV or FLAC path in the local field and
+  click **Open file**, then **Play**. For online playback, enter a query
+  in the separate search field, click **Search**, select a row and press
+  **Play**. The CLI also accepts paths with spaces. The desktop engine
+  requests the source format directly using WASAPI exclusive, ALSA `hw:`
+  or CoreAudio HAL. Unsupported device formats can fail to open.
+- **Mobile:** tap **Open audio** and select one or more tracks with the
+  system file picker, or search and tap a result. A successful search or
+  file selection replaces the current queue. Use Prev, Play/Pause, Next,
+  Repeat all and the seek slider. The player pauses when the app leaves
+  the foreground. A queue belongs to the current session.
+- Desktop resolves WebM/Opus or HLS/AAC. Mobile uses Blood to select an
+  HTTPS AAC/MP4 or HLS URL and hands it to MediaPlayer or AVPlayer. Mobile
+  output uses the OS mixer. Some results have no compatible direct URL.
+
+BloodWave sources are MIT licensed. See `native/vendor/opus/COPYING` and
+`native/vendor/faad/COPYING` for third-party licenses. Binaries including
+FAAD2 are subject to GPLv2.
+
 
 ## Layout
 
@@ -51,7 +64,8 @@ Files share a namespace where they work on the same state.
 | `src/audio/` | WAV/FLAC input, PCM frame alignment, null sink and the device interface. |
 | `src/stream/` | Search and resolution (`ytmusic`, `resolve`), HLS, TS and WebM parsing, decoder sessions (`codecs`), playback (`stream`) and fixture comparison (`compare`). |
 | `src/desktop/` | CLI entry (`main`), rendering (`view`), event handling (`events`) and playback state transitions (`playback`). |
-| `src/mobile/` | C ABI exports for Android and iOS host applications. |
+| `src/mobile/` | UTF-8 C ABI for search requests/results, player requests/results and queue advancement. |
+| `platforms/` | Android activity and JNI, UIKit scene and controller, macOS bundle metadata. |
 | `native/` | Device and decoder implementations in C. Third-party sources and licenses live in `native/vendor/`. |
 | `scripts/ci/` | Runner setup and shared verification and packaging commands. |
 
@@ -74,14 +88,21 @@ select the branch, or `gh workflow run ci.yml --ref <branch>`.
   self-tests and compare decoded audio against the reference WAV. Paths
   include spaces to exercise CLI argument handling. CI also checks that
   at least 90% of the reference samples were compared.
-- Android and iOS checks inspect the library architecture, exported symbols
-  and generated header. Tests run on the hosts. These checks do not exercise
-  a mobile app, live streaming or physical audio devices.
-- CI downloads all five platform artifacts and generates `SHA256SUMS.txt`.
-  A `vX.Y.Z` tag triggers a rebuild and checksum verification before the
-  publish job creates an unsigned GitHub Release. Only that job can write
-  repository contents. After downloading all release files, verify them
-  with `sha256sum -c SHA256SUMS.txt`.
+- Android builds the APK from a validated App Bundle, checks native library
+  alignment and APK signatures, installs it on a Google APIs emulator
+  with ARM translation, and verifies launch, Blood catalog parsing and playback progress
+  using a separate instrumentation APK. A translated
+  emulator is not a physical ARM64 device.
+- Apple builds a macOS bundle, a device IPA and a separate simulator app.
+  The simulator smoke test starts the UI, exercises the Blood response and
+  queue API, and waits for AVPlayer progress on the generated reference WAV.
+- CI checks both mobile library architectures and ABI exports, downloads
+  all platform artifacts and computes `SHA256SUMS.txt`. A `vX.Y.Z` tag
+  rebuilds the same targets and verifies checksums before publishing to
+  GitHub Releases. Only the publish job can write repository contents.
+  To verify the downloaded set, run `sha256sum -c SHA256SUMS.txt`.
+- Automated checks do not verify live service availability, physical
+  speakers, vendor-specific devices, or production signatures.
 
 ## Running the CLI bits
 
@@ -102,8 +123,7 @@ select the branch, or `gh workflow run ci.yml --ref <branch>`.
    still buffers whole tracks for progressive playback and whole initial
    HLS playlists. Buffered input is capped at 64 MiB (32 MiB per HLS
    segment). Live updates retain one decoded segment at a time.
-2. Android host app (NativeActivity + `pkg/ui/android` Vulkan host)
-   and iOS host app (Xcode + `pkg/ui/ios`) around the mobile exports.
+2. Persist queues, integrate system media sessions and test audio interruptions on physical devices.
 3. Sign-in (OAuth), library pages, downloads, themes, mini-player.
 4. Resolve the remaining lint warnings and make warnings blocking.
 

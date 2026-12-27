@@ -1,10 +1,7 @@
 name: Release
 
-# CD: pushing a vX.Y.Z tag rebuilds every platform through the same
-# free standard runners as CI, then publishes one GitHub Release with
-# all five platform artifacts attached. No signing secrets exist in
-# this repo: desktop binaries are unsigned, Android is a bare .so,
-# iOS is a bare static library. See README.md "Platform status".
+# Rebuild and verify the complete application set before publishing.
+# No production signing identities: see README.md for install requirements.
 
 on:
   push:
