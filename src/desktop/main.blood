@@ -144,7 +144,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             std.sys.Stdio.write_out("played $path: backend=${bloodwave.audioengine.backend_name(r.backend)} bitperfect=$bp bytes=${r.bytes_written} code=${r.code}\n")?
             if r.code == 0 { 0 } else { 1 }
         } else {
-            provide { std.sys.Host, ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
+            provide { ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
                 ui.run("BloodWave", 900.0, 640.0, initial_state(), draw, on)
             }
         }
