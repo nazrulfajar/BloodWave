@@ -54,6 +54,12 @@ FAAD2 are subject to GPLv2. The Linux package includes wgpu-native v29.0.1.1
 under the MIT license (see `platforms/linux/LICENSE-wgpu-native`).
 
 
+## Design reference
+
+Use the [BloodWave design guide](DESIGN.md) and [editable FigCraft file](docs/design/BloodWave.figcraft)
+for desktop and mobile UI work. The [home screen preview](docs/design/BloodWave-Home.png)
+shows the intended design. See the platform notes above for current app behavior.
+
 ## Layout
 
 The desktop package uses `src/` with the dependencies, grants and native
