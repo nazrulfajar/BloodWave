@@ -4,6 +4,8 @@ namespace bloodwave
 enum Phase { Idle, Webm, Hls }
 
 struct State {
+    profile: str = "guest"
+    save_ticks: u64 = 0
     query: str = ""
     path: str = ""
     search_results: Vec<bloodwave.track.Track> = [],
@@ -53,6 +55,8 @@ fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.t
 
 fn initial_state() -> State {
     State {
+        profile: "guest",
+        save_ticks: 0,
         query: "",
         search_results: [],
         search_status: "",

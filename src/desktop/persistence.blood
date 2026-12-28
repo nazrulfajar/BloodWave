@@ -1,0 +1,141 @@
+namespace bloodwave
+
+const SNAPSHOT_MAX_BYTES: u64 = 4194304
+
+fn safe_profile(profile: str) -> str {
+    if profile.is_empty() || profile.len() > 64 {
+        return "guest"
+    }
+    let out = ""
+    for i in 0..profile.len() {
+        let b = profile.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if ok {
+            out = "$out${profile[i..i + 1]}"
+        } else {
+            out = "${out}_"
+        }
+    }
+    if out.is_empty() { "guest" } else { out }
+}
+
+fn join_path_style(base: str, child: str, windows: bool) -> str {
+    if base.is_empty() {
+        return child.clone()
+    }
+    let last = base.byte(base.len() - 1)
+    let has_sep = last == 47 || last == 92
+    if has_sep {
+        "$base$child"
+    } else if windows {
+        "$base\\$child"
+    } else {
+        "$base/$child"
+    }
+}
+
+fn resolve_data_dir(override_dir: Option<str>, localappdata: Option<str>, xdg: Option<str>, home: Option<str>, windows: bool) -> str {
+    match override_dir {
+        .Some(dir) => return dir.clone(),
+        .None => {}
+    }
+    if windows {
+        match localappdata {
+            .Some(base) => return join_path_style(base.clone(), "BloodWave", true),
+            .None => {}
+        }
+    } else {
+        match xdg {
+            .Some(base) => return join_path_style(base.clone(), "bloodwave", false),
+            .None => {}
+        }
+    }
+    match home {
+        .Some(base) => return join_path_style(join_path_style(base.clone(), ".local", windows), "share/bloodwave", windows),
+        .None => {}
+    }
+    "."
+}
+
+fn data_dir() -> str needs { std.sys.Env } {
+    let override_dir = std.sys.Env.var_non_empty("BLOODWAVE_DATA_DIR")
+    let localappdata = std.sys.Env.var_non_empty("LOCALAPPDATA")
+    let xdg = std.sys.Env.var_non_empty("XDG_DATA_HOME")
+    let home = std.sys.Env.var_non_empty("HOME")
+    resolve_data_dir(override_dir, localappdata, xdg, home, std.os.windows())
+}
+
+fn snapshot_path(profile: str) -> str needs { std.sys.Env } {
+    let name = "${safe_profile(profile)}.json"
+    join_path_style(data_dir(), name, std.os.windows())
+}
+
+fn text_to_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        out.push(text.byte(i))
+    }
+    out
+}
+
+fn state_snapshot_text(s: State) -> str {
+    let snap = bloodwave.session.snapshot_from_player(s.profile.clone(), s.player)
+    bloodwave.session.encode_snapshot(snap)
+}
+
+fn restore_state_from_text(mut s: State, text: str) -> bool {
+    let player = match bloodwave.session.decode_player(s.profile.clone(), text) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    s.player = player
+    s.phase = .Idle
+    s.menu_target = .None
+    s.status = "Paused - press Play"
+    true
+}
+
+fn save_state_snapshot(s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = snapshot_path(s.profile.clone())
+    let dir = data_dir()
+    let bytes = text_to_bytes(state_snapshot_text(s))
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn load_state_snapshot(profile: str) -> Option<bloodwave.queue.Player> needs { std.sys.Env, std.sys.Fs } {
+    let path = snapshot_path(profile.clone())
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return .None }
+    if raw.is_empty() || raw.len() > SNAPSHOT_MAX_BYTES {
+        return .None
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return .None }
+    bloodwave.session.decode_player(profile, text)
+}
+
+fn initial_persistent_state() -> State needs { std.sys.Env, std.sys.Fs } {
+    let s = initial_state()
+    let path = snapshot_path(s.profile.clone())
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return s }
+    if raw.is_empty() || raw.len() > SNAPSHOT_MAX_BYTES {
+        return s
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return s }
+    let _ok = restore_state_from_text(mut s, text)
+    s
+}
+
+fn clear_profile_data(profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = snapshot_path(profile)
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        e => false,
+    }
+}

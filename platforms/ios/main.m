@@ -69,6 +69,9 @@ static const uint64_t BWListSearch = 2;
     NSURLSessionDataTask *_task, *_searchTask;
     AVPlayer *_player;
     id _clock;
+    BOOL _restoringSnapshot;
+    uint64_t _pendingPositionMs, _lastKnownPositionMs;
+    NSTimeInterval _lastSaveTime;
     // UI sections/state (FigCraft mobile)
     UIScrollView *_homeSection, *_librarySection, *_settingsSection, *_playerSection;
     UIView *_searchSection, *_detailSection, *_deviceSection;
@@ -771,6 +774,7 @@ static const uint64_t BWListSearch = 2;
     [self reloadAllTables];
     [self rebuildHome];
     [self refreshDerived];
+    [self saveSnapshot];
 }
 
 - (void)restoreQueueOrder {
@@ -780,6 +784,7 @@ static const uint64_t BWListSearch = 2;
     [self refreshShuffleButton];
     if (!original.count || original.count != _songs.count) {
         [self refreshDerived];
+        [self saveSnapshot];
         return;
     }
     uint64_t current = [self currentEntryId];
@@ -802,6 +807,7 @@ static const uint64_t BWListSearch = 2;
         [self rebuildHome];
     }
     [self refreshDerived];
+    [self saveSnapshot];
 }
 
 - (void)refreshShuffleButton {
@@ -883,6 +889,7 @@ static const uint64_t BWListSearch = 2;
     }
     _queueRevision++;
     [self refreshShuffleButton];
+    [self saveSnapshot];
 }
 
 - (void)queueRemoveEntryId:(uint64_t)entryId {
@@ -967,6 +974,7 @@ static const uint64_t BWListSearch = 2;
         [self rebuildHome];
         [self refreshDerived];
     }
+    [self saveSnapshot];
 }
 
 - (void)queueClear {
@@ -990,6 +998,7 @@ static const uint64_t BWListSearch = 2;
     [self reloadAllTables];
     [self rebuildHome];
     [self refreshDerived];
+    [self saveSnapshot];
 }
 
 - (void)toggleShuffle:(UIButton *)button {
@@ -1419,6 +1428,244 @@ static const uint64_t BWListSearch = 2;
     [self rebuildQueueSheet];
 }
 
+- (NSURL *)applicationDataDirectoryURL {
+    NSURL *base = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
+        inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:NULL];
+    if (!base) {
+        base = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"]
+                          isDirectory:YES];
+    }
+    return [base URLByAppendingPathComponent:@"BloodWave" isDirectory:YES];
+}
+
+- (NSURL *)snapshotURL {
+    return [self.applicationDataDirectoryURL URLByAppendingPathComponent:@"guest.json"];
+}
+
+- (NSURL *)localFilesDirectoryURL {
+    return [self.applicationDataDirectoryURL URLByAppendingPathComponent:@"Local" isDirectory:YES];
+}
+
+- (uint64_t)snapshotPositionMs {
+    if (_player.currentItem) {
+        double time = CMTimeGetSeconds(_player.currentTime);
+        if (isfinite(time) && time > 0) return (uint64_t)(time * 1000.0);
+    }
+    return _lastKnownPositionMs;
+}
+
+- (NSDictionary *)snapshotDictionary {
+    NSMutableArray<NSDictionary *> *queue = [NSMutableArray arrayWithCapacity:_songs.count];
+    for (NSDictionary *entry in _songs) {
+        if (![entry isKindOfClass:NSDictionary.class]) continue;
+        NSNumber *ident = [entry[@"entry_id"] isKindOfClass:NSNumber.class] ? entry[@"entry_id"] : nil;
+        NSDictionary *media = [self normalizedMedia:entry[@"media"]];
+        if (!ident || !media) continue;
+        NSString *origin = ([entry[@"origin"] isKindOfClass:NSString.class] && [entry[@"origin"] length])
+            ? entry[@"origin"] : @"queue";
+        NSDictionary *track = [self normalizedTrack:entry[@"track"]];
+        [queue addObject:@{
+            @"entry_id": ident,
+            @"media": media,
+            @"origin": origin,
+            @"track": track
+        }];
+    }
+    long long index = (_index >= 0 && _index < (NSInteger)_songs.count) ? (long long)_index : -1;
+    NSArray<NSNumber *> *original = _shuffleOriginalIds ?: [self entryIds];
+    return @{
+        @"version": @1,
+        @"profile": @"guest",
+        @"queue": queue,
+        @"index": @(index),
+        @"repeat": _repeatMode ?: @"off",
+        @"shuffle": @(_shuffled),
+        @"original": original,
+        @"seed": @((unsigned long long)_shuffleSeed),
+        @"position_ms": @([self snapshotPositionMs])
+    };
+}
+
+- (void)saveSnapshot {
+    if (_restoringSnapshot) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:[self snapshotDictionary] options:0 error:NULL];
+    if (!data.length) return;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:self.applicationDataDirectoryURL
+                                                withIntermediateDirectories:YES attributes:nil error:NULL]) return;
+    _lastSaveTime = NSDate.date.timeIntervalSinceReferenceDate;
+    [data writeToURL:self.snapshotURL options:NSDataWritingAtomic error:NULL];
+}
+
+- (void)persistState {
+    [self saveSnapshot];
+}
+
+- (void)saveOnNotification:(NSNotification *)note {
+    [self saveSnapshot];
+}
+
+- (NSDictionary *)validatedSnapshot:(id)raw {
+    if (![raw isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *dict = (NSDictionary *)raw;
+    id version = dict[@"version"];
+    if (![version isKindOfClass:NSNumber.class] || [version unsignedLongLongValue] != 1) return nil;
+    id profile = dict[@"profile"];
+    if (![profile isKindOfClass:NSString.class] || ![profile isEqualToString:@"guest"]) return nil;
+    id rawQueue = dict[@"queue"];
+    if (![rawQueue isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+    for (id candidate in (NSArray *)rawQueue) {
+        if (![candidate isKindOfClass:NSDictionary.class]) return nil;
+        NSDictionary *entry = (NSDictionary *)candidate;
+        id rawId = entry[@"entry_id"];
+        if (![rawId isKindOfClass:NSNumber.class]) return nil;
+        uint64_t entryId = [rawId unsignedLongLongValue];
+        if (!entryId || [seen containsObject:@(entryId)]) return nil;
+        [seen addObject:@(entryId)];
+        NSDictionary *media = [self normalizedMedia:entry[@"media"]];
+        if (!media) return nil;
+        id origin = entry[@"origin"];
+        if (![origin isKindOfClass:NSString.class] || ![origin length]) return nil;
+        id rawTrack = entry[@"track"];
+        if (![rawTrack isKindOfClass:NSDictionary.class]) return nil;
+        NSDictionary *trackDict = (NSDictionary *)rawTrack;
+        for (NSString *key in @[@"video_id", @"title", @"artist", @"album"]) {
+            if (![trackDict[key] isKindOfClass:NSString.class]) return nil;
+        }
+        id duration = trackDict[@"duration_ms"];
+        if (![duration isKindOfClass:NSNumber.class]) return nil;
+        double durationValue = [duration doubleValue];
+        if (!isfinite(durationValue) || durationValue < 0) return nil;
+        NSDictionary *track = [self normalizedTrack:trackDict];
+        [entries addObject:@{
+            @"entry_id": @(entryId),
+            @"media": media,
+            @"origin": origin,
+            @"track": track
+        }];
+    }
+    id rawIndex = dict[@"index"];
+    if (![rawIndex isKindOfClass:NSNumber.class]) return nil;
+    double indexValue = [rawIndex doubleValue];
+    if (!isfinite(indexValue)) return nil;
+    long long index = [rawIndex longLongValue];
+    if ((double)index != indexValue) return nil;
+    if (index < -1 || index >= (long long)entries.count) return nil;
+    id rawRepeat = dict[@"repeat"];
+    if (![rawRepeat isKindOfClass:NSString.class]) return nil;
+    NSString *repeat = (NSString *)rawRepeat;
+    if (![repeat isEqualToString:@"off"] && ![repeat isEqualToString:@"all"] &&
+        ![repeat isEqualToString:@"one"]) return nil;
+    id rawShuffle = dict[@"shuffle"];
+    if (![rawShuffle isKindOfClass:NSNumber.class]) return nil;
+    id rawSeed = dict[@"seed"];
+    if (![rawSeed isKindOfClass:NSNumber.class]) return nil;
+    id rawOriginal = dict[@"original"];
+    if (![rawOriginal isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray<NSNumber *> *original = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *originalSeen = [NSMutableSet set];
+    for (id value in (NSArray *)rawOriginal) {
+        if (![value isKindOfClass:NSNumber.class]) return nil;
+        NSNumber *key = @([value unsignedLongLongValue]);
+        if (![seen containsObject:key] || [originalSeen containsObject:key]) return nil;
+        [originalSeen addObject:key];
+        [original addObject:key];
+    }
+    id rawPosition = dict[@"position_ms"];
+    if (![rawPosition isKindOfClass:NSNumber.class]) return nil;
+    double positionValue = [rawPosition doubleValue];
+    if (!isfinite(positionValue) || positionValue < 0) return nil;
+    return @{
+        @"entries": entries,
+        @"index": @(index),
+        @"repeat": repeat,
+        @"shuffle": @([rawShuffle boolValue]),
+        @"original": original,
+        @"seed": @([rawSeed unsignedLongLongValue]),
+        @"position_ms": @([rawPosition unsignedLongLongValue])
+    };
+}
+
+- (BOOL)restoreSnapshot {
+    NSURL *url = self.snapshotURL;
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    if (!data.length) return NO;
+    id raw = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    NSDictionary *snapshot = [self validatedSnapshot:raw];
+    if (!snapshot) {
+        [NSFileManager.defaultManager removeItemAtURL:url error:NULL];
+        return NO;
+    }
+    _restoringSnapshot = YES;
+    [self invalidateQueueUndo];
+    _songs = [snapshot[@"entries"] mutableCopy];
+    _index = [snapshot[@"index"] integerValue];
+    _repeatMode = snapshot[@"repeat"];
+    _shuffled = [snapshot[@"shuffle"] boolValue];
+    _shuffleSeed = [snapshot[@"seed"] unsignedLongLongValue];
+    _nextEntryId = 1;
+    for (NSDictionary *entry in _songs) {
+        uint64_t next = [entry[@"entry_id"] unsignedLongLongValue] + 1;
+        if (next > _nextEntryId) _nextEntryId = next;
+    }
+    NSArray<NSNumber *> *original = snapshot[@"original"];
+    _shuffleOriginalIds = (_shuffled && original.count) ? [original copy] : nil;
+    _queueRevision++;
+    _lastKnownPositionMs = [snapshot[@"position_ms"] unsignedLongLongValue];
+    [self refreshRepeatButton];
+    [self refreshShuffleButton];
+    if (_index >= 0 && _index < (NSInteger)_songs.count) {
+        [self selectEntryAtIndex:_index autoplay:NO startPositionMs:_lastKnownPositionMs];
+    } else {
+        _index = -1;
+    }
+    _restoringSnapshot = NO;
+    return YES;
+}
+
+- (void)clearProfileData {
+    _restoringSnapshot = YES;
+    [self clear];
+    [self invalidateQueueUndo];
+    _songs = [NSMutableArray array];
+    _searchResults = [NSMutableArray array];
+    _searchRevision++;
+    _index = -1;
+    _repeatMode = @"off";
+    _shuffled = NO;
+    _shuffleOriginalIds = nil;
+    _shuffleSeed = 22222;
+    _nextEntryId = 1;
+    _lastKnownPositionMs = 0;
+    _pendingPositionMs = 0;
+    _queueRevision++;
+    _restoringSnapshot = NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtURL:self.snapshotURL error:NULL];
+    [fm removeItemAtURL:self.localFilesDirectoryURL error:NULL];
+    [self refreshRepeatButton];
+    [self refreshShuffleButton];
+    _status.text = @"";
+    if (_titleLabel) _titleLabel.text = @"Belum ada lagu";
+    [self setPlaybackStatus:@""];
+    [self reloadAllTables];
+    [self rebuildHome];
+    [self refreshDerived];
+}
+
+- (NSURL *)persistentLocalCopyOfURL:(NSURL *)source {
+    if (!source.isFileURL) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *directory = self.localFilesDirectoryURL;
+    if (![fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:NULL]) return nil;
+    NSString *name = source.lastPathComponent.length ? source.lastPathComponent : @"audio";
+    NSString *unique = [NSString stringWithFormat:@"%@-%@", NSUUID.UUID.UUIDString, name];
+    NSURL *destination = [directory URLByAppendingPathComponent:unique];
+    if (![fm copyItemAtURL:source toURL:destination error:NULL]) return nil;
+    return destination;
+}
+
 #pragma mark - View Lifecycle
 
 - (void)viewDidLayoutSubviews {
@@ -1495,12 +1742,6 @@ static const uint64_t BWListSearch = 2;
             [sectionView.bottomAnchor constraintEqualToAnchor:host.bottomAnchor]
         ]];
     }
-    [self showSection:BWSectionHome];
-    [self rebuildHome];
-    [self refreshDerived];
-    [self refreshMoods];
-    [self syncPlayControl:NO];
-
     _player = [AVPlayer new];
     __weak PlayerController *weakSelf = self;
     _clock = [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 2)
@@ -1511,6 +1752,16 @@ static const uint64_t BWListSearch = 2;
         name:AVPlayerItemFailedToPlayToEndTimeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(interrupted:)
         name:AVAudioSessionInterruptionNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(saveOnNotification:)
+        name:UIApplicationWillTerminateNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(saveOnNotification:)
+        name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [self restoreSnapshot];
+    [self showSection:BWSectionHome];
+    [self rebuildHome];
+    [self refreshDerived];
+    [self refreshMoods];
+    [self syncPlayControl:NO];
 }
 
 #pragma mark - Build Mini Player
@@ -2508,9 +2759,11 @@ static const uint64_t BWListSearch = 2;
 }
 
 - (void)queueSeekChanged {
-    double target = _queuePosition.value;
+    double target = MAX(0, _queuePosition.value);
     [_player seekToTime:CMTimeMakeWithSeconds(target, 600)];
     _queueElapsed.text = [self formatClock:target];
+    _lastKnownPositionMs = (uint64_t)(target * 1000.0);
+    [self saveSnapshot];
 }
 
 - (void)queueRowTapped:(UIButton *)sender {
@@ -2955,6 +3208,81 @@ static const uint64_t BWListSearch = 2;
     if (_undoValid || _songs.count != 4 || [self currentEntryId] != queueEntryId || _index != 3) abort();
     if (![[self entryIds] isEqualToArray:@[@1, @4, @2, @3]]) abort();
 
+    NSFileManager *fileManager = NSFileManager.defaultManager;
+    NSURL *snapshotURL = self.snapshotURL;
+    [fileManager createDirectoryAtURL:self.applicationDataDirectoryURL
+          withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fileManager removeItemAtURL:snapshotURL error:NULL];
+    [fileManager removeItemAtURL:self.localFilesDirectoryURL error:NULL];
+
+    [[@"{not json" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:snapshotURL atomically:YES];
+    if ([self restoreSnapshot] || [fileManager fileExistsAtPath:snapshotURL.path]) abort();
+
+    NSDictionary *unknownVersion = @{
+        @"version": @2, @"profile": @"guest", @"queue": @[], @"index": @(-1),
+        @"repeat": @"off", @"shuffle": @NO, @"original": @[], @"seed": @22222, @"position_ms": @0
+    };
+    NSData *unknownData = [NSJSONSerialization dataWithJSONObject:unknownVersion options:0 error:NULL];
+    [unknownData writeToURL:snapshotURL atomically:YES];
+    if ([self restoreSnapshot] || [fileManager fileExistsAtPath:snapshotURL.path]) abort();
+
+    NSURL *copiedFixture = [self persistentLocalCopyOfURL:fixture];
+    if (!copiedFixture || ![fileManager fileExistsAtPath:copiedFixture.path]) abort();
+    NSDictionary *localSong = @{@"file": copiedFixture, @"title": @"Fixture"};
+    [self replace:@[localSong, catalogItem]];
+    _index = 1;
+    _repeatMode = @"one";
+    _shuffled = NO;
+    _shuffleOriginalIds = nil;
+    _shuffleSeed = 22222;
+    _lastKnownPositionMs = 4200;
+    [self refreshRepeatButton];
+    [self refreshShuffleButton];
+    [self saveSnapshot];
+    if (![fileManager fileExistsAtPath:snapshotURL.path]) abort();
+
+    NSMutableDictionary *duplicateEntry = [_songs[1] mutableCopy];
+    duplicateEntry[@"entry_id"] = @1;
+    NSDictionary *duplicateSnapshot = @{
+        @"version": @1, @"profile": @"guest", @"queue": @[_songs[0], duplicateEntry],
+        @"index": @0, @"repeat": @"off", @"shuffle": @NO, @"original": @[@1, @2],
+        @"seed": @22222, @"position_ms": @0
+    };
+    NSData *duplicateData = [NSJSONSerialization dataWithJSONObject:duplicateSnapshot options:0 error:NULL];
+    [duplicateData writeToURL:snapshotURL options:NSDataWritingAtomic error:NULL];
+    if ([self restoreSnapshot] || [fileManager fileExistsAtPath:snapshotURL.path]) abort();
+
+    [self clearProfileData];
+    if ([fileManager fileExistsAtPath:snapshotURL.path] || _songs.count != 0 || _index != -1) abort();
+    if (![fileManager fileExistsAtPath:fixture.path]) abort();
+    if ([fileManager fileExistsAtPath:copiedFixture.path]) abort();
+
+    NSURL *secondCopy = [self persistentLocalCopyOfURL:fixture];
+    if (!secondCopy || ![fileManager fileExistsAtPath:secondCopy.path]) abort();
+    NSDictionary *secondLocalSong = @{@"file": secondCopy, @"title": @"Fixture"};
+    [self replace:@[secondLocalSong, catalogItem]];
+    _index = 1;
+    _repeatMode = @"one";
+    _shuffled = YES;
+    _shuffleOriginalIds = @[@2, @1];
+    _shuffleSeed = 33333;
+    _lastKnownPositionMs = 4200;
+    [self refreshRepeatButton];
+    [self refreshShuffleButton];
+    [self saveSnapshot];
+    if (![self restoreSnapshot]) abort();
+    if (_songs.count != 2 || _index != 1 || [self currentEntryId] != 2 ||
+        ![_repeatMode isEqualToString:@"one"] || !_shuffled ||
+        ![_shuffleOriginalIds isEqualToArray:@[@2, @1]] || _shuffleSeed != 33333 ||
+        _lastKnownPositionMs < 4000 ||
+        ![_songs[0][@"media"][@"source"] isEqualToString:@"local"] ||
+        ![_songs[0][@"media"][@"id"] isEqualToString:secondCopy.path] ||
+        ![_songs[1][@"media"][@"source"] isEqualToString:@"youtube_music"] ||
+        ![_songs[1][@"track"][@"title"] isEqualToString:@"Lagu Uji é"] ||
+        [_songs[1][@"track"][@"duration_ms"] unsignedLongLongValue] != 185000) abort();
+    if (_player.timeControlStatus == AVPlayerTimeControlStatusPlaying) abort();
+    [self clearProfileData];
+
     [self replace:@[song]];
     [self selectSongAtIndex:0];
 }
@@ -2974,9 +3302,15 @@ static const uint64_t BWListSearch = 2;
 
 - (void)pause {
     [_player pause];
+    if (_player.currentItem) {
+        double time = CMTimeGetSeconds(_player.currentTime);
+        if (isfinite(time) && time >= 0 && (time > 0 || _lastKnownPositionMs == 0))
+            _lastKnownPositionMs = (uint64_t)(time * 1000.0);
+    }
     [self syncPlayControl:NO];
     if (_player.currentItem) [self setPlaybackStatus:@"Dijeda"];
     [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:NULL];
+    [self saveSnapshot];
 }
 
 - (void)clear {
@@ -2985,6 +3319,8 @@ static const uint64_t BWListSearch = 2;
     _task = nil;
     [self pause];
     [_player replaceCurrentItemWithPlayerItem:nil];
+    _pendingPositionMs = 0;
+    _lastKnownPositionMs = 0;
     _position.enabled = NO;
     _position.value = 0;
     _elapsedLabel.text = @"0:00";
@@ -3019,6 +3355,7 @@ static const uint64_t BWListSearch = 2;
     [self reloadAllTables];
     [self rebuildHome];
     [self refreshDerived];
+    [self saveSnapshot];
 }
 
 - (void)applySearchFailureForToken:(NSUInteger)token {
@@ -3077,7 +3414,10 @@ static const uint64_t BWListSearch = 2;
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSMutableArray *queue = [NSMutableArray array];
     for (NSURL *url in urls) {
-        if (url.isFileURL) [queue addObject:@{@"title":url.lastPathComponent, @"file":url}];
+        if (!url.isFileURL) continue;
+        NSURL *stored = [self persistentLocalCopyOfURL:url] ?: url;
+        NSString *title = url.lastPathComponent.length ? url.lastPathComponent : stored.lastPathComponent;
+        [queue addObject:@{@"title": title ?: @"", @"file": stored}];
     }
     if (queue.count) [self replace:queue];
 }
@@ -3105,6 +3445,7 @@ static const uint64_t BWListSearch = 2;
     [self reloadAllTables];
     [self rebuildHome];
     [self refreshDerived];
+    [self saveSnapshot];
 }
 
 - (void)appendQueueItem:(id)item origin:(NSString *)origin {
@@ -3126,6 +3467,7 @@ static const uint64_t BWListSearch = 2;
     [self reloadAllTables];
     [self rebuildHome];
     [self refreshDerived];
+    [self saveSnapshot];
 }
 
 - (void)playSearchItemAtIndex:(NSInteger)index {
@@ -3231,13 +3573,19 @@ static const uint64_t BWListSearch = 2;
 }
 
 - (void)selectEntryAtIndex:(NSInteger)index {
-    [self selectEntryAtIndex:index autoplay:_active];
+    [self selectEntryAtIndex:index autoplay:_active startPositionMs:0];
 }
 
 - (void)selectEntryAtIndex:(NSInteger)index autoplay:(BOOL)autoplay {
+    [self selectEntryAtIndex:index autoplay:autoplay startPositionMs:0];
+}
+
+- (void)selectEntryAtIndex:(NSInteger)index autoplay:(BOOL)autoplay startPositionMs:(uint64_t)startPositionMs {
     if (index < 0 || index >= (NSInteger)_songs.count) return;
     [self clear];
     _index = index;
+    _pendingPositionMs = startPositionMs;
+    _lastKnownPositionMs = startPositionMs;
     [self reloadAllTables];
     NSDictionary *entry = _songs[index];
     NSDictionary *track = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
@@ -3246,6 +3594,7 @@ static const uint64_t BWListSearch = 2;
     [self setPlaybackStatus:@"Memuat…"];
     [self rebuildHome];
     [self refreshDerived];
+    [self saveSnapshot];
     NSString *source = [media[@"source"] isKindOfClass:NSString.class] ? media[@"source"] : @"";
     if ([source isEqualToString:@"local"]) {
         NSString *path = [media[@"id"] isKindOfClass:NSString.class] ? media[@"id"] : @"";
@@ -3273,7 +3622,23 @@ static const uint64_t BWListSearch = 2;
         [self setPlaybackStatus:@"Lagu tidak tersedia. Pilih lagu lain."];
         return;
     }
+    if (url.isFileURL && ![[NSFileManager defaultManager] fileExistsAtPath:url.path]) {
+        [self setPlaybackStatus:@"File tidak ditemukan. Pilih lagu lain."];
+        return;
+    }
     [_player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
+    uint64_t startMs = _pendingPositionMs;
+    _pendingPositionMs = 0;
+    if (startMs > 0) {
+        double seconds = (double)startMs / 1000.0;
+        [_player seekToTime:CMTimeMakeWithSeconds(seconds, 600)
+            toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+        _lastKnownPositionMs = startMs;
+        _position.value = (float)seconds;
+        _elapsedLabel.text = [self formatClock:seconds];
+        _queuePosition.value = (float)seconds;
+        _queueElapsed.text = [self formatClock:seconds];
+    }
     if (autoplay && _active) [self play];
     else [self setPlaybackStatus:@"Siap"];
 }
@@ -3315,6 +3680,7 @@ static const uint64_t BWListSearch = 2;
     if ([result isKindOfClass:NSString.class]) _repeatMode = result;
     [self refreshRepeatButton];
     [self refreshDerived];
+    [self saveSnapshot];
 }
 
 - (void)finishNatural {
@@ -3332,12 +3698,15 @@ static const uint64_t BWListSearch = 2;
     } else {
         [self clear];
         [self setPlaybackStatus:@"Akhir antrean"];
+        [self saveSnapshot];
     }
 }
 
 - (void)replayCurrentResume:(BOOL)resume {
     if (_player.currentItem) {
         [_player seekToTime:kCMTimeZero];
+        _lastKnownPositionMs = 0;
+        [self saveSnapshot];
         if (resume && _active) [self play];
     } else if (_index >= 0 && _index < (NSInteger)_songs.count) {
         [self selectEntryAtIndex:_index];
@@ -3357,6 +3726,7 @@ static const uint64_t BWListSearch = 2;
     } else {
         [self clear];
         [self setPlaybackStatus:@"Akhir antrean"];
+        [self saveSnapshot];
     }
 }
 
@@ -3382,7 +3752,12 @@ static const uint64_t BWListSearch = 2;
     }
 }
 
-- (void)seek { [_player seekToTime:CMTimeMakeWithSeconds(_position.value, 600)]; }
+- (void)seek {
+    double target = MAX(0, _position.value);
+    [_player seekToTime:CMTimeMakeWithSeconds(target, 600)];
+    _lastKnownPositionMs = (uint64_t)(target * 1000.0);
+    [self saveSnapshot];
+}
 
 - (void)update:(CMTime)time {
     if (!_player.currentItem) return;
@@ -3407,6 +3782,8 @@ static const uint64_t BWListSearch = 2;
         _position.value = CMTimeGetSeconds(time);
     }
     double current = CMTimeGetSeconds(time);
+    if (isfinite(current) && current >= 0 && (current > 0 || _lastKnownPositionMs == 0))
+        _lastKnownPositionMs = (uint64_t)(current * 1000.0);
     _elapsedLabel.text = [self formatClock:current];
     _durationLabel.text = [self formatClock:duration];
     _queueElapsed.text = [self formatClock:current];
@@ -3419,6 +3796,10 @@ static const uint64_t BWListSearch = 2;
         double fraction = (isfinite(duration) && duration > 0 && isfinite(current))
             ? MIN(1, MAX(0, current / duration)) : 0;
         _miniProgressWidth.constant = fraction * MAX(0, _miniPlayerView.bounds.size.width - 40);
+    }
+    NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
+    if (_player.timeControlStatus == AVPlayerTimeControlStatusPlaying && now - _lastSaveTime >= 5.0) {
+        [self saveSnapshot];
     }
 }
 
@@ -3452,6 +3833,12 @@ static const uint64_t BWListSearch = 2;
 }
 - (void)sceneWillResignActive:(UIScene *)scene {
     [(PlayerController *)self.window.rootViewController setForeground:NO];
+}
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    [(PlayerController *)self.window.rootViewController persistState];
+}
+- (void)sceneDidDisconnect:(UIScene *)scene {
+    [(PlayerController *)self.window.rootViewController persistState];
 }
 @end
 

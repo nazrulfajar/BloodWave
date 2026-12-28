@@ -69,7 +69,20 @@ fn arg_pair(args: Vec<str>, flag: str) -> (str, str) {
     (first, second)
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+fn run_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
+    let sh = ui.Window.open(1440.0, 832.0, "BloodWave", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() {
+        return 2u8
+    }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(1440.0, 832.0)
+    let state = initial_persistent_state()
+    ui.Window.run_with(mut sh, mut scene, mut state, 16u64, draw, on)
+    let _saved = save_state_snapshot(state)
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     try {
         let args = std.os.args()
         if args.contains("--self-test") {
@@ -145,7 +158,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             if r.code == 0 { 0 } else { 1 }
         } else {
             provide { ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
-                ui.run("BloodWave", 1440.0, 832.0, initial_state(), draw, on)
+                run_desktop()
             }
         }
     } catch {

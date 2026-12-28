@@ -1,0 +1,212 @@
+namespace bloodwave.session
+
+fn sample_track(video_id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: video_id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: "Album ✓".clone(),
+        duration_ms: duration_ms,
+    }
+}
+
+fn sample_entries() -> Vec<bloodwave.media.QueueEntry> {
+    let remote = bloodwave.media.entry_from_track(7, "search", sample_track("vidéo-1", "Lagu ✓ 日本語 🎵", "Artis", 185000))
+    let dup = bloodwave.media.entry_from_track(3, "queue", sample_track("vidéo-1", "Lagu ✓ 日本語 🎵", "Artis", 185000))
+    let local = bloodwave.media.local_entry(9, "local", "C:\\Musik\\Sore ✓.flac", sample_track("", "Sore", "Local file", 0))
+    [remote, dup, local]
+}
+
+fn sample_snapshot() -> SessionSnapshot {
+    let p = bloodwave.queue.Player.from_entries(sample_entries())
+    p.index = 1
+    p.repeat = .All
+    p.shuffle = true
+    p.original = [7, 3, 9]
+    p.seed = 424242
+    p.position_ms = 42000
+    snapshot_from_player("guest", p)
+}
+
+test "snapshot roundtrip keeps unicode duration duplicates shuffle original and seed" {
+    let snap = sample_snapshot()
+    let encoded = encode_snapshot(snap.clone())
+    assert encoded.contains("\"version\":1")
+    assert encoded.contains("\"duration_ms\":185000")
+    assert encoded.contains("Lagu")
+    let decoded_opt = decode_snapshot(encoded)
+    assert decoded_opt.is_some()
+    let decoded = match decoded_opt {
+        .Some(d) => d,
+        .None => snap.clone(),
+    }
+    assert decoded == snap
+    assert decoded.queue.len() == 3 && decoded.original.len() == 3
+    assert decoded.seed == 424242 && decoded.position_ms == 42000
+    assert decoded.queue.get_cloned(0).is_some()
+    match decoded.queue.get_cloned(0) {
+        .Some(a) => match decoded.queue.get_cloned(1) {
+            .Some(b) => {
+                assert a.entry_id == 7 && b.entry_id == 3
+                assert a.media == b.media && a.entry_id != b.entry_id
+                assert a.track.duration_ms == 185000
+                assert a.track.title == "Lagu ✓ 日本語 🎵"
+            }
+            .None => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "apply snapshot restores paused player with current position and repeat shuffle" {
+    let snap = sample_snapshot()
+    let player = match apply_snapshot(snap) {
+        .Some(p) => p,
+        .None => bloodwave.queue.Player.new([]),
+    }
+    assert player.entries.len() == 3
+    assert player.index == 1
+    assert !player.playing
+    assert player.repeat == .All
+    assert player.shuffle
+    assert player.original == [7, 3, 9]
+    assert player.seed == 424242
+    assert player.position_ms == 42000
+    assert player.current_id() == 3
+    assert player.next_entry_id == 10
+    assert player.current_source() == "youtube_music"
+}
+
+test "corrupt malformed and missing snapshot fields are rejected safely" {
+    let snap = sample_snapshot()
+    let valid = encode_snapshot(snap)
+    assert decode_snapshot("").is_none()
+    assert decode_snapshot("{").is_none()
+    assert decode_snapshot("[]").is_none()
+    assert decode_snapshot("null").is_none()
+    assert decode_snapshot("{}").is_none()
+    assert decode_snapshot("not json").is_none()
+    let missing_version = std.text.replace(valid.clone(), "\"version\":1,", "")
+    assert decode_snapshot(missing_version).is_none()
+    let missing_queue = std.text.replace(valid.clone(), "\"queue\":", "\"queueX\":")
+    assert decode_snapshot(missing_queue).is_none()
+    let missing_media = std.text.replace(valid.clone(), "\"media\":", "\"mediaX\":")
+    assert decode_snapshot(missing_media).is_none()
+    let missing_duration = std.text.replace(valid.clone(), "\"duration_ms\":", "\"durationX\":")
+    assert decode_snapshot(missing_duration).is_none()
+    let wrong_repeat = std.text.replace(valid.clone(), "\"repeat\":\"all\"", "\"repeat\":\"loop\"")
+    assert decode_snapshot(wrong_repeat).is_none()
+    let wrong_queue_type = std.text.replace(valid.clone(), "\"queue\":[", "\"queue\":123,\"x\":[")
+    assert decode_snapshot(wrong_queue_type).is_none()
+    let wrong_index = std.text.replace(valid.clone(), "\"index\":1", "\"index\":99")
+    assert decode_snapshot(wrong_index).is_none()
+    let negative = std.text.replace(valid.clone(), "\"position_ms\":42000", "\"position_ms\":-1")
+    assert decode_snapshot(negative).is_none()
+    let trailing = "$valid trailing"
+    assert decode_snapshot(trailing).is_none()
+}
+
+test "unknown snapshot version is rejected" {
+    let valid = encode_snapshot(sample_snapshot())
+    let v2 = std.text.replace(valid.clone(), "\"version\":1", "\"version\":2")
+    assert decode_snapshot(v2).is_none()
+    let v0 = std.text.replace(valid, "\"version\":1", "\"version\":0")
+    assert decode_snapshot(v0).is_none()
+}
+
+test "duplicate entry ids and mismatched original are rejected" {
+    let entries = sample_entries()
+    let first = match entries.get_cloned(0) {
+        .Some(e) => e,
+        .None => bloodwave.media.entry_from_track(1, "queue", sample_track("x", "X", "A", 0)),
+    }
+    let second = bloodwave.media.entry_from_track(7, "queue", sample_track("vid-2", "Dup", "Artis", 1000))
+    let dup_entries: Vec<bloodwave.media.QueueEntry> = [first, second]
+    let bad = SessionSnapshot {
+        version: 1,
+        profile: "guest",
+        queue: dup_entries,
+        index: 0,
+        repeat: "off",
+        shuffle: false,
+        original: [7, 3],
+        seed: 1,
+        position_ms: 0,
+    }
+    assert !validate_snapshot(bad.clone())
+    assert apply_snapshot(bad.clone()).is_none()
+    assert decode_snapshot(encode_snapshot(bad)).is_none()
+    let ok_snap = sample_snapshot()
+    let bad_original = SessionSnapshot {
+        version: 1,
+        profile: "guest",
+        queue: ok_snap.queue.clone(),
+        index: 0,
+        repeat: "off",
+        shuffle: false,
+        original: [7, 7, 9],
+        seed: 22222,
+        position_ms: 0,
+    }
+    assert !validate_snapshot(bad_original.clone())
+    assert decode_snapshot(encode_snapshot(bad_original)).is_none()
+    let bad_index = SessionSnapshot {
+        version: 1,
+        profile: "guest",
+        queue: ok_snap.queue.clone(),
+        index: 3,
+        repeat: "off",
+        shuffle: false,
+        original: [7, 3, 9],
+        seed: 22222,
+        position_ms: 0,
+    }
+    assert !validate_snapshot(bad_index.clone())
+    assert decode_snapshot(encode_snapshot(bad_index)).is_none()
+}
+
+test "empty queue snapshot roundtrips and profile must be safe" {
+    let p = bloodwave.queue.Player.new([])
+    let snap = snapshot_from_player("guest", p)
+    let decoded = decode_snapshot(encode_snapshot(snap.clone()))
+    assert decoded.is_some()
+    match decoded {
+        .Some(d) => {
+            assert d.queue.is_empty() && d.original.is_empty() && d.index == 0 && d.position_ms == 0
+            let restored = apply_snapshot(d)
+            assert restored.is_some()
+        }
+        .None => assert false,
+    }
+    let bad_profile = SessionSnapshot {
+        version: 1,
+        profile: "../escape",
+        queue: [],
+        index: 0,
+        repeat: "off",
+        shuffle: false,
+        original: [],
+        seed: 22222,
+        position_ms: 0,
+    }
+    assert !validate_snapshot(bad_profile.clone())
+    assert decode_snapshot(encode_snapshot(bad_profile)).is_none()
+}
+
+test "local entries roundtrip duration zero and path identity" {
+    let local = bloodwave.media.local_entry(5, "local", "C:\\Musik\\Sore ✓.flac", sample_track("", "Sore", "Local file", 0))
+    let p = bloodwave.queue.Player.from_entries([local])
+    let snap = snapshot_from_player("guest", p)
+    let decoded = match decode_snapshot(encode_snapshot(snap)) {
+        .Some(d) => d,
+        .None => snapshot_from_player("guest", bloodwave.queue.Player.new([])),
+    }
+    match decoded.queue.get_cloned(0) {
+        .Some(e) => {
+            assert e.media.source == "local" && e.media.kind == "file"
+            assert e.media.id == "C:\\Musik\\Sore ✓.flac"
+            assert e.track.duration_ms == 0 && e.track.video_id.is_empty()
+        }
+        .None => assert false,
+    }
+}

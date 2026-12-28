@@ -132,6 +132,8 @@ fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, http.C
                 s.pcm = pcm
                 s.segment_start_ms = 0
                 s.engine_pos = 0
+                let rest = s.player.position_ms
+                apply_seek_to(mut s, rest)
                 start_playback(mut s, mut cmds)
             }
             .None => {
@@ -205,6 +207,10 @@ fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: Option<bloodwa
             s.dl_buf = []
             s.hls_segments = []
             s.phase = .Idle
+            s.segment_start_ms = 0
+            s.engine_pos = 0
+            let rest = s.player.position_ms
+            apply_seek_to(mut s, rest)
             start_playback(mut s, mut cmds)
         }
         .None => {
@@ -218,8 +224,121 @@ fn frame_count(rate: u64) -> u64 {
     if rate < 4 { 1 } else { rate / 4 }
 }
 
-fn playback_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwAac } {
-    if s.engine_pos >= s.pcm.data.len() {
+fn pcm_frame_bytes(pcm: bloodwave.audiofile.PcmSource) -> u64 {
+    pcm.channels * (pcm.bits / 8)
+}
+
+fn pcm_aligned_len(pcm: bloodwave.audiofile.PcmSource) -> u64 {
+    let fb = pcm_frame_bytes(pcm)
+    if fb == 0 {
+        0
+    } else {
+        pcm.data.len() - (pcm.data.len() % fb)
+    }
+}
+
+fn pcm_duration_ms(pcm: bloodwave.audiofile.PcmSource) -> u64 {
+    let fb = pcm_frame_bytes(pcm)
+    if fb == 0 || pcm.sample_rate == 0 {
+        0
+    } else {
+        (pcm.data.len() / fb) * 1000 / pcm.sample_rate
+    }
+}
+
+fn current_duration_ms(s: State) -> u64 {
+    let known = match s.player.current() {
+        .Some(tr) => tr.duration_ms,
+        .None => 0,
+    }
+    if known > 0 { known } else { pcm_duration_ms(s.pcm) }
+}
+
+fn align_down_frame(pos: u64, frame_bytes: u64) -> u64 {
+    if frame_bytes == 0 { 0 } else { pos - (pos % frame_bytes) }
+}
+
+fn next_write_end(start: u64, len: u64, frame_bytes: u64, sample_rate: u64) -> u64 {
+    if frame_bytes == 0 {
+        return 0
+    }
+    let aligned_len = len - (len % frame_bytes)
+    let aligned_start = align_down_frame(start, frame_bytes)
+    if aligned_start >= aligned_len {
+        return aligned_len
+    }
+    let chunk = frame_count(sample_rate) * frame_bytes
+    let candidate = aligned_start + chunk
+    if candidate < aligned_start || candidate > aligned_len {
+        aligned_len
+    } else {
+        candidate
+    }
+}
+
+fn seek_target_ms(s: State, forward: bool) -> u64 {
+    let cur = s.player.position_ms
+    let moved = if forward {
+        let sum = cur + 10000
+        if sum < cur { std.u64.MAX } else { sum }
+    } else if cur > 10000 {
+        cur - 10000
+    } else {
+        0
+    }
+    let limit = current_duration_ms(s)
+    if limit > 0 && moved > limit { limit } else { moved }
+}
+
+fn apply_seek_to(mut s: State, target_ms: u64) {
+    let limit = current_duration_ms(s)
+    let target = if limit > 0 && target_ms > limit { limit } else { target_ms }
+    let fb = pcm_frame_bytes(s.pcm)
+    let rate = s.pcm.sample_rate
+    if fb == 0 || rate == 0 || s.pcm.data.is_empty() {
+        s.player.position_ms = target
+        return
+    }
+    let rel = if target > s.segment_start_ms { target - s.segment_start_ms } else { 0 }
+    let frames = (rel / 1000) * rate + ((rel % 1000) * rate) / 1000
+    let raw_pos = frames * fb
+    let aligned_len = pcm_aligned_len(s.pcm)
+    let clamped = if raw_pos > aligned_len { aligned_len } else { raw_pos }
+    let pos = align_down_frame(clamped, fb)
+    s.engine_pos = pos
+    s.player.position_ms = s.segment_start_ms + ((pos / fb) * 1000) / rate
+}
+
+fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioengine.BwAudio } {
+    if s.player.current_entry().is_none() {
+        return
+    }
+    let target = seek_target_ms(s, forward)
+    let label = if forward { "Maju 10 detik" } else { "Mundur 10 detik" }
+    if s.player.playing && s.phase == .Idle {
+        close_device(mut s)
+        apply_seek_to(mut s, target)
+        start_playback(mut s, mut cmds)
+        if s.player.playing {
+            s.status = label
+        }
+    } else if s.phase == .Idle {
+        apply_seek_to(mut s, target)
+        s.status = label
+    } else {
+        s.player.position_ms = target
+        s.status = label
+    }
+}
+
+fn tick_allowed(s: State, generation: u64) -> bool {
+    generation == s.generation
+}
+
+fn playback_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwAac } {
+    let fb = pcm_frame_bytes(s.pcm)
+    let aligned_len = pcm_aligned_len(s.pcm)
+    if fb == 0 || align_down_frame(s.engine_pos, fb) >= aligned_len {
         if s.live_mode && !s.hls_endlist {
             match next_live_segment(mut s) {
                 .Ready => cmds.after(std.time.millis(1), .Tick(s.generation)),
@@ -238,26 +357,29 @@ fn playback_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, http.
             finish_track(mut s, mut cmds)
         }
     } else {
-        let fb = s.pcm.channels * (s.pcm.bits / 8)
         let rate = s.pcm.sample_rate
-        let end = std.num.min(s.engine_pos + frame_count(rate) * fb, s.pcm.data.len())
-        let written = bloodwave.audioengine.BwAudio.write(s.handle, s.pcm.data.slice(s.engine_pos, end))
-        if written < 0 || written.to_u64() != end - s.engine_pos {
+        let start = align_down_frame(s.engine_pos, fb)
+        let end = next_write_end(start, s.pcm.data.len(), fb, rate)
+        let written = bloodwave.audioengine.BwAudio.write(s.handle, s.pcm.data.slice(start, end))
+        if written < 0 || written.to_u64() != end - start {
             close_device(mut s)
             s.status = "Audio write failed"
         } else {
             s.engine_pos = end
-            s.player.position_ms = s.segment_start_ms + (end / fb) * 1000 / rate
+            if rate > 0 {
+                s.player.position_ms = s.segment_start_ms + ((end / fb) * 1000) / rate
+            }
             cmds.after(std.time.millis(250), .Tick(s.generation))
         }
     }
 }
 
-fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, http.Client, bloodwave.audioengine.BwAudio } {
     stop_playback(mut s)
     if !s.player.finish_natural() {
         s.status = "End of queue"
     } else {
         play_current(mut s, mut cmds)
     }
+    let _saved = save_state_snapshot(s)
 }

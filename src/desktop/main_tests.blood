@@ -335,3 +335,175 @@ test "stale menu action is ignored and closed" {
     assert s.menu_target.is_none()
     assert s.player.entries.len() == 1 && s.player.current_id() == 1
 }
+
+fn test_zero_pcm(frames: u64, channels: u64, bits: u64, rate: u64) -> bloodwave.audiofile.PcmSource {
+    let fb = channels * (bits / 8)
+    let data: Vec<u8> = []
+    for i in 0..frames * fb {
+        data.push(0)
+    }
+    bloodwave.audiofile.PcmSource { data: data, sample_rate: rate, channels: channels, bits: bits }
+}
+
+test "seek aligns engine position to pcm frame boundary and segment start" {
+    let s = initial_state()
+    s.player = bloodwave.queue.Player.new([demo_track("a", "A", "Artist", 10000)])
+    s.pcm = test_zero_pcm(10000, 2, 16, 1000)
+    s.segment_start_ms = 0
+    s.player.position_ms = 0
+    s.engine_pos = 0
+    apply_seek_to(mut s, 1234)
+    assert s.engine_pos == 1234 * 4
+    assert s.engine_pos % 4 == 0
+    assert s.player.position_ms == 1234
+    s.segment_start_ms = 2000
+    apply_seek_to(mut s, 2500)
+    assert s.engine_pos == 500 * 4
+    assert s.player.position_ms == 2500
+    let odd = initial_state()
+    odd.player = bloodwave.queue.Player.new([demo_track("a", "A", "Artist", 10000)])
+    odd.pcm = test_zero_pcm(4410, 2, 16, 44100)
+    odd.segment_start_ms = 0
+    apply_seek_to(mut odd, 33)
+    assert odd.engine_pos % 4 == 0
+    assert odd.engine_pos == 5820
+    assert odd.player.position_ms <= 33
+    assert odd.player.position_ms >= 31
+    odd.segment_start_ms = 0
+    odd.player.position_ms = 1500
+    assert seek_target_ms(odd, false) == 0
+    odd.player.position_ms = 12500
+    assert seek_target_ms(odd, false) == 2500
+    assert seek_target_ms(odd, true) == 10000
+    odd.player.position_ms = 99999
+    assert seek_target_ms(odd, true) == 10000
+}
+
+test "playback writes stay inside pcm frame boundaries" {
+    assert next_write_end(0, 10, 4, 1000) == 8
+    assert next_write_end(0, 12, 4, 4) == 4
+    assert next_write_end(3, 12, 4, 4) == 4
+    assert next_write_end(8, 12, 4, 4) == 12
+    assert next_write_end(12, 12, 4, 4) == 12
+    assert next_write_end(0, 7, 4, 1000) == 4
+    assert next_write_end(0, 0, 4, 1000) == 0
+    assert next_write_end(0, 100, 0, 1000) == 0
+    let fb = 4u64
+    let len = 13u64
+    for start in 0..20 {
+        let end = next_write_end(start, len, fb, 1000)
+        assert end % fb == 0
+        assert end <= len
+    }
+    let ones = initial_state()
+    ones.pcm = test_zero_pcm(4, 1, 16, 2)
+    assert pcm_frame_bytes(ones.pcm) == 2
+    assert pcm_aligned_len(ones.pcm) == 8
+    assert pcm_duration_ms(ones.pcm) == 2000
+    assert current_duration_ms(ones) == 2000
+}
+
+test "twenty rapid switches leave only newest tick generation valid" {
+    let s = initial_state()
+    let gens: Vec<u64> = []
+    for i in 0..20 {
+        s.player = bloodwave.queue.Player.new([demo_track("v$i", "Track $i", "Artist", 1000)])
+        reset_loading(mut s)
+        gens.push(s.generation)
+    }
+    let valid_count = 0u64
+    for i in 0..gens.len() {
+        let g = match gens.get_cloned(i) {
+            .Some(x) => x,
+            .None => 0,
+        }
+        if tick_allowed(s, g) {
+            valid_count += 1
+        }
+    }
+    assert valid_count == 1
+    let last = match gens.get_cloned(gens.len() - 1) {
+        .Some(x) => x,
+        .None => 0,
+    }
+    let first = match gens.get_cloned(0) {
+        .Some(x) => x,
+        .None => 0,
+    }
+    assert tick_allowed(s, last)
+    assert !tick_allowed(s, first)
+    assert !tick_allowed(s, last + 1)
+    assert s.player.current().is_some()
+    match s.player.current() {
+        .Some(tr) => assert tr.title == "Track 19",
+        .None => assert false,
+    }
+}
+
+test "state snapshot text restores paused duplicate queue repeat shuffle original position" {
+    let s = initial_state()
+    let a = demo_track("a", "A", "Artist", 185000)
+    let local_tr = demo_track("", "C:\\Musik\\B.flac", "Local file", 0)
+    let entries: Vec<bloodwave.media.QueueEntry> = [
+        bloodwave.media.entry_from_track(1, "queue", a.clone()),
+        bloodwave.media.local_entry(2, "local", "C:\\Musik\\B.flac", local_tr),
+        bloodwave.media.entry_from_track(3, "search", a.clone()),
+    ]
+    s.player = bloodwave.queue.Player.from_entries(entries)
+    s.player.index = 2
+    s.player.repeat = .One
+    s.player.shuffle = true
+    s.player.original = [1, 2, 3]
+    s.player.seed = 777
+    s.player.position_ms = 64000
+    s.player.playing = true
+    let text = state_snapshot_text(s)
+    assert text.contains("\"version\":1")
+    assert text.contains("\"duration_ms\":185000")
+    let restored = initial_state()
+    assert restore_state_from_text(mut restored, text)
+    assert !restored.player.playing
+    assert restored.player.entries.len() == 3
+    assert restored.player.current_id() == 3
+    assert restored.player.current_source() == "youtube_music"
+    assert restored.player.repeat == .One
+    assert restored.player.shuffle
+    assert restored.player.original == [1, 2, 3]
+    assert restored.player.seed == 777
+    assert restored.player.position_ms == 64000
+    assert restored.status.contains("Paused")
+    assert test_entry_ids(restored.player.entries) == [1, 2, 3]
+    match restored.player.entries.get_cloned(0) {
+        .Some(e) => {
+            assert e.track.title == "A" && e.media.source == "youtube_music"
+            assert bloodwave.track.fmt_duration_ms(e.track.duration_ms) == "3:05"
+        }
+        .None => assert false,
+    }
+    match restored.player.entries.get_cloned(1) {
+        .Some(e) => assert e.media.source == "local" && e.media.kind == "file" && e.media.id == "C:\\Musik\\B.flac",
+        .None => assert false,
+    }
+    match restored.player.entries.get_cloned(2) {
+        .Some(e) => assert e.track.title == "A" && e.entry_id == 3,
+        .None => assert false,
+    }
+    let untouched = initial_state()
+    assert !restore_state_from_text(mut untouched, "{broken")
+    assert untouched.player.entries.is_empty() && untouched.player.position_ms == 0
+    let future = std.text.replace(text.clone(), "\"version\":1", "\"version\":9")
+    assert !restore_state_from_text(mut untouched, future)
+    assert untouched.player.entries.is_empty()
+}
+
+test "snapshot data dir resolves override platform env and safe profile names" {
+    assert resolve_data_dir(.Some("C:\\Data\\BW"), .Some("C:\\Local"), .Some("/xdg"), .Some("/home/u"), true) == "C:\\Data\\BW"
+    assert resolve_data_dir(.None, .Some("C:\\Local"), .None, .None, true) == "C:\\Local\\BloodWave"
+    assert resolve_data_dir(.None, .None, .Some("/xdg"), .Some("/home/u"), false) == "/xdg/bloodwave"
+    assert resolve_data_dir(.None, .None, .None, .Some("/home/u"), false) == "/home/u/.local/share/bloodwave"
+    assert resolve_data_dir(.None, .None, .None, .None, true) == "."
+    assert safe_profile("guest") == "guest"
+    assert safe_profile("") == "guest"
+    assert safe_profile("a b") == "a_b"
+    assert safe_profile("../evil") == "___evil"
+}

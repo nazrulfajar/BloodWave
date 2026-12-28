@@ -18,7 +18,12 @@ import android.view.*;
 import android.view.inputmethod.*;
 import android.widget.*;
 import org.json.*;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -64,9 +69,10 @@ public final class PlayerActivity extends Activity {
     private final ArrayList<Song> searchResults = new ArrayList<>();
     private static final long QUEUE_LIST_ID = 2, SEARCH_LIST_ID = 1;
     private int index = -1, generation, searchGeneration, searchRevision;
-    private long queueRevision, nextEntryId = 1, shuffleSeed, nextSongEntry = -1;
+    private long queueRevision, nextEntryId = 1, shuffleSeed = 22222, nextSongEntry = -1;
+    private long pendingPositionMs, lastPeriodicSave;
     private int repeatMode;
-    private boolean ready, foreground;
+    private boolean ready, foreground, restoredPaused;
     private MediaPlayer player;
     private AudioManager audio;
     private AudioFocusRequest focus;
@@ -126,11 +132,15 @@ public final class PlayerActivity extends Activity {
         }
     }
 
+    private static final String PROFILE_GUEST = "guest";
+    private static final int SNAPSHOT_VERSION = 1;
+    private static final int MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+
     private static final class Song {
-        final String name, artist, album, duration, id;
+        final String name, artist, album, duration, id, origin;
         final long durationMs, entryId;
         final Uri file;
-        Song(String name, String artist, String album, long durationMs, String id, Uri file, long entryId) {
+        Song(String name, String artist, String album, long durationMs, String id, Uri file, long entryId, String origin) {
             this.name = name == null ? "" : name;
             this.artist = artist == null ? "" : artist;
             this.album = album == null ? "" : album;
@@ -139,8 +149,235 @@ public final class PlayerActivity extends Activity {
             this.id = id == null ? "" : id;
             this.file = file;
             this.entryId = entryId;
+            this.origin = origin == null || origin.isEmpty() ? "queue" : origin;
         }
         @Override public String toString() { return name; }
+    }
+
+    private static String safeProfile(String profile) {
+        if (profile == null || profile.isEmpty()) return PROFILE_GUEST;
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < profile.length(); i++) {
+            char c = profile.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') out.append(c);
+            else out.append('_');
+        }
+        return out.toString();
+    }
+
+    static File profileFile(Context context, String profile) {
+        String safe = safeProfile(profile);
+        return new File(new File(context.getFilesDir(), "profiles"), safe + ".json");
+    }
+
+    private static String stringValue(JSONObject object, String key, boolean allowEmpty) {
+        Object value = object.opt(key);
+        if (!(value instanceof String)) return null;
+        String text = (String)value;
+        if (!allowEmpty && text.isEmpty()) return null;
+        return text;
+    }
+
+    private static Long nonNegativeLongValue(Object raw) {
+        if (!(raw instanceof Number)) return null;
+        Number number = (Number)raw;
+        if (raw instanceof Double || raw instanceof Float) {
+            double d = number.doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d) || d < 0 || d > Long.MAX_VALUE || d != Math.rint(d)) return null;
+            return Long.valueOf((long)d);
+        }
+        if (raw instanceof java.math.BigInteger) {
+            java.math.BigInteger big = (java.math.BigInteger)raw;
+            if (big.signum() < 0 || big.bitLength() > 62) return null;
+            return Long.valueOf(big.longValue());
+        }
+        long value = number.longValue();
+        if (value < 0) return null;
+        return Long.valueOf(value);
+    }
+
+    private static Long nonNegativeLong(JSONObject object, String key) {
+        if (object == null || !object.has(key)) return null;
+        return nonNegativeLongValue(object.opt(key));
+    }
+
+    static JSONObject parseSnapshot(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject(raw);
+            Long version = nonNegativeLong(root, "version");
+            if (version == null || version.longValue() != SNAPSHOT_VERSION) return null;
+            Object profileValue = root.opt("profile");
+            if (!(profileValue instanceof String) || ((String)profileValue).isEmpty()) return null;
+            JSONArray queueValue = root.optJSONArray("queue");
+            if (queueValue == null) return null;
+            Long index = nonNegativeLong(root, "index");
+            if (index == null || index.longValue() > Integer.MAX_VALUE) return null;
+            Object repeatValue = root.opt("repeat");
+            if (!(repeatValue instanceof String)) return null;
+            String repeat = (String)repeatValue;
+            if (!"off".equals(repeat) && !"all".equals(repeat) && !"one".equals(repeat)) return null;
+            Object shuffleValue = root.opt("shuffle");
+            if (!(shuffleValue instanceof Boolean)) return null;
+            JSONArray originalValue = root.optJSONArray("original");
+            if (originalValue == null) return null;
+            Long seed = nonNegativeLong(root, "seed");
+            Long position = nonNegativeLong(root, "position_ms");
+            if (seed == null || position == null) return null;
+            JSONArray queue = new JSONArray();
+            LinkedHashSet<Long> ids = new LinkedHashSet<>();
+            for (int i = 0; i < queueValue.length(); i++) {
+                JSONObject entryValue = queueValue.optJSONObject(i);
+                if (entryValue == null) return null;
+                Long entryId = nonNegativeLong(entryValue, "entry_id");
+                if (entryId == null || entryId.longValue() <= 0 || !ids.add(entryId)) return null;
+                JSONObject mediaValue = entryValue.optJSONObject("media");
+                JSONObject trackValue = entryValue.optJSONObject("track");
+                if (mediaValue == null || trackValue == null) return null;
+                String source = stringValue(mediaValue, "source", false);
+                String kind = stringValue(mediaValue, "kind", false);
+                String mediaId = stringValue(mediaValue, "id", false);
+                if (source == null || kind == null || mediaId == null) return null;
+                boolean youtube = "youtube_music".equals(source) && "track".equals(kind);
+                boolean local = "local".equals(source) && "file".equals(kind);
+                if (!youtube && !local) return null;
+                String origin = stringValue(entryValue, "origin", true);
+                if (origin == null) return null;
+                if (origin.isEmpty()) origin = "queue";
+                String videoId = stringValue(trackValue, "video_id", true);
+                String title = stringValue(trackValue, "title", true);
+                String artist = stringValue(trackValue, "artist", true);
+                String album = stringValue(trackValue, "album", true);
+                Long durationMs = nonNegativeLong(trackValue, "duration_ms");
+                if (videoId == null || title == null || artist == null || album == null || durationMs == null) return null;
+                JSONObject media = new JSONObject();
+                media.put("source", source);
+                media.put("kind", kind);
+                media.put("id", mediaId);
+                JSONObject track = new JSONObject();
+                track.put("video_id", videoId);
+                track.put("title", title);
+                track.put("artist", artist);
+                track.put("album", album);
+                track.put("duration_ms", durationMs.longValue());
+                JSONObject entry = new JSONObject();
+                entry.put("entry_id", entryId.longValue());
+                entry.put("media", media);
+                entry.put("origin", origin);
+                entry.put("track", track);
+                queue.put(entry);
+            }
+            if (queue.length() == 0) {
+                if (index.longValue() != 0) return null;
+            } else if (index.longValue() >= queue.length()) {
+                return null;
+            }
+            JSONArray original = new JSONArray();
+            LinkedHashSet<Long> originalIds = new LinkedHashSet<>();
+            for (int i = 0; i < originalValue.length(); i++) {
+                Long id = nonNegativeLongValue(originalValue.opt(i));
+                if (id == null || id.longValue() <= 0 || !originalIds.add(id)) return null;
+                original.put(id.longValue());
+            }
+            if (originalIds.size() != ids.size() || !originalIds.containsAll(ids)) return null;
+            JSONObject normalized = new JSONObject();
+            normalized.put("version", SNAPSHOT_VERSION);
+            normalized.put("profile", (String)profileValue);
+            normalized.put("queue", queue);
+            normalized.put("index", index.longValue());
+            normalized.put("repeat", repeat);
+            normalized.put("shuffle", ((Boolean)shuffleValue).booleanValue());
+            normalized.put("original", original);
+            normalized.put("seed", seed.longValue());
+            normalized.put("position_ms", position.longValue());
+            return normalized;
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static String encodeSnapshot(JSONObject snapshot) {
+        if (snapshot == null) return null;
+        JSONObject normalized = parseSnapshot(snapshot.toString());
+        return normalized == null ? null : normalized.toString();
+    }
+
+    static String encodeSnapshot(String raw) {
+        JSONObject normalized = parseSnapshot(raw);
+        return normalized == null ? null : normalized.toString();
+    }
+
+    private static String readSnapshotFile(File file) throws IOException {
+        if (!file.isFile() || file.length() > MAX_SNAPSHOT_BYTES) throw new IOException("Invalid snapshot file");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                if (out.size() + n > MAX_SNAPSHOT_BYTES) throw new IOException("Snapshot too large");
+                out.write(buffer, 0, n);
+            }
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    static String loadSnapshot(Context context, String profile) {
+        if (context == null) return null;
+        String name = safeProfile(profile);
+        File file = profileFile(context, name);
+        if (!file.exists()) return null;
+        try {
+            JSONObject normalized = parseSnapshot(readSnapshotFile(file));
+            if (normalized == null || !name.equals(normalized.optString("profile", ""))) {
+                clearProfileData(context, name);
+                return null;
+            }
+            return normalized.toString();
+        } catch (Exception failure) {
+            clearProfileData(context, name);
+            return null;
+        }
+    }
+
+    static boolean saveSnapshot(Context context, String profile, String raw) {
+        if (context == null) return false;
+        String name = safeProfile(profile);
+        JSONObject normalized = parseSnapshot(raw);
+        if (normalized == null || !name.equals(normalized.optString("profile", ""))) return false;
+        File file = profileFile(context, name);
+        File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return false;
+        File temp = new File(dir, file.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(normalized.toString().getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            try { out.getFD().sync(); } catch (IOException ignored) { }
+        } catch (Exception failure) {
+            temp.delete();
+            return false;
+        }
+        if (!temp.renameTo(file)) {
+            if (file.exists() && !file.delete()) {
+                temp.delete();
+                return false;
+            }
+            if (!temp.renameTo(file)) {
+                temp.delete();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean clearProfileData(Context context, String profile) {
+        if (context == null) return false;
+        String name = safeProfile(profile);
+        File file = profileFile(context, name);
+        File temp = new File(file.getParentFile(), file.getName() + ".tmp");
+        boolean removed = false;
+        if (file.exists()) removed = file.delete() || removed;
+        if (temp.exists()) removed = temp.delete() || removed;
+        return removed;
     }
 
     private void bindCover(TextView v, Song song) {
@@ -247,13 +484,21 @@ public final class PlayerActivity extends Activity {
     private void openFile() {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1);
+    }
+
+    private void takeReadPermission(Uri uri) {
+        if (uri == null) return;
+        try {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException ignored) { }
     }
 
     private void togglePlay() {
         if (queue.isEmpty()) return;
         if (!ready) {
-            if (index >= 0 && index < queue.size()) selectIndex(index);
+            if (index >= 0 && index < queue.size()) selectIndexAt(index, pendingPositionMs);
             else {
                 Song first = songAt(0);
                 if (first != null) selectEntry(first.entryId);
@@ -264,7 +509,7 @@ public final class PlayerActivity extends Activity {
 
     private Song queueCopy(Song source) {
         return new Song(source.name, source.artist, source.album, source.durationMs,
-            source.id, source.file, nextEntryId++);
+            source.id, source.file, nextEntryId++, source.origin);
     }
 
     private Song currentSong() {
@@ -324,6 +569,149 @@ public final class PlayerActivity extends Activity {
         return 0;
     }
 
+    private long currentPositionMs() {
+        if (ready && player != null) {
+            try {
+                return Math.max(0, player.getCurrentPosition());
+            } catch (RuntimeException ignored) { }
+        }
+        return Math.max(0, pendingPositionMs);
+    }
+
+    private JSONObject songSnapshot(Song song) throws JSONException {
+        boolean local = song.file != null;
+        String mediaId = song.id;
+        if (local && mediaId.isEmpty()) mediaId = song.file.toString();
+        JSONObject media = new JSONObject();
+        media.put("source", local ? "local" : "youtube_music");
+        media.put("kind", local ? "file" : "track");
+        media.put("id", mediaId);
+        JSONObject track = new JSONObject();
+        track.put("video_id", local ? "" : song.id);
+        track.put("title", song.name);
+        track.put("artist", song.artist);
+        track.put("album", song.album);
+        track.put("duration_ms", Math.max(0, song.durationMs));
+        JSONObject entry = new JSONObject();
+        entry.put("entry_id", song.entryId);
+        entry.put("media", media);
+        entry.put("origin", song.origin);
+        entry.put("track", track);
+        return entry;
+    }
+
+    private JSONObject buildSnapshot() throws JSONException {
+        JSONObject root = new JSONObject();
+        root.put("version", SNAPSHOT_VERSION);
+        root.put("profile", PROFILE_GUEST);
+        ArrayList<Long> order = playbackOrder();
+        JSONArray entries = new JSONArray();
+        for (Long id : order) {
+            Song song = entryById(id);
+            if (song != null) entries.put(songSnapshot(song));
+        }
+        long current = currentEntryId();
+        int orderIndex = current == 0 ? 0 : order.indexOf(Long.valueOf(current));
+        if (orderIndex < 0) orderIndex = 0;
+        JSONArray original = new JSONArray();
+        for (Song song : queue) original.put(song.entryId);
+        root.put("queue", entries);
+        root.put("index", queue.isEmpty() ? 0 : orderIndex);
+        root.put("repeat", repeatModeName());
+        root.put("shuffle", shuffledOrder != null);
+        root.put("original", original);
+        root.put("seed", Math.max(0, shuffleSeed));
+        root.put("position_ms", queue.isEmpty() ? 0 : currentPositionMs());
+        return root;
+    }
+
+    private void saveSession() {
+        try {
+            String encoded = encodeSnapshot(buildSnapshot());
+            if (encoded != null) saveSnapshot(this, PROFILE_GUEST, encoded);
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "session save failed", failure);
+        }
+    }
+
+    private void restoreSession() {
+        String raw = loadSnapshot(this, PROFILE_GUEST);
+        if (raw == null) return;
+        try {
+            JSONObject snapshot = parseSnapshot(raw);
+            if (snapshot == null) return;
+            JSONArray entries = snapshot.getJSONArray("queue");
+            ArrayList<Song> parsed = new ArrayList<>();
+            LinkedHashMap<Long, Song> byId = new LinkedHashMap<>();
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject entry = entries.getJSONObject(i);
+                long entryId = entry.getLong("entry_id");
+                JSONObject media = entry.getJSONObject("media");
+                String source = media.getString("source");
+                String mediaId = media.getString("id");
+                JSONObject track = entry.getJSONObject("track");
+                String videoId = track.optString("video_id", "");
+                String title = track.optString("title", "");
+                String artist = track.optString("artist", "");
+                String album = track.optString("album", "");
+                long durationMs = track.optLong("duration_ms", 0);
+                String origin = entry.optString("origin", "queue");
+                boolean local = "local".equals(source);
+                Uri file = local ? Uri.parse(mediaId) : null;
+                String songId = local ? mediaId : (videoId.isEmpty() ? mediaId : videoId);
+                if (title.isEmpty()) title = songId;
+                Song song = new Song(title, artist, album, durationMs, songId, file, entryId, origin);
+                parsed.add(song);
+                byId.put(Long.valueOf(entryId), song);
+            }
+            int savedIndex = (int)snapshot.getLong("index");
+            long savedCurrent = parsed.isEmpty() ? 0 : parsed.get(Math.min(savedIndex, parsed.size() - 1)).entryId;
+            boolean shuffle = snapshot.getBoolean("shuffle");
+            queue.clear();
+            if (shuffle) {
+                LinkedHashSet<Long> placed = new LinkedHashSet<>();
+                JSONArray original = snapshot.getJSONArray("original");
+                for (int i = 0; i < original.length(); i++) {
+                    long id = original.getLong(i);
+                    Song song = byId.get(Long.valueOf(id));
+                    if (song != null && placed.add(Long.valueOf(id))) queue.add(song);
+                }
+                for (Song song : parsed) {
+                    if (placed.add(Long.valueOf(song.entryId))) queue.add(song);
+                }
+                ArrayList<Long> order = new ArrayList<>();
+                for (Song song : parsed) order.add(Long.valueOf(song.entryId));
+                shuffledOrder = order;
+                index = savedCurrent == 0 ? -1 : findEntry(savedCurrent);
+                if (index < 0 && !queue.isEmpty()) index = 0;
+            } else {
+                queue.addAll(parsed);
+                shuffledOrder = null;
+                index = queue.isEmpty() ? -1 : Math.min(savedIndex, queue.size() - 1);
+            }
+            repeatMode = repeatModeFromName(snapshot.getString("repeat"));
+            shuffleSeed = Math.max(0, snapshot.getLong("seed"));
+            long maxId = 0;
+            for (Song song : queue) if (song.entryId > maxId) maxId = song.entryId;
+            nextEntryId = maxId + 1;
+            pendingPositionMs = queue.isEmpty() ? 0 : Math.max(0, snapshot.getLong("position_ms"));
+            restoredPaused = !queue.isEmpty();
+            queueRevision++;
+            undoSnapshot = null;
+        } catch (Exception failure) {
+            queue.clear();
+            shuffledOrder = null;
+            index = -1;
+            repeatMode = 0;
+            shuffleSeed = 22222;
+            pendingPositionMs = 0;
+            restoredPaused = false;
+            nextEntryId = 1;
+            undoSnapshot = null;
+            clearProfileData(this, PROFILE_GUEST);
+        }
+    }
+
     private JSONObject queueDecision(String op, boolean natural, long positionMs) throws Exception {
         JSONObject payload = new JSONObject();
         JSONArray ids = new JSONArray();
@@ -381,6 +769,7 @@ public final class PlayerActivity extends Activity {
         if (shuffledOrder == null) shuffleQueueOrder();
         else shuffledOrder = null;
         syncNow();
+        saveSession();
     }
 
     private void cycleRepeat() {
@@ -394,6 +783,7 @@ public final class PlayerActivity extends Activity {
         if (next == null) next = repeatMode == 0 ? "all" : (repeatMode == 1 ? "one" : "off");
         repeatMode = repeatModeFromName(next);
         syncNow();
+        saveSession();
     }
 
     private void restartCurrent(boolean resume) {
@@ -405,8 +795,9 @@ public final class PlayerActivity extends Activity {
             if (resume && !player.isPlaying()) start();
             else syncNow();
         } else {
-            selectIndex(index);
+            selectIndexAt(index, 0);
         }
+        saveSession();
     }
 
     private void applyQueueDecision(JSONObject decision) {
@@ -421,6 +812,7 @@ public final class PlayerActivity extends Activity {
             syncNow();
             if (playerState != null) playerState.setText("Antrean selesai");
         }
+        saveSession();
     }
 
     private void prevTrack() {
@@ -445,6 +837,7 @@ public final class PlayerActivity extends Activity {
                 clear();
                 syncNow();
             }
+            saveSession();
         } catch (Exception failure) {
             android.util.Log.w("BloodWave", "queue.previous failed", failure);
         }
@@ -524,6 +917,7 @@ public final class PlayerActivity extends Activity {
                 if (updatedCurrent == 0) clear();
                 rebuildLists();
                 syncNow();
+                saveSession();
             }
         } catch (Exception failure) {
             android.util.Log.w("BloodWave", "queue.remove failed", failure);
@@ -557,6 +951,7 @@ public final class PlayerActivity extends Activity {
                 if (updatedCurrent == 0 && current != 0) clear();
                 rebuildLists();
                 syncNow();
+                saveSession();
             }
         } catch (Exception failure) {
             android.util.Log.w("BloodWave", "queue.move failed", failure);
@@ -574,6 +969,7 @@ public final class PlayerActivity extends Activity {
         clear();
         rebuildLists();
         syncNow();
+        saveSession();
     }
 
     private void undoQueueEdit() {
@@ -598,6 +994,7 @@ public final class PlayerActivity extends Activity {
             rebuildLists();
             syncNow();
         }
+        saveSession();
     }
 
     private void restoreQueueOrder() {
@@ -606,6 +1003,7 @@ public final class PlayerActivity extends Activity {
         queueRevision++;
         rebuildLists();
         syncNow();
+        saveSession();
     }
 
     private void showQueueRowMenu(View anchor, RowTarget target) {
@@ -643,6 +1041,7 @@ public final class PlayerActivity extends Activity {
         queueRevision++;
         rebuildLists();
         syncNow();
+        saveSession();
         return entry.entryId;
     }
 
@@ -654,6 +1053,7 @@ public final class PlayerActivity extends Activity {
         queueRevision++;
         rebuildLists();
         syncNow();
+        saveSession();
         return entry.entryId;
     }
 
@@ -675,6 +1075,7 @@ public final class PlayerActivity extends Activity {
         rebuildLists();
         syncNow();
         loadCurrent(song);
+        saveSession();
     }
 
     private void seekBy(int delta) {
@@ -686,6 +1087,7 @@ public final class PlayerActivity extends Activity {
         player.seekTo(p);
         if (!position.isPressed()) position.setProgress(p);
         if (curTime != null) curTime.setText(fmt(p));
+        saveSession();
     }
 
     private void showCollectionMenu(View anchor) {
@@ -1069,6 +1471,7 @@ public final class PlayerActivity extends Activity {
         tlp.setMargins(UiKit.dp(this, 16), 0, UiKit.dp(this, 16), UiKit.dp(this, 2));
         root.addView(tabBar, tlp);
         setContentView(root);
+        restoreSession();
         rebuildLists();
         syncNow();
         showSection(lastTab);
@@ -1660,6 +2063,7 @@ public final class PlayerActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 if (ready) player.seekTo(bar.getProgress());
                 if (curTime != null) curTime.setText(fmt(bar.getProgress()));
+                saveSession();
             }
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {}
         });
@@ -1822,6 +2226,7 @@ public final class PlayerActivity extends Activity {
                 @Override public void onStopTrackingTouch(SeekBar b) {
                     if (ready) player.seekTo(b.getProgress());
                     if (queueTimeCur != null) queueTimeCur.setText(fmt(b.getProgress()));
+                    saveSession();
                 }
                 @Override public void onProgressChanged(SeekBar b, int progress, boolean user) {}
             });
@@ -2317,13 +2722,13 @@ public final class PlayerActivity extends Activity {
         if (playerArtist != null) playerArtist.setText(cur == null ? "Pilih lagu dari Beranda atau Cari" : sourceLine(cur));
         bindCover(playerCover, cur, 22);
         if (playerState != null) {
-            playerState.setText(playing ? "Diputar" : (ready ? "Jeda" : (cur != null ? "Memuat\u2026" : "")));
+            playerState.setText(playing ? "Diputar" : (ready ? "Jeda" : (cur != null ? (restoredPaused ? "Jeda" : "Memuat\u2026") : "")));
         }
         if (playerStateWave != null) playerStateWave.setVisibility(playing ? View.VISIBLE : View.GONE);
         bindCover(queueCover, cur, 16);
         if (queueTitle != null) queueTitle.setText(heading);
         if (queueArtist != null) queueArtist.setText(cur == null ? "Belum ada lagu" : sourceLine(cur));
-        if (queueState != null) queueState.setText(playing ? "Diputar" : (ready ? "Jeda" : ""));
+        if (queueState != null) queueState.setText(playing ? "Diputar" : (ready || restoredPaused ? "Jeda" : ""));
         bindCover(lyricsCover, cur);
         if (lyricsTitle != null) lyricsTitle.setText(heading);
         if (lyricsArtist != null) lyricsArtist.setText(cur == null ? "Belum ada lagu" : artistLine(cur));
@@ -2359,6 +2764,25 @@ public final class PlayerActivity extends Activity {
             }
             if (queueTimeCur != null) queueTimeCur.setText(fmt(pos));
             if (queueTimeDur != null) queueTimeDur.setText(fmt(Math.max(0, dur)));
+        } else if (cur != null && (restoredPaused || pendingPositionMs > 0)) {
+            long pos = Math.max(0, pendingPositionMs);
+            long dur = Math.max(0, cur.durationMs);
+            int boundedDur = (int)Math.min(dur, Integer.MAX_VALUE);
+            int boundedPos = (int)Math.min(pos, Math.max(0, boundedDur));
+            if (curTime != null) curTime.setText(fmt(boundedPos));
+            if (durationLabel != null) durationLabel.setText(dur > 0 ? fmt(boundedDur) : "0:00");
+            if (position != null) {
+                position.setEnabled(dur > 0);
+                position.setMax(Math.max(1, boundedDur));
+                position.setProgress(boundedPos);
+            }
+            if (queueSeek != null) {
+                queueSeek.setEnabled(dur > 0);
+                queueSeek.setMax(Math.max(1, boundedDur));
+                queueSeek.setProgress(boundedPos);
+            }
+            if (queueTimeCur != null) queueTimeCur.setText(fmt(boundedPos));
+            if (queueTimeDur != null) queueTimeDur.setText(fmt(boundedDur));
         }
         syncPlayButtons();
         updateShuffleButton();
@@ -2785,6 +3209,7 @@ public final class PlayerActivity extends Activity {
         if (title != null) title.setText("Pilih lagu");
         rebuildLists();
         syncNow();
+        saveSession();
     }
 
     private void setSearchResults(ArrayList<Song> found, String message) {
@@ -2825,7 +3250,7 @@ public final class PlayerActivity extends Activity {
                         Object rawDuration = track.opt("duration_ms");
                         if (rawDuration instanceof Number) durationMs = ((Number)rawDuration).longValue();
                         if (durationMs < 0) durationMs = 0;
-                        songs.add(new Song(name, artist, album, durationMs, id, null, 0));
+                        songs.add(new Song(name, artist, album, durationMs, id, null, 0, "search"));
                     }
                 }
                 final ArrayList<Song> found = songs;
@@ -2852,24 +3277,31 @@ public final class PlayerActivity extends Activity {
         for (int i = 0; i < (clips == null ? 1 : clips.getItemCount()); i++) {
             Uri uri = clips == null ? data.getData() : clips.getItemAt(i).getUri();
             if (uri == null || !"content".equals(uri.getScheme())) continue;
+            takeReadPermission(uri);
             String name = "Audio " + (i + 1);
             try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                 if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
             } catch (RuntimeException ignored) { }
-            songs.add(new Song(name, "", "", 0, uri.toString(), uri, 0));
+            songs.add(new Song(name, "", "", 0, uri.toString(), uri, 0, "local"));
         }
         if (!songs.isEmpty()) setQueue(songs);
     }
 
-    private void selectIndex(int i) {
+    private void selectIndexAt(int i, long resumeMs) {
         if (i < 0 || i >= queue.size()) return;
         clear();
         index = i;
+        pendingPositionMs = Math.max(0, resumeMs);
         Song song = queue.get(i);
         if (title != null) title.setText(song.name);
         rebuildLists();
         syncNow();
         loadCurrent(song);
+        saveSession();
+    }
+
+    private void selectIndex(int i) {
+        selectIndexAt(i, 0);
     }
 
     private void selectEntry(long entryId) {
@@ -2877,9 +3309,24 @@ public final class PlayerActivity extends Activity {
         if (pos >= 0) selectIndex(pos);
     }
 
+    private boolean localUriAvailable(Uri uri) {
+        if (uri == null) return false;
+        if (!"content".equals(uri.getScheme())) return true;
+        try (ParcelFileDescriptor descriptor = getContentResolver().openFileDescriptor(uri, "r")) {
+            return descriptor != null;
+        } catch (Exception failure) {
+            return false;
+        }
+    }
+
     private void loadCurrent(Song song) {
+        final long startAt = Math.max(0, pendingPositionMs);
         if (song.file != null) {
-            prepare(song.file);
+            if (!localUriAvailable(song.file)) {
+                failed();
+                return;
+            }
+            prepare(song.file, startAt);
             return;
         }
         final int token = generation;
@@ -2887,7 +3334,7 @@ public final class PlayerActivity extends Activity {
         worker.execute(() -> {
             try {
                 Uri uri = Uri.parse(Catalog.fetch(true, id));
-                main.post(() -> { if (token == generation) prepare(uri); });
+                main.post(() -> { if (token == generation) prepare(uri, startAt); });
             } catch (Exception failure) {
                 main.post(() -> { if (token == generation) failed(); });
             }
@@ -2895,16 +3342,28 @@ public final class PlayerActivity extends Activity {
     }
 
     void prepare(Uri uri) {
+        prepare(uri, 0);
+    }
+
+    private void prepare(Uri uri, final long startAtMs) {
         MediaPlayer p = new MediaPlayer();
         player = p;
         try {
             p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
             p.setOnPreparedListener(mp -> {
                 if (player != mp) return;
+                int duration = mp.getDuration();
+                if (startAtMs > 0) {
+                    int target = duration > 0 ? (int)Math.min(startAtMs, duration) : (int)Math.min(startAtMs, Integer.MAX_VALUE);
+                    try {
+                        mp.seekTo(target);
+                    } catch (RuntimeException ignored) { }
+                }
+                pendingPositionMs = 0;
                 ready = true;
-                position.setEnabled(mp.getDuration() > 0);
-                position.setMax(Math.max(1, mp.getDuration()));
-                if (durationLabel != null) durationLabel.setText(mp.getDuration() > 0 ? fmt(mp.getDuration()) : "0:00");
+                position.setEnabled(duration > 0);
+                position.setMax(Math.max(1, duration));
+                if (durationLabel != null) durationLabel.setText(duration > 0 ? fmt(duration) : "0:00");
                 if (foreground) start();
                 else syncNow();
             });
@@ -2959,6 +3418,11 @@ public final class PlayerActivity extends Activity {
                 if (queueTimeCur != null) queueTimeCur.setText(fmt(pos));
                 if (queueTimeDur != null) queueTimeDur.setText(fmt(Math.max(0, player.getDuration())));
             }
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastPeriodicSave >= 5000) {
+                lastPeriodicSave = now;
+                saveSession();
+            }
             main.postDelayed(this, 400);
         }
     };
@@ -2982,6 +3446,7 @@ public final class PlayerActivity extends Activity {
             syncPlayButtons();
             syncNow();
             audio.abandonAudioFocusRequest(focus);
+            saveSession();
         }
     }
 
@@ -2989,6 +3454,8 @@ public final class PlayerActivity extends Activity {
         generation++;
         main.removeCallbacks(update);
         ready = false;
+        pendingPositionMs = 0;
+        restoredPaused = false;
         if (player != null) player.release();
         player = null;
         if (audio != null && focus != null) audio.abandonAudioFocusRequest(focus);
@@ -3011,9 +3478,18 @@ public final class PlayerActivity extends Activity {
         if (playerState != null) playerState.setText("Lagu tidak tersedia. Pilih lagu lain.");
     }
 
+    int sessionQueueSize() { return queue.size(); }
+    long sessionCurrentEntryId() { return currentEntryId(); }
+    int sessionRepeatMode() { return repeatMode; }
+    boolean sessionShuffleActive() { return shuffledOrder != null; }
+    long sessionPositionMs() { return currentPositionMs(); }
+    boolean sessionReady() { return ready; }
+
     @Override protected void onStart() { super.onStart(); foreground = true; }
-    @Override protected void onStop() { foreground = false; pause(); super.onStop(); }
+    @Override protected void onPause() { saveSession(); super.onPause(); }
+    @Override protected void onStop() { foreground = false; pause(); saveSession(); super.onStop(); }
     @Override protected void onDestroy() {
+        saveSession();
         clear();
         worker.shutdownNow();
         main.removeCallbacksAndMessages(null);

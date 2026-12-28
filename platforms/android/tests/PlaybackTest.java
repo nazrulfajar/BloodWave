@@ -2,6 +2,7 @@ package com.nazrulfajar.bloodwave;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -114,6 +115,173 @@ public final class PlaybackTest extends Instrumentation {
             if (list.optLong(i) != ids[i]) throw new AssertionError("queue edit ids: " + result);
         }
         if (result.optLong("current", -1) != current) throw new AssertionError("queue edit current: " + result);
+    }
+
+    private static JSONObject snapshotEntry(long entryId, String source, String kind, String mediaId,
+            String origin, String videoId, String title, String artist, String album, long durationMs) throws Exception {
+        JSONObject entry = new JSONObject();
+        entry.put("entry_id", entryId);
+        entry.put("media", new JSONObject().put("source", source).put("kind", kind).put("id", mediaId));
+        entry.put("origin", origin);
+        entry.put("track", new JSONObject()
+            .put("video_id", videoId)
+            .put("title", title)
+            .put("artist", artist)
+            .put("album", album)
+            .put("duration_ms", durationMs));
+        return entry;
+    }
+
+    private static String snapshotJson(String profile, JSONArray queue, int index, String repeat,
+            boolean shuffle, long[] original, long seed, long positionMs) throws Exception {
+        JSONObject root = new JSONObject();
+        root.put("version", 1);
+        root.put("profile", profile);
+        root.put("queue", queue);
+        root.put("index", index);
+        root.put("repeat", repeat);
+        root.put("shuffle", shuffle);
+        JSONArray originalIds = new JSONArray();
+        for (long id : original) originalIds.put(id);
+        root.put("original", originalIds);
+        root.put("seed", seed);
+        root.put("position_ms", positionMs);
+        return root.toString();
+    }
+
+    private static void checkSnapshotContract() throws Exception {
+        JSONArray queue = new JSONArray();
+        queue.put(snapshotEntry(5, "youtube_music", "track", "vid-a", "search", "vid-a",
+            "Sore \u2603 \u65e5\u672c", "Artis", "Album", 185000));
+        queue.put(snapshotEntry(9, "youtube_music", "track", "vid-a", "queue", "vid-a",
+            "Sore \u2603 \u65e5\u672c", "Artis", "Album", 185000));
+        String valid = snapshotJson("guest", queue, 1, "one", true, new long[]{5, 9}, 22222, 42000);
+        JSONObject parsed = PlayerActivity.parseSnapshot(valid);
+        if (parsed == null) throw new AssertionError("snapshot parse");
+        JSONArray parsedQueue = parsed.optJSONArray("queue");
+        if (parsed.optInt("version") != 1 || !"guest".equals(parsed.optString("profile"))
+                || parsed.optInt("index") != 1 || !"one".equals(parsed.optString("repeat"))
+                || !parsed.optBoolean("shuffle") || parsed.optLong("seed") != 22222L
+                || parsed.optLong("position_ms") != 42000L
+                || parsedQueue == null || parsedQueue.length() != 2
+                || parsedQueue.getJSONObject(0).optLong("entry_id") != 5L
+                || parsedQueue.getJSONObject(1).optLong("entry_id") != 9L
+                || !"search".equals(parsedQueue.getJSONObject(0).optString("origin"))) {
+            throw new AssertionError("snapshot fields: " + parsed);
+        }
+        JSONObject parsedEntry = parsedQueue.getJSONObject(0);
+        JSONObject parsedMedia = parsedEntry.getJSONObject("media");
+        JSONObject parsedTrack = parsedEntry.getJSONObject("track");
+        if (!"youtube_music".equals(parsedMedia.getString("source"))
+                || !"track".equals(parsedMedia.getString("kind"))
+                || !"vid-a".equals(parsedMedia.getString("id"))
+                || parsedTrack.getLong("duration_ms") != 185000L
+                || !"Sore \u2603 \u65e5\u672c".equals(parsedTrack.getString("title"))
+                || !"3:05".equals(Catalog.formatDuration(parsedTrack.getLong("duration_ms")))) {
+            throw new AssertionError("snapshot entry: " + parsedEntry);
+        }
+        String encoded = PlayerActivity.encodeSnapshot(valid);
+        JSONObject reparsed = PlayerActivity.parseSnapshot(encoded);
+        if (reparsed == null) throw new AssertionError("snapshot encode");
+        if (reparsed.optLong("position_ms") != 42000L
+                || !"one".equals(reparsed.optString("repeat"))
+                || !reparsed.getJSONArray("queue").getJSONObject(1).getJSONObject("track")
+                    .getString("title").equals("Sore \u2603 \u65e5\u672c")) {
+            throw new AssertionError("snapshot roundtrip: " + reparsed);
+        }
+        JSONArray localQueue = new JSONArray();
+        localQueue.put(snapshotEntry(3, "local", "file", "content://bloodwave/tone", "local", "",
+            "Tone", "", "", 0));
+        JSONObject local = PlayerActivity.parseSnapshot(
+            snapshotJson("guest", localQueue, 0, "off", false, new long[]{3}, 22222, 0));
+        if (local == null || !"local".equals(local.getJSONArray("queue").getJSONObject(0)
+                .getJSONObject("media").getString("source"))) {
+            throw new AssertionError("snapshot local media");
+        }
+        JSONArray empty = new JSONArray();
+        JSONObject emptySnapshot = PlayerActivity.parseSnapshot(
+            snapshotJson("guest", empty, 0, "off", false, new long[]{}, 22222, 0));
+        if (emptySnapshot == null || emptySnapshot.getJSONArray("queue").length() != 0) {
+            throw new AssertionError("snapshot empty");
+        }
+        if (PlayerActivity.parseSnapshot("{bad") != null
+                || PlayerActivity.parseSnapshot("") != null
+                || PlayerActivity.parseSnapshot(null) != null
+                || PlayerActivity.parseSnapshot(new JSONObject(valid).put("version", 2).toString()) != null
+                || PlayerActivity.parseSnapshot(new JSONObject(valid).put("repeat", "bogus").toString()) != null
+                || PlayerActivity.parseSnapshot(new JSONObject(valid).put("index", 2).toString()) != null
+                || PlayerActivity.parseSnapshot(new JSONObject(valid).remove("position_ms").toString()) != null
+                || PlayerActivity.parseSnapshot(new JSONObject(valid).put("original", new JSONArray().put(5).put(5)).toString()) != null
+                || PlayerActivity.parseSnapshot(snapshotJson("guest", queue, 1, "off", false,
+                    new long[]{5, 7}, 22222, 0)) != null) {
+            throw new AssertionError("snapshot invalid accepted");
+        }
+        JSONArray duplicateIds = new JSONArray();
+        duplicateIds.put(snapshotEntry(5, "youtube_music", "track", "a", "search", "a", "A", "", "", 0));
+        duplicateIds.put(snapshotEntry(5, "youtube_music", "track", "b", "search", "b", "B", "", "", 0));
+        if (PlayerActivity.parseSnapshot(
+                snapshotJson("guest", duplicateIds, 0, "off", false, new long[]{5, 5}, 22222, 0)) != null) {
+            throw new AssertionError("snapshot duplicate ids accepted");
+        }
+    }
+
+    private static void checkSnapshotStorage(Context context) throws Exception {
+        PlayerActivity.clearProfileData(context, "guest");
+        File marker = new File(context.getCacheDir(), "snapshot-original.wav");
+        byte[] markerBytes = "keep-original-file".getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write(markerBytes);
+        }
+        File profile = PlayerActivity.profileFile(context, "guest");
+        if (!profile.getPath().startsWith(context.getFilesDir().getPath())) {
+            throw new AssertionError("profile path");
+        }
+        JSONArray queue = new JSONArray();
+        queue.put(snapshotEntry(5, "youtube_music", "track", "vid-a", "search", "vid-a",
+            "Sore \u2603", "Artis", "Album", 185000));
+        queue.put(snapshotEntry(7, "local", "file", Uri.fromFile(marker).toString(), "local", "",
+            "Tone", "", "", 0));
+        String valid = snapshotJson("guest", queue, 1, "all", true, new long[]{5, 7}, 4444, 61000);
+        if (!PlayerActivity.saveSnapshot(context, "guest", valid)) {
+            throw new AssertionError("snapshot save");
+        }
+        String loaded = PlayerActivity.loadSnapshot(context, "guest");
+        JSONObject reloaded = PlayerActivity.parseSnapshot(loaded);
+        if (reloaded == null || reloaded.getJSONArray("queue").length() != 2
+                || reloaded.optLong("seed") != 4444L || !"all".equals(reloaded.optString("repeat"))
+                || !reloaded.optBoolean("shuffle") || reloaded.optLong("position_ms") != 61000L) {
+            throw new AssertionError("snapshot load: " + loaded);
+        }
+        if (PlayerActivity.saveSnapshot(context, "guest", "{bad")) {
+            throw new AssertionError("snapshot accepted invalid save");
+        }
+        if (!PlayerActivity.clearProfileData(context, "guest") || profile.exists()) {
+            throw new AssertionError("snapshot clear profile");
+        }
+        if (!marker.isFile() || marker.length() != markerBytes.length) {
+            throw new AssertionError("snapshot clear deleted local file");
+        }
+        if (!PlayerActivity.saveSnapshot(context, "guest", valid)) {
+            throw new AssertionError("snapshot resave");
+        }
+        try (FileOutputStream out = new FileOutputStream(profile)) {
+            out.write("{corrupt".getBytes(StandardCharsets.UTF_8));
+        }
+        if (PlayerActivity.loadSnapshot(context, "guest") != null || profile.exists()) {
+            throw new AssertionError("corrupt snapshot not reset");
+        }
+        if (!marker.isFile()) throw new AssertionError("corrupt reset deleted local file");
+        JSONArray restoreQueue = new JSONArray();
+        restoreQueue.put(snapshotEntry(5, "youtube_music", "track", "restore-a", "search", "restore-a",
+            "Lagu A", "Artis A", "Album A", 185000));
+        restoreQueue.put(snapshotEntry(9, "youtube_music", "track", "restore-a", "queue", "restore-a",
+            "Lagu A", "Artis A", "Album A", 185000));
+        String restore = snapshotJson("guest", restoreQueue, 1, "off", false,
+            new long[]{5, 9}, 22222, 42000);
+        if (!PlayerActivity.saveSnapshot(context, "guest", restore)) {
+            throw new AssertionError("restore snapshot save");
+        }
+        marker.delete();
     }
 
     private static void checkDecision(JSONObject decision, String action, long entryId, boolean wrap) {
@@ -229,11 +397,18 @@ public final class PlaybackTest extends Instrumentation {
             if (json == null || !new String(json, StandardCharsets.UTF_8).contains("abc")
                     || Catalog.next(0, 2, false) != 1) throw new AssertionError("Blood catalog or queue");
             checkBloodContract();
+            checkSnapshotContract();
+            checkSnapshotStorage(getTargetContext());
             PlayerActivity app = (PlayerActivity)startActivitySync(
                 new Intent(getTargetContext(), PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             CountDownLatch rendered = new CountDownLatch(1);
             CountDownLatch played = new CountDownLatch(1);
             runOnMainSync(() -> {
+                if (app.sessionQueueSize() != 2 || app.sessionCurrentEntryId() != 9
+                        || app.sessionRepeatMode() != 0 || app.sessionShuffleActive()
+                        || app.sessionPositionMs() != 42000 || app.sessionReady()) {
+                    throw new AssertionError("Session restore state");
+                }
                 SeekBar slider = findSlider(app.getWindow().getDecorView());
                 if (slider == null || !slider.isAttachedToWindow()) throw new AssertionError("Missing player UI");
                 WaveControls controls = app.openPlayer();
@@ -245,10 +420,12 @@ public final class PlaybackTest extends Instrumentation {
                         else if (!app.isDestroyed()) controls.postDelayed(this, 100);
                     }
                 });
+                final int restoredProgress = slider.getProgress();
                 app.prepare(Uri.fromFile(wav));
                 slider.post(new Runnable() {
                     @Override public void run() {
-                        if (slider.getProgress() > 200) played.countDown();
+                        int current = slider.getProgress();
+                        if (current > 200 && current != restoredProgress) played.countDown();
                         else if (!app.isDestroyed()) slider.postDelayed(this, 100);
                     }
                 });
