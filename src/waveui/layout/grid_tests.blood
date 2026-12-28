@@ -1,0 +1,22 @@
+namespace bloodwave.layout
+
+test "grid fits complete columns including their gaps" {
+    let wide = grid(1128.0, 300.0, 27.0, 3)
+    assert wide.columns == 3
+    assert wide.item_width == 358.0
+    let half = grid(624.0, 300.0, 24.0, 3)
+    assert half.columns == 2
+    assert half.item_width == 300.0
+    assert grid(623.0, 300.0, 24.0, 3).columns == 1
+    assert grid(2000.0, 300.0, 24.0, 3).columns == 3
+    assert grid(0.0, 300.0, 24.0, 3).item_width == 0.0
+}
+
+test "wrapping preserves all items and makes progress on very narrow views" {
+    let widths: Vec<f32> = [86.0, 152.0, 102.0]
+    assert row_end(widths, 0, 248.0, 10.0) == 2
+    assert row_end(widths, 0, 247.0, 10.0) == 1
+    assert row_end(widths, 1, 0.0, 10.0) == 2
+    assert row_end(widths, 2, 102.0, 10.0) == 3
+    assert row_end([], 0, 320.0, 10.0) == 0
+}

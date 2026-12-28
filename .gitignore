@@ -6,3 +6,4 @@ staging-*/
 /bloodwave
 /bloodwave.exe
 lint.json
+/ui-artifacts/

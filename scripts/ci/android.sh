@@ -8,13 +8,22 @@ tools="$ANDROID_HOME/build-tools/35.0.0"
 cc="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
 app=platforms/android
 base="$work/base"
+cp "$RUNNER_TEMP/bw-core/vendor/LICENSE-Blood" "$base/assets/"
 cp dist/libbloodwave.so "$base/lib/arm64-v8a/"
 "$cc" -shared -fPIC -Wall -Werror -Idist "$app/bridge.c" -Ldist -lbloodwave \
   -Wl,--no-undefined,-z,max-page-size=16384,-soname,libbw_jni.so -o "$base/lib/arm64-v8a/libbw_jni.so"
 for lib in "$base"/lib/arm64-v8a/*.so; do
   readelf -lW "$lib" | awk '$1=="LOAD" {seen=1; if ($NF!="0x4000" && $NF!="0x10000") exit 1} END {if (!seen) exit 1}'
 done
-javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$work/classes" "$app"/*.java
+# The staged BloodView sources (patched for the WaveUI action/readiness
+# listener) compile into the same app jar as the activity classes.
+blood_ui="${BW_BLOOD_ANDROID_DIR:-$RUNNER_TEMP/bw-core/vendor/ui/android}"
+blood_java="$blood_ui/java/org/bloodlang/ui"
+if [[ ! -f "$blood_java/BloodView.java" ]]; then
+  echo "Staged BloodView.java missing at $blood_java/BloodView.java" >&2
+  exit 1
+fi
+javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$work/classes" "$app"/*.java "$blood_java"/*.java
 jar cf "$work/app.jar" -C "$work/classes" .
 "$tools/d8" --min-api 28 --lib "$sdk" --output "$base/dex" "$work/app.jar"
 "$tools/aapt2" compile --dir "$app/res" -o "$work/resources.zip"

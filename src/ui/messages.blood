@@ -1,0 +1,28 @@
+namespace bloodwave
+
+@derive(Copy, Eq)
+enum Page { Home, SearchPage, Library, LocalSongs, Recent, Liked, Lyrics, Artist, Album, Playlist, Settings, Recap }
+
+enum Msg {
+    PlayPause,
+    Next,
+    Prev,
+    ToggleShuffle,
+    CycleRepeat,
+    Search,
+    OpenLocal,
+    PathChanged(str),
+    Tick(u64),
+    TrackPicked(u64),
+    QueryChanged(str),
+    Navigate(Page),
+    PageBack,
+    ToggleQueue,
+    ToggleLyrics,
+    MoodPicked(str),
+    SearchTabPicked(str),
+    TrackMenu(u64),
+    SwitchSetting(u64),
+    SeekBack,
+    SeekFwd,
+}

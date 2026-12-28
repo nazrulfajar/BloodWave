@@ -19,11 +19,27 @@ final class UiKit {
     static final int ACCENT = 0xffff7184;
     static final int TEXT = 0xfffaf8f8;
     static final int SECONDARY = 0xffbdb9bc;
+    static final int MUTED = 0xffaaa5a9;
+    static final int NAV_ACTIVE = 0xff392027;
+    static final int TAB_BG = 0xff252427;
+    static final int TAB_ACTIVE = 0xff48252e;
+    static final int MINI_BG = 0xff302429;
+    static final int LINE = 0x1affffff;
 
     private UiKit() {}
 
     static int dp(Context context, int size) {
         return Math.round(size * context.getResources().getDisplayMetrics().density);
+    }
+
+    static float dpF(Context context, float size) {
+        return size * context.getResources().getDisplayMetrics().density;
+    }
+
+    static Typeface font(int weight) {
+        if (weight >= 600) return Typeface.create("sans-serif", Typeface.BOLD);
+        if (weight >= 500) return Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        return Typeface.create("sans-serif", Typeface.NORMAL);
     }
 
     static GradientDrawable rounded(Context context, int color, int radiusDp) {
@@ -34,6 +50,26 @@ final class UiKit {
         return g;
     }
 
+    static GradientDrawable roundedStroke(Context context, int color, int radiusDp, int strokeColor, int strokeDp) {
+        GradientDrawable g = rounded(context, color, radiusDp);
+        g.setStroke(Math.max(1, dp(context, strokeDp)), strokeColor);
+        return g;
+    }
+
+    static GradientDrawable pill(Context context, int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(color);
+        g.setCornerRadius(dp(context, 999));
+        return g;
+    }
+
+    static GradientDrawable pillStroke(Context context, int color, int strokeColor, int strokeDp) {
+        GradientDrawable g = pill(context, color);
+        g.setStroke(Math.max(1, dp(context, strokeDp)), strokeColor);
+        return g;
+    }
+
     static GradientDrawable circleBg(Context context, int color) {
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.OVAL);
@@ -41,7 +77,17 @@ final class UiKit {
         return g;
     }
 
+    static GradientDrawable circleStroke(Context context, int color, int strokeColor, int strokeDp) {
+        GradientDrawable g = circleBg(context, color);
+        g.setStroke(Math.max(1, dp(context, strokeDp)), strokeColor);
+        return g;
+    }
+
     static GradientDrawable coverBg(Context context, String name) {
+        return coverBg(context, name, 12);
+    }
+
+    static GradientDrawable coverBg(Context context, String name, int radiusDp) {
         int[][] palettes = {
             {0xffb23a48, 0xff6e1423},
             {0xff1f6f5b, 0xff0e3a30},
@@ -50,7 +96,7 @@ final class UiKit {
         };
         int at = (name == null ? 0 : (name.hashCode() & 0x7fffffff)) % palettes.length;
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, palettes[at]);
-        g.setCornerRadius(dp(context, 12));
+        g.setCornerRadius(dp(context, radiusDp));
         return g;
     }
 
@@ -68,7 +114,7 @@ final class UiKit {
         TextView v = new TextView(context);
         v.setGravity(Gravity.CENTER);
         v.setTextColor(0xffffffff);
-        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setTypeface(font(700));
         v.setTextSize(textSp);
         v.setMaxLines(1);
         v.setEllipsize(TextUtils.TruncateAt.END);
@@ -84,6 +130,30 @@ final class UiKit {
         v.setEllipsize(TextUtils.TruncateAt.END);
         parent.addView(v, new LinearLayout.LayoutParams(-1, -2));
         return v;
+    }
+
+    static TextView label(Context context, String text, float sp, int color, int weight) {
+        TextView v = new TextView(context);
+        v.setText(text);
+        v.setTextSize(sp);
+        v.setTextColor(color);
+        v.setTypeface(font(weight));
+        v.setIncludeFontPadding(false);
+        return v;
+    }
+
+    static GlyphView glyph(Context context, int kind, int color, int sizeDp) {
+        return new GlyphView(context, kind, color);
+    }
+
+    static LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+
+    static LinearLayout.LayoutParams lp(int w, int h, int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        p.setMargins(left, top, right, bottom);
+        return p;
     }
 
     static Button circleButton(Context context, LinearLayout parent, String text, String cd, View.OnClickListener action) {

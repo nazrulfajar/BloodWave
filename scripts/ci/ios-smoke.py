@@ -28,6 +28,8 @@ try:
     outcome = sim("launch", "--console", uid, "com.nazrulfajar.bloodwave", "--smoke",
                   timeout=90, stdout=subprocess.PIPE, text=True)
     print(outcome.stdout)
+    if "BloodWave WaveUI frame OK" not in outcome.stdout:
+        raise SystemExit("No shared WaveUI frame from iOS")
     if "BloodWave playback OK" not in outcome.stdout:
         raise SystemExit("No playback confirmation from iOS")
 finally:

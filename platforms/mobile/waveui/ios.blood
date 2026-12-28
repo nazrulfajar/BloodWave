@@ -1,0 +1,60 @@
+/// iOS BloodSurface host for the Wave player controls (Blood 0.0.25 `ui.ios`).
+/// Staged as `src/ui_host.blood` (namespace `bloodwave`) alongside the common
+/// `WavePlayer`/`wave_draw`/`wave_on`; never compiled from this directory.
+/// ABI: BloodApp.h -- `[u8]`/`mut [u8]` lower to (ptr, size_t), bool to 0/1.
+/// Return flags reuse the editor-budget bits (no keyboard here): bits 16..=23 carry
+/// `player.action` (1..=5), the host sets bit 24 after presentation. Kind 265 with a=0/1 is
+/// the native player's authoritative playing state (sent by the host's playback sync).
+namespace bloodwave
+
+/// One retained BloodSurface: the iOS surface plus the player model it draws/routes.
+priv struct Host {
+    surface: ui.ios.Surface<Msg>
+    player: WavePlayer
+}
+
+@export("blood_ios_open")
+pub fn blood_ios_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let surface = ui.ios.Surface.new<Msg>(256u64, .Dark)
+    std.hot.box_new<Host>(Host { surface: move surface, player: WavePlayer {} })
+}
+
+@export("blood_ios_close")
+pub fn blood_ios_close(handle: u64) -> bool {
+    std.hot.try_box_drop<Host>(handle)
+}
+
+@export("blood_ios_event")
+pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost } {
+    let _ = text
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    match std.hot.try_with_box_mut<Host, u32>(handle, |mut h: Host| -> u32 {
+        if kind == 265u32 && (a == 0i32 || a == 1i32) {
+            h.player.playing = a == 1i32
+            h.surface.window.invalidate()
+        } else {
+            let pref = if reduce_motion { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+            h.surface.window.prefer(pref)
+            ui.ios.route_with(mut h.surface.window, mut h.player, ev, wave_draw, wave_on)
+            if kind == ui.engine.EV_TICK {
+                h.surface.frame_with(h.player, handle, wave_draw)
+            }
+        }
+        let act = h.player.action
+        let flags: u32 = h.surface.requests(0u32, false)
+        if act >= 1u32 && act <= 5u32 { flags = flags | (act << 16) }
+        h.player.action = 0u32
+        flags
+    }) {
+        .Some(flags) => flags,
+        .None => 0u32,
+    }
+}
+
+@export("blood_ios_snapshot")
+pub fn blood_ios_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0
+}

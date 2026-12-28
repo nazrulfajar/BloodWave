@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <stdlib.h>
 #import "Catalog.h"
+#import "WaveControls.h"
 
 static UIColor *BWHex(NSString *hex) {
     unsigned long v = strtol(hex.UTF8String, NULL, 16);
@@ -28,6 +29,7 @@ static const NSInteger BWSectionLyrics = 9;
 @end
 
 @implementation PlayerController {
+    WaveControls *_waveControls;
     UITableView *_list;
     UILabel *_status, *_titleLabel;
     UIButton *_toggle;
@@ -45,7 +47,7 @@ static const NSInteger BWSectionLyrics = 9;
     UIView *_recapSection, *_queueSection, *_lyricsSection;
     NSArray<UIView *> *_sections;
     NSInteger _section, _beforePlayer, _beforeQueue, _tabIndex, _moodIndex;
-    BOOL _shuffle;
+    NSArray<NSNumber *> *_shuffledOrder;
     UIButton *_tabHome, *_tabSearch, *_tabLibrary, *_miniToggle, *_shuffleButton, *_repeatButton;
     UIView *_miniPlayerView;
     UILabel *_miniTitle, *_miniArtist, *_miniCoverLabel;
@@ -65,6 +67,15 @@ static const NSInteger BWSectionLyrics = 9;
     NSMutableArray<UIButton *> *_moodButtons;
     CALayer *_homeGlowLayer;
     NSString *_detailKind;
+    UIView *_tabBarView;
+    CAGradientLayer *_playerGradient, *_queueGradient, *_lyricsGradient;
+    UIButton *_queueToggle, *_queueNext;
+    UISlider *_queuePosition;
+    UILabel *_queueElapsed, *_queueDuration;
+    UIStackView *_queueSheetStack;
+    UILabel *_nextNumberLabel, *_nextDurationLabel;
+    UIView *_nextCoverView;
+    UILabel *_nextCoverLabel;
 }
 
 - (UILabel *)label:(UIFontTextStyle)style {
@@ -97,9 +108,12 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (UIImage *)symbol:(NSString *)name pointSize:(CGFloat)point {
+    return [self symbol:name pointSize:point weight:UIImageSymbolWeightSemibold];
+}
+
+- (UIImage *)symbol:(NSString *)name pointSize:(CGFloat)point weight:(UIImageSymbolWeight)weight {
     return [UIImage systemImageNamed:name
-      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:point
-                                                  weight:UIImageSymbolWeightSemibold]];
+      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:point weight:weight]];
 }
 
 - (UIButton *)iconButton:(NSString *)name action:(SEL)action accessibility:(NSString *)accessibility pointSize:(CGFloat)point {
@@ -115,10 +129,12 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (UIButton *)roundButton:(NSString *)name action:(SEL)action accessibility:(NSString *)accessibility {
-    UIButton *button = [self iconButton:name action:action accessibility:accessibility pointSize:20];
-    button.backgroundColor = BWHex(@"222124");
-    button.layer.cornerRadius = 24;
+    UIButton *button = [self iconButton:name action:action accessibility:accessibility pointSize:18];
+    button.backgroundColor = BWHex(@"302D31");
+    button.layer.cornerRadius = 23;
     button.layer.masksToBounds = YES;
+    button.layer.borderWidth = 1;
+    button.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.13].CGColor;
     [button.widthAnchor constraintEqualToConstant:48].active = YES;
     [button.heightAnchor constraintEqualToConstant:48].active = YES;
     return button;
@@ -128,7 +144,7 @@ static const NSInteger BWSectionLyrics = 9;
               background:(UIColor *)background foreground:(UIColor *)foreground {
     UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
     cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
-        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]}];
+        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]}];
     cfg.baseForegroundColor = foreground;
     cfg.background.backgroundColor = background;
     cfg.background.cornerRadius = 24;
@@ -152,14 +168,21 @@ static const NSInteger BWSectionLyrics = 9;
     cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
         attributes:@{NSFontAttributeName: font}];
     if (image.length) {
-        cfg.image = [self symbol:image pointSize:18];
+        cfg.image = [self symbol:image pointSize:17 weight:UIImageSymbolWeightMedium];
         cfg.imagePlacement = NSDirectionalRectEdgeLeading;
-        cfg.imagePadding = 4;
+        cfg.imagePadding = 5;
+        cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 6);
+    } else {
+        cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, 0, 0, 0);
     }
     cfg.baseForegroundColor = BWHex(@"FAF8F8");
+    cfg.imageColorTransformer = ^UIColor *(UIColor *c) {
+        return BWHex(@"FF7184");
+    };
     cfg.background.backgroundColor = BWHex(@"222124");
     cfg.background.cornerRadius = 11;
-    cfg.contentInsets = NSDirectionalEdgeInsetsMake(8, 4, 8, 4);
+    cfg.background.strokeColor = [UIColor colorWithWhite:1 alpha:0.13];
+    cfg.background.strokeWidth = 1;
     UIButton *button = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     button.accessibilityLabel = title;
@@ -210,6 +233,46 @@ static const NSInteger BWSectionLyrics = 9;
     return view;
 }
 
+- (UIView *)brandLogoView {
+    UIView *logo = [UIView new];
+    logo.translatesAutoresizingMaskIntoConstraints = NO;
+    [logo.widthAnchor constraintEqualToConstant:34].active = YES;
+    [logo.heightAnchor constraintEqualToConstant:36].active = YES;
+    NSArray<NSNumber *> *heights = @[@10, @21, @33, @18, @27, @12];
+    for (NSUInteger i = 0; i < heights.count; i++) {
+        UIView *bar = [UIView new];
+        bar.backgroundColor = BWHex(@"DC1F3A");
+        bar.layer.cornerRadius = 1.75;
+        bar.translatesAutoresizingMaskIntoConstraints = NO;
+        [logo addSubview:bar];
+        [NSLayoutConstraint activateConstraints:@[
+            [bar.leadingAnchor constraintEqualToAnchor:logo.leadingAnchor constant:i * 6.0],
+            [bar.centerYAnchor constraintEqualToAnchor:logo.centerYAnchor],
+            [bar.widthAnchor constraintEqualToConstant:3.5],
+            [bar.heightAnchor constraintEqualToConstant:heights[i].doubleValue]
+        ]];
+    }
+    return logo;
+}
+
+- (UIButton *)linkButton:(NSString *)title action:(SEL)action {
+    UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
+    cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
+        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightMedium]}];
+    cfg.baseForegroundColor = BWHex(@"FF7184");
+    cfg.image = [UIImage systemImageNamed:@"chevron.right"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]];
+    cfg.imagePlacement = NSDirectionalRectEdgeTrailing;
+    cfg.imagePadding = 4;
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(8, 4, 8, 0);
+    UIButton *button = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    button.accessibilityLabel = title;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
+    return button;
+}
+
 - (NSString *)initialForTitle:(NSString *)title {
     NSString *value = title.length ? title : @"BW";
     NSRange range = [value rangeOfComposedCharacterSequenceAtIndex:0];
@@ -240,10 +303,10 @@ static const NSInteger BWSectionLyrics = 9;
 - (UIView *)coverViewForSong:(NSDictionary *)song size:(CGFloat)size {
     UIView *cover = [UIView new];
     cover.backgroundColor = BWHex(@"222124");
-    cover.layer.cornerRadius = size >= 100 ? 16 : 10;
+    cover.layer.cornerRadius = size == 0 ? 22 : (size >= 100 ? 12 : (size >= 70 ? 16 : 12));
     cover.layer.masksToBounds = YES;
     cover.translatesAutoresizingMaskIntoConstraints = NO;
-    UILabel *initial = [self makeLabel:(song ? [self initialForTitle:[self titleForSong:song]] : @"BW")
+    UILabel *initial = [self makeLabel:(song ? [self initialForTitle:[self titleForSong:song]] : @"B")
         font:[UIFont systemFontOfSize:(size >= 100 ? 28 : 16) weight:UIFontWeightBold]
          color:BWHex(@"FF7184") lines:1];
     initial.tag = 99;
@@ -267,6 +330,7 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (void)syncPlayControl:(BOOL)playing {
+    _waveControls.playing = playing;
     UIImage *image = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"
       withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:28
                                                   weight:UIImageSymbolWeightBold]];
@@ -277,7 +341,12 @@ static const NSInteger BWSectionLyrics = 9;
                                                   weight:UIImageSymbolWeightBold]];
     [_miniToggle setImage:miniImage forState:UIControlStateNormal];
     _miniToggle.accessibilityLabel = playing ? @"Jeda" : @"Putar";
-    if (_playerStatus) _playerStatus.text = playing ? @"Diputar" : @"Dijeda";
+    UIImage *queueImage = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"
+      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:24
+                                                  weight:UIImageSymbolWeightBold]];
+    [_queueToggle setImage:queueImage forState:UIControlStateNormal];
+    _queueToggle.accessibilityLabel = playing ? @"Jeda" : @"Putar";
+    if (_playerStatus) _playerStatus.text = playing ? @"Diputar" : (_player.currentItem ? @"Dijeda" : @"");
 }
 
 - (void)reloadAllTables {
@@ -289,12 +358,14 @@ static const NSInteger BWSectionLyrics = 9;
 
 - (void)refreshTabs {
     NSArray<UIButton *> *tabs = @[_tabHome, _tabSearch, _tabLibrary];
+    NSArray<NSString *> *icons = @[@"house", @"magnifyingglass", @"rectangle.stack"];
     for (NSUInteger i = 0; i < tabs.count; i++) {
         UIButton *button = tabs[i];
         if (!button) continue;
         BOOL active = i == (NSUInteger)_tabIndex;
         UIButtonConfiguration *cfg = button.configuration;
-        cfg.baseForegroundColor = active ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
+        cfg.baseForegroundColor = active ? BWHex(@"FF7184") : BWHex(@"FAF8F8");
+        cfg.image = [self symbol:(active && i == 0) ? @"house.fill" : icons[i] pointSize:18 weight:UIImageSymbolWeightMedium];
         cfg.background.backgroundColor = active ? BWHex(@"48252E") : UIColor.clearColor;
         button.configuration = cfg;
         button.accessibilityTraits = active ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
@@ -307,8 +378,15 @@ static const NSInteger BWSectionLyrics = 9;
         UIButton *button = _moodButtons[i];
         BOOL selected = i == (NSUInteger)_moodIndex;
         UIButtonConfiguration *cfg = button.configuration;
-        cfg.baseForegroundColor = selected ? BWHex(@"FAF8F8") : BWHex(@"FAF8F8");
+        cfg.baseForegroundColor = BWHex(@"FAF8F8");
         cfg.background.backgroundColor = selected ? BWHex(@"DC1F3A") : BWHex(@"222124");
+        cfg.background.strokeColor = selected ? UIColor.clearColor : [UIColor colorWithWhite:1 alpha:0.13];
+        cfg.background.strokeWidth = selected ? 0 : 1;
+        if (i > 0) {
+            cfg.imageColorTransformer = ^UIColor *(UIColor *c) {
+                return selected ? BWHex(@"FAF8F8") : BWHex(@"FF7184");
+            };
+        }
         button.configuration = cfg;
         button.accessibilityTraits = selected ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
                                               : UIAccessibilityTraitButton;
@@ -318,11 +396,16 @@ static const NSInteger BWSectionLyrics = 9;
 - (void)showSection:(NSInteger)section {
     if (section < 0 || section >= (NSInteger)_sections.count) return;
     _section = section;
+    BOOL overlay = section == BWSectionPlayer || section == BWSectionQueue || section == BWSectionLyrics;
     for (UIView *view in _sections) view.hidden = (view != _sections[section]);
+    if (_miniPlayerView) _miniPlayerView.hidden = overlay;
+    if (_tabBarView) _tabBarView.hidden = overlay;
+    if (overlay) [self.view bringSubviewToFront:_sections[section]];
     if (section == BWSectionHome) _tabIndex = 0;
     else if (section == BWSectionSearch) _tabIndex = 1;
     else if (section == BWSectionLibrary || section == BWSectionDetail || section == BWSectionDevice ||
              section == BWSectionSettings || section == BWSectionRecap) _tabIndex = 2;
+    if (section == BWSectionQueue) [self rebuildQueueSheet];
     [self refreshTabs];
 }
 
@@ -394,7 +477,7 @@ static const NSInteger BWSectionLyrics = 9;
     [sheet addAction:[UIAlertAction actionWithTitle:@"Acak" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
             PlayerController *s = weakSelf;
-            if (s) s->_status.text = @"Acak belum dimulai dari menu";
+            if (s) [s toggleShuffle:s->_shuffleButton];
         }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Lihat artis" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
@@ -408,12 +491,46 @@ static const NSInteger BWSectionLyrics = 9;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
+// Keep the catalog in source order, even when two rows describe the same song.
+- (NSInteger)queuePosition {
+    if (!_shuffledOrder || _index < 0) return _index;
+    return (NSInteger)[_shuffledOrder indexOfObject:@(_index)];
+}
+
+- (NSInteger)songAtPosition:(NSInteger)position {
+    if (position < 0 || position >= (NSInteger)_songs.count) return -1;
+    return _shuffledOrder ? _shuffledOrder[position].integerValue : position;
+}
+
+- (NSInteger)nextPosition {
+    if (_index < 0) return _songs.count ? 0 : -1;
+    uint64_t next = bw_next([self queuePosition], _songs.count, _repeat);
+    return next < _songs.count ? (NSInteger)next : -1;
+}
+
+- (NSInteger)nextSongIndex {
+    return [self songAtPosition:[self nextPosition]];
+}
+
+- (void)shuffleQueue {
+    NSMutableArray<NSNumber *> *order = [NSMutableArray arrayWithCapacity:_songs.count];
+    for (NSInteger i = 0; i < (NSInteger)_songs.count; i++) {
+        if (i != _index) [order addObject:@(i)];
+    }
+    for (NSUInteger count = order.count; count > 1; count--) {
+        [order exchangeObjectAtIndex:count - 1 withObjectAtIndex:arc4random_uniform((uint32_t)count)];
+    }
+    if (_index >= 0) [order insertObject:@(_index) atIndex:0];
+    _shuffledOrder = order;
+}
+
 - (void)toggleShuffle:(UIButton *)button {
-    _shuffle = !_shuffle;
-    button.tintColor = _shuffle ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
-    button.accessibilityLabel = _shuffle ? @"Acak aktif" : @"Acak";
-    button.accessibilityTraits = _shuffle ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
-                                          : UIAccessibilityTraitButton;
+    if (_shuffledOrder) _shuffledOrder = nil;
+    else [self shuffleQueue];
+    button.selected = _shuffledOrder != nil;
+    button.tintColor = button.selected ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
+    button.accessibilityLabel = button.selected ? @"Acak aktif" : @"Acak mati";
+    [self refreshDerived];
 }
 
 - (void)back10 {
@@ -631,17 +748,20 @@ static const NSInteger BWSectionLyrics = 9;
         NSString *title = [self titleForSong:song];
         NSString *artist = [self artistForSong:song];
         BOOL active = (NSInteger)i == _index;
-        // Horizontal card (Dengarkan lagi)
+        // Kartu Dengarkan lagi 166 × 216
         UIView *card = [UIView new];
         card.translatesAutoresizingMaskIntoConstraints = NO;
-        [card.widthAnchor constraintEqualToConstant:140].active = YES;
-        UIView *cover = [self coverViewForSong:song size:140];
+        [card.widthAnchor constraintEqualToConstant:166].active = YES;
+        UIView *cover = [self coverViewForSong:song size:166];
+        cover.layer.cornerRadius = 12;
         UILabel *cardTitle = [self makeLabel:title
-            font:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]
+            font:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]
            color:(active ? BWHex(@"FF7184") : BWHex(@"FAF8F8")) lines:1];
         UILabel *cardArtist = [self makeLabel:artist
             font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
-        UIStackView *cardStack = [self verticalStack:@[cover, cardTitle, cardArtist] spacing:6];
+        UIStackView *cardStack = [self verticalStack:@[cover, cardTitle, cardArtist] spacing:0];
+        [cardStack setCustomSpacing:9 afterView:cover];
+        [cardStack setCustomSpacing:7 afterView:cardTitle];
         [card addSubview:cardStack];
         UIButton *cardTap = [UIButton buttonWithType:UIButtonTypeCustom];
         cardTap.tag = (NSInteger)i;
@@ -660,51 +780,50 @@ static const NSInteger BWSectionLyrics = 9;
             [cardTap.bottomAnchor constraintEqualToAnchor:card.bottomAnchor]
         ]];
         [_homeCardsStack addArrangedSubview:card];
-        // Quick row (Pilihan cepat), 64pt
+        // Baris Pilihan cepat 60 pt
         UIView *row = [UIView new];
         row.translatesAutoresizingMaskIntoConstraints = NO;
-        [row.heightAnchor constraintEqualToConstant:64].active = YES;
+        [row.heightAnchor constraintEqualToConstant:60].active = YES;
         UIView *quickCover = [self coverViewForSong:song size:48];
+        quickCover.layer.cornerRadius = 7;
         UILabel *quickTitle = [self makeLabel:title
             font:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]
            color:(active ? BWHex(@"FF7184") : BWHex(@"FAF8F8")) lines:1];
-        UILabel *quickArtist = [self makeLabel:artist
+        UILabel *quickArtist = [self makeLabel:(song[@"duration"] ? [NSString stringWithFormat:@"%@  ·  %@", artist, song[@"duration"]] : artist)
             font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
         [quickTitle setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         [quickArtist setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-        UIStackView *labels = [self verticalStack:@[quickTitle, quickArtist] spacing:2];
-        UIView *line = [UIView new];
-        line.backgroundColor = BWHex(@"302D31");
-        line.translatesAutoresizingMaskIntoConstraints = NO;
+        UIStackView *labels = [self verticalStack:@[quickTitle, quickArtist] spacing:3];
         UIButton *quickTap = [UIButton buttonWithType:UIButtonTypeCustom];
         quickTap.tag = (NSInteger)i;
         quickTap.accessibilityLabel = artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
         [quickTap addTarget:self action:@selector(quickTapped:) forControlEvents:UIControlEventTouchUpInside];
         quickTap.translatesAutoresizingMaskIntoConstraints = NO;
-        UIButton *menu = [self iconButton:@"ellipsis" action:@selector(quickMenu:) accessibility:@"Opsi lainnya" pointSize:20];
-        menu.tag = (NSInteger)i;
+        UIButton *menu = [UIButton buttonWithType:UIButtonTypeSystem];
+        [menu setImage:[self symbol:@"ellipsis" pointSize:18 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
         menu.tintColor = BWHex(@"BDB9BC");
+        menu.accessibilityLabel = @"Opsi lainnya";
+        menu.tag = (NSInteger)i;
+        [menu addTarget:self action:@selector(quickMenu:) forControlEvents:UIControlEventTouchUpInside];
+        menu.translatesAutoresizingMaskIntoConstraints = NO;
         [row addSubview:quickCover];
         [row addSubview:labels];
-        [row addSubview:line];
         [row addSubview:quickTap];
         [row addSubview:menu];
         [NSLayoutConstraint activateConstraints:@[
             [quickCover.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
             [quickCover.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [labels.leadingAnchor constraintEqualToAnchor:quickCover.trailingAnchor constant:12],
+            [labels.leadingAnchor constraintEqualToAnchor:quickCover.trailingAnchor constant:14],
             [labels.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [labels.trailingAnchor constraintLessThanOrEqualToAnchor:menu.leadingAnchor constant:-8],
-            [line.leadingAnchor constraintEqualToAnchor:labels.leadingAnchor],
-            [line.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
-            [line.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
-            [line.heightAnchor constraintEqualToConstant:1],
+            [labels.trailingAnchor constraintLessThanOrEqualToAnchor:menu.leadingAnchor constant:-6],
             [quickTap.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
             [quickTap.topAnchor constraintEqualToAnchor:row.topAnchor],
             [quickTap.trailingAnchor constraintEqualToAnchor:menu.leadingAnchor],
             [quickTap.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
             [menu.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-8],
-            [menu.centerYAnchor constraintEqualToAnchor:row.centerYAnchor]
+            [menu.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [menu.widthAnchor constraintEqualToConstant:40],
+            [menu.heightAnchor constraintEqualToConstant:48]
         ]];
         [_quickStack addArrangedSubview:row];
     }
@@ -769,43 +888,54 @@ static const NSInteger BWSectionLyrics = 9;
     NSDictionary *song = nil;
     if (_index >= 0 && _index < (NSInteger)_songs.count && [_songs[_index] isKindOfClass:NSDictionary.class])
         song = _songs[_index];
-    NSString *title = song ? [self titleForSong:song] : (_songs.count ? @"Select a track" : @"Nothing playing");
+    NSString *title = song ? [self titleForSong:song] : (_songs.count ? @"Pilih lagu" : @"Belum ada lagu");
     NSString *artist = song ? [self artistForSong:song] : @"";
-    if (!artist.length)
-        artist = (song && song[@"video_id"]) ? @"YouTube Music"
-                 : (_songs.count ? @"Belum ada lagu yang dipilih" : @"Ketuk untuk memutar");
+    if (!artist.length) artist = (song && song[@"video_id"]) ? @"YouTube Music" : (song ? @"File audio" : @"Ketuk untuk memutar");
+    NSString *source = artist;
+    if (song && song[@"video_id"]) {
+        NSString *a = [self artistForSong:song];
+        source = a.length ? [NSString stringWithFormat:@"%@  ·  YouTube Music", a] : @"YouTube Music";
+    }
     _miniTitle.text = title;
-    _miniArtist.text = artist;
-    _playerArtist.text = artist;
+    _miniArtist.text = song ? artist : @"Ketuk untuk memutar";
+    _playerArtist.text = song ? source : @"Pilih lagu dari Beranda atau Cari";
     _lyricsTitle.text = title;
-    _lyricsArtist.text = song ? [self artistForSong:song] : @"";
+    _lyricsArtist.text = song ? artist : @"Belum ada lagu";
     _queueNowTitle.text = title;
-    _queueNowArtist.text = artist;
-    NSString *initial = song ? [self initialForTitle:title] : @"BW";
+    _queueNowArtist.text = song ? source : @"Belum ada lagu";
+    NSString *initial = song ? [self initialForTitle:title] : @"B";
     _miniCoverLabel.text = initial;
     _playerCoverLabel.text = initial;
     _queueCoverLabel.text = initial;
     _lyricsCoverLabel.text = initial;
-    NSString *nextText = @"Antrean kosong";
-    if (_songs.count) {
-        NSInteger nextIndex = -1;
-        if (_index >= 0) {
-            uint64_t next = bw_next(_index, _songs.count, _repeat);
-            nextIndex = next < _songs.count ? (NSInteger)next : -1;
-        } else {
-            nextIndex = 0;
+    NSInteger nextPosition = [self nextPosition];
+    NSInteger nextIndex = [self songAtPosition:nextPosition];
+    if (nextIndex >= 0 && nextIndex < (NSInteger)_songs.count &&
+        [_songs[nextIndex] isKindOfClass:NSDictionary.class]) {
+        NSDictionary *nextSong = _songs[nextIndex];
+        NSString *nextTitle = [self titleForSong:nextSong];
+        NSString *nextArtist = [self artistForSong:nextSong];
+        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:nextTitle
+            attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:16 weight:UIFontWeightMedium],
+                         NSForegroundColorAttributeName:BWHex(@"FAF8F8")}];
+        if (nextArtist.length) {
+            [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"\n%@", nextArtist]
+                attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:13 weight:UIFontWeightRegular],
+                             NSForegroundColorAttributeName:BWHex(@"BDB9BC")}]];
         }
-        if (nextIndex >= 0 && [_songs[nextIndex] isKindOfClass:NSDictionary.class]) {
-            NSDictionary *nextSong = _songs[nextIndex];
-            NSString *nextTitle = [self titleForSong:nextSong];
-            NSString *nextArtist = [self artistForSong:nextSong];
-            nextText = nextArtist.length ? [NSString stringWithFormat:@"%@ · %@", nextTitle, nextArtist] : nextTitle;
-        } else if (_index >= 0) {
-            nextText = @"Akhir antrean";
-        }
+        _nextLabel.numberOfLines = 2;
+        _nextLabel.attributedText = text;
+        _nextNumberLabel.text = [NSString stringWithFormat:@"%02ld", (long)(nextPosition + 1)];
+        _nextDurationLabel.text = [nextSong[@"duration"] isKindOfClass:NSString.class] ? nextSong[@"duration"] : @"";
+        _nextCoverLabel.text = [self initialForTitle:nextTitle];
+    } else {
+        _nextLabel.text = @"Tidak ada lagu berikutnya";
+        _nextNumberLabel.text = @"";
+        _nextDurationLabel.text = @"";
+        _nextCoverLabel.text = @"B";
     }
-    _nextLabel.text = nextText;
     [self refreshCounts];
+    [self rebuildQueueSheet];
 }
 
 #pragma mark - View Lifecycle
@@ -815,6 +945,9 @@ static const NSInteger BWSectionLyrics = 9;
     if (_homeGlowLayer && _homeSection) {
         _homeGlowLayer.frame = CGRectMake(0, 0, CGRectGetWidth(_homeSection.bounds), 360);
     }
+    if (_playerGradient && _playerSection) _playerGradient.frame = _playerSection.bounds;
+    if (_queueGradient && _queueSection) _queueGradient.frame = _queueSection.bounds;
+    if (_lyricsGradient && _lyricsSection) _lyricsGradient.frame = _lyricsSection.bounds;
 }
 
 - (void)viewDidLoad {
@@ -834,17 +967,18 @@ static const NSInteger BWSectionLyrics = 9;
 
     UIView *mini = [self buildMiniPlayer];
     UIView *tabBar = [self buildTabBar];
+    _tabBarView = tabBar;
 
     UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [content.topAnchor constraintEqualToAnchor:guide.topAnchor],
         [content.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor],
         [content.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor],
-        [content.bottomAnchor constraintEqualToAnchor:mini.topAnchor constant:-8],
+        [content.bottomAnchor constraintEqualToAnchor:mini.topAnchor constant:-10],
         [mini.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16],
         [mini.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16],
-        [mini.heightAnchor constraintEqualToConstant:68],
-        [mini.bottomAnchor constraintEqualToAnchor:tabBar.topAnchor constant:-8],
+        [mini.heightAnchor constraintEqualToConstant:64],
+        [mini.bottomAnchor constraintEqualToAnchor:tabBar.topAnchor constant:-10],
         [tabBar.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16],
         [tabBar.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16],
         [tabBar.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-8]
@@ -865,11 +999,14 @@ static const NSInteger BWSectionLyrics = 9;
                   _settingsSection, _recapSection, _playerSection, _queueSection, _lyricsSection];
     for (UIView *sectionView in _sections) {
         sectionView.translatesAutoresizingMaskIntoConstraints = NO;
+        BOOL overlay = sectionView == _playerSection || sectionView == _queueSection || sectionView == _lyricsSection;
+        UIView *host = overlay ? self.view : content;
+        if (overlay) [self.view bringSubviewToFront:sectionView];
         [NSLayoutConstraint activateConstraints:@[
-            [sectionView.topAnchor constraintEqualToAnchor:content.topAnchor],
-            [sectionView.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
-            [sectionView.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
-            [sectionView.bottomAnchor constraintEqualToAnchor:content.bottomAnchor]
+            [sectionView.topAnchor constraintEqualToAnchor:host.topAnchor],
+            [sectionView.leadingAnchor constraintEqualToAnchor:host.leadingAnchor],
+            [sectionView.trailingAnchor constraintEqualToAnchor:host.trailingAnchor],
+            [sectionView.bottomAnchor constraintEqualToAnchor:host.bottomAnchor]
         ]];
     }
     [self showSection:BWSectionHome];
@@ -893,16 +1030,18 @@ static const NSInteger BWSectionLyrics = 9;
 #pragma mark - Build Mini Player
 
 - (UIView *)buildMiniPlayer {
-    // Mini player (above the custom tab bar)
     UIView *mini = [UIView new];
     mini.backgroundColor = BWHex(@"302429");
     mini.layer.cornerRadius = 20;
     mini.layer.masksToBounds = YES;
+    mini.layer.borderWidth = 1;
+    mini.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.13].CGColor;
     mini.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:mini];
     UIView *miniCover = [self coverViewForSong:nil size:48];
+    miniCover.layer.cornerRadius = 12;
     _miniCoverLabel = [self coverInitialLabel:miniCover];
-    _miniTitle = [self makeLabel:@"Nothing playing"
+    _miniTitle = [self makeLabel:@"Belum ada lagu"
         font:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold] color:BWHex(@"FAF8F8") lines:1];
     _miniArtist = [self makeLabel:@"Ketuk untuk memutar"
         font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
@@ -911,11 +1050,16 @@ static const NSInteger BWSectionLyrics = 9;
     miniOpen.accessibilityLabel = @"Buka pemutar";
     [miniOpen addTarget:self action:@selector(openPlayer) forControlEvents:UIControlEventTouchUpInside];
     miniOpen.translatesAutoresizingMaskIntoConstraints = NO;
-    UIButton *miniPrev = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:20];
-    _miniToggle = [self iconButton:@"play.fill" action:@selector(toggle) accessibility:@"Putar" pointSize:22];
-    UIButton *miniNext = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:20];
+    UIButton *miniPrev = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:18];
+    _miniToggle = [self iconButton:@"play.fill" action:@selector(toggle) accessibility:@"Putar" pointSize:20];
+    UIButton *miniNext = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:18];
+    [miniPrev.widthAnchor constraintEqualToConstant:48].active = YES;
+    [_miniToggle.widthAnchor constraintEqualToConstant:48].active = YES;
+    [miniNext.widthAnchor constraintEqualToConstant:48].active = YES;
     UIView *progressTrack = [UIView new];
     progressTrack.backgroundColor = [UIColor colorWithWhite:1 alpha:0.15];
+    progressTrack.layer.cornerRadius = 1.5;
+    progressTrack.layer.masksToBounds = YES;
     progressTrack.translatesAutoresizingMaskIntoConstraints = NO;
     UIView *progressFill = [UIView new];
     progressFill.backgroundColor = BWHex(@"DC1F3A");
@@ -941,15 +1085,15 @@ static const NSInteger BWSectionLyrics = 9;
         [_miniToggle.centerYAnchor constraintEqualToAnchor:mini.centerYAnchor],
         [miniNext.trailingAnchor constraintEqualToAnchor:mini.trailingAnchor constant:-6],
         [miniNext.centerYAnchor constraintEqualToAnchor:mini.centerYAnchor],
-        [miniLabels.trailingAnchor constraintLessThanOrEqualToAnchor:miniPrev.leadingAnchor constant:-8],
+        [miniLabels.trailingAnchor constraintLessThanOrEqualToAnchor:miniPrev.leadingAnchor constant:-4],
         [miniOpen.leadingAnchor constraintEqualToAnchor:mini.leadingAnchor],
         [miniOpen.topAnchor constraintEqualToAnchor:mini.topAnchor],
         [miniOpen.trailingAnchor constraintEqualToAnchor:miniLabels.trailingAnchor constant:12],
         [miniOpen.bottomAnchor constraintEqualToAnchor:mini.bottomAnchor],
         [progressTrack.leadingAnchor constraintEqualToAnchor:mini.leadingAnchor constant:20],
         [progressTrack.trailingAnchor constraintEqualToAnchor:mini.trailingAnchor constant:-20],
-        [progressTrack.bottomAnchor constraintEqualToAnchor:mini.bottomAnchor],
-        [progressTrack.heightAnchor constraintEqualToConstant:3],
+        [progressTrack.bottomAnchor constraintEqualToAnchor:mini.bottomAnchor constant:-4],
+        [progressTrack.heightAnchor constraintEqualToConstant:2.5],
         [progressFill.leadingAnchor constraintEqualToAnchor:progressTrack.leadingAnchor],
         [progressFill.topAnchor constraintEqualToAnchor:progressTrack.topAnchor],
         [progressFill.bottomAnchor constraintEqualToAnchor:progressTrack.bottomAnchor],
@@ -966,6 +1110,8 @@ static const NSInteger BWSectionLyrics = 9;
     tabBar.backgroundColor = BWHex(@"252427");
     tabBar.layer.cornerRadius = 33;
     tabBar.layer.masksToBounds = YES;
+    tabBar.layer.borderWidth = 1;
+    tabBar.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.13].CGColor;
     tabBar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:tabBar];
     _tabHome = [self tabButton:@"Beranda" image:@"house" action:@selector(showHomeTab)];
@@ -1012,15 +1158,19 @@ static const NSInteger BWSectionLyrics = 9;
     glow.frame = CGRectMake(0, 0, 412, 360);
     [_homeSection.layer insertSublayer:glow atIndex:0];
     _homeGlowLayer = glow;
-    UILabel *brand = [self makeLabel:@"BloodWave"
-        font:[UIFont systemFontOfSize:26 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
+    UIView *brand = [self brandLogoView];
+    UILabel *brandName = [self makeLabel:@"BloodWave"
+        font:[UIFont systemFontOfSize:24 weight:UIFontWeightSemibold] color:BWHex(@"FAF8F8") lines:1];
+    UIStackView *brandGroup = [self horizontalStack:@[brand, brandName] spacing:12];
+    brandGroup.alignment = UIStackViewAlignmentCenter;
     UIButton *homeSearch = [self roundButton:@"magnifyingglass" action:@selector(showSearchTab) accessibility:@"Cari"];
-    UIStackView *homeHeader = [self horizontalStack:@[brand, [self spacerView], homeSearch] spacing:12];
+    UIStackView *homeHeader = [self horizontalStack:@[brandGroup, [self spacerView], homeSearch] spacing:12];
     homeHeader.alignment = UIStackViewAlignmentCenter;
     UIScrollView *moodScroll = [UIScrollView new];
     moodScroll.showsHorizontalScrollIndicator = NO;
     moodScroll.translatesAutoresizingMaskIntoConstraints = NO;
     UIStackView *moodStack = [self horizontalStack:@[] spacing:10];
+    moodStack.alignment = UIStackViewAlignmentCenter;
     [moodScroll addSubview:moodStack];
     [NSLayoutConstraint activateConstraints:@[
         [moodStack.topAnchor constraintEqualToAnchor:moodScroll.contentLayoutGuide.topAnchor],
@@ -1032,10 +1182,10 @@ static const NSInteger BWSectionLyrics = 9;
     ]];
     NSArray<NSArray<NSString *> *> *moods = @[
         @[@"Semua", @""],
-        @[@"Senja akustik", @"sunset.fill"],
+        @[@"Senja akustik", @"sunset"],
         @[@"Fokus", @"headphones"],
-        @[@"Jazz malam", @"moon.fill"],
-        @[@"Indie lokal", @"music.note"]
+        @[@"Jazz malam", @"moon"],
+        @[@"Indie lokal", @"mic"]
     ];
     NSArray<NSNumber *> *moodWidths = @[@86, @152, @102, @136, @132];
     for (NSUInteger i = 0; i < moods.count; i++) {
@@ -1047,14 +1197,14 @@ static const NSInteger BWSectionLyrics = 9;
     }
     UILabel *listenTitle = [self makeLabel:@"Dengarkan lagi"
         font:[UIFont systemFontOfSize:23 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
-    UIButton *queueLink = [self pillButton:@"Antrean" image:@"chevron.right" action:@selector(openQueue)
-                              background:UIColor.clearColor foreground:BWHex(@"FF7184")];
+    UIButton *queueLink = [self linkButton:@"Antrean" action:@selector(openQueue)];
     _listenHeader = [self horizontalStack:@[listenTitle, [self spacerView], queueLink] spacing:12];
     ((UIStackView *)_listenHeader).alignment = UIStackViewAlignmentCenter;
     _homeCardsScroll = [UIScrollView new];
     _homeCardsScroll.showsHorizontalScrollIndicator = NO;
     _homeCardsScroll.translatesAutoresizingMaskIntoConstraints = NO;
-    _homeCardsStack = [self horizontalStack:@[] spacing:16];
+    _homeCardsStack = [self horizontalStack:@[] spacing:13];
+    _homeCardsStack.alignment = UIStackViewAlignmentTop;
     [_homeCardsScroll addSubview:_homeCardsStack];
     [NSLayoutConstraint activateConstraints:@[
         [_homeCardsStack.topAnchor constraintEqualToAnchor:_homeCardsScroll.contentLayoutGuide.topAnchor],
@@ -1062,32 +1212,48 @@ static const NSInteger BWSectionLyrics = 9;
         [_homeCardsStack.leadingAnchor constraintEqualToAnchor:_homeCardsScroll.contentLayoutGuide.leadingAnchor],
         [_homeCardsStack.trailingAnchor constraintEqualToAnchor:_homeCardsScroll.contentLayoutGuide.trailingAnchor],
         [_homeCardsStack.heightAnchor constraintEqualToAnchor:_homeCardsScroll.frameLayoutGuide.heightAnchor],
-        [_homeCardsScroll.heightAnchor constraintEqualToConstant:192]
+        [_homeCardsScroll.heightAnchor constraintEqualToConstant:216]
     ]];
     UILabel *quickTitleLabel = [self makeLabel:@"Pilihan cepat"
         font:[UIFont systemFontOfSize:23 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
-    UIButton *quickSearchLink = [self pillButton:@"Cari lagu" image:@"chevron.right" action:@selector(showSearchTab)
-                                    background:UIColor.clearColor foreground:BWHex(@"FF7184")];
+    UIButton *quickSearchLink = [self linkButton:@"Cari lagu" action:@selector(showSearchTab)];
     _quickHeader = [self horizontalStack:@[quickTitleLabel, [self spacerView], quickSearchLink] spacing:12];
     ((UIStackView *)_quickHeader).alignment = UIStackViewAlignmentCenter;
-    _quickStack = [self verticalStack:@[] spacing:8];
+    _quickStack = [self verticalStack:@[] spacing:6];
+    _quickStack.alignment = UIStackViewAlignmentFill;
     UILabel *emptyTitle = [self makeLabel:@"Belum ada lagu"
         font:[UIFont systemFontOfSize:23 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
-    UILabel *emptyDetail = [self makeLabel:@"Cari lagu atau buka file audio dari perangkatmu."
+    UILabel *emptyDetail = [self makeLabel:@"Cari lagu atau buka file audio untuk mulai mendengarkan."
         font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:0];
-    UIButton *emptySearchButton = [self pillButton:@"Cari lagu" image:@"magnifyingglass" action:@selector(showSearchTab)
+    UIButton *emptySearchButton = [self pillButton:@"Cari lagu" image:nil action:@selector(showSearchTab)
                                       background:BWHex(@"DC1F3A") foreground:BWHex(@"FAF8F8")];
-    UIButton *emptyOpenButton = [self pillButton:@"Buka file" image:@"folder" action:@selector(openAudio)
-                                    background:BWHex(@"222124") foreground:BWHex(@"FAF8F8")];
+    UIButton *emptyOpenButton = [self pillButton:@"Buka file" image:nil action:@selector(openAudio)
+                                    background:BWHex(@"302D31") foreground:BWHex(@"FAF8F8")];
+    [emptySearchButton.heightAnchor constraintEqualToConstant:48].active = YES;
+    [emptyOpenButton.heightAnchor constraintEqualToConstant:48].active = YES;
     UIStackView *emptyActions = [self horizontalStack:@[emptySearchButton, emptyOpenButton] spacing:12];
-    UIStackView *emptyStack = [self verticalStack:@[emptyTitle, emptyDetail, emptyActions] spacing:12];
+    UIStackView *emptyStack = [self verticalStack:@[emptyTitle, emptyDetail, emptyActions] spacing:8];
     emptyStack.alignment = UIStackViewAlignmentLeading;
-    _homeEmptyView = emptyStack;
+    UIView *emptyContainer = [UIView new];
+    emptyContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    [emptyContainer addSubview:emptyStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [emptyStack.topAnchor constraintEqualToAnchor:emptyContainer.topAnchor constant:9],
+        [emptyStack.leadingAnchor constraintEqualToAnchor:emptyContainer.leadingAnchor],
+        [emptyStack.trailingAnchor constraintEqualToAnchor:emptyContainer.trailingAnchor],
+        [emptyStack.bottomAnchor constraintEqualToAnchor:emptyContainer.bottomAnchor]
+    ]];
+    _homeEmptyView = emptyContainer;
     UIStackView *homeStack = [self verticalStack:@[homeHeader, moodScroll, _listenHeader, _homeCardsScroll,
-                                                   _quickHeader, _quickStack, _homeEmptyView] spacing:16];
+                                                   _quickHeader, _quickStack, _homeEmptyView] spacing:0];
+    [homeStack setCustomSpacing:13 afterView:homeHeader];
+    [homeStack setCustomSpacing:9 afterView:moodScroll];
+    [homeStack setCustomSpacing:3 afterView:_listenHeader];
+    [homeStack setCustomSpacing:18 afterView:_homeCardsScroll];
+    [homeStack setCustomSpacing:3 afterView:_quickHeader];
     [_homeSection addSubview:homeStack];
     [NSLayoutConstraint activateConstraints:@[
-        [homeStack.topAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.topAnchor constant:12],
+        [homeStack.topAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.topAnchor constant:18],
         [homeStack.bottomAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.bottomAnchor constant:-16],
         [homeStack.leadingAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.leadingAnchor constant:20],
         [homeStack.trailingAnchor constraintEqualToAnchor:_homeSection.frameLayoutGuide.trailingAnchor constant:-20]
@@ -1425,137 +1591,268 @@ static const NSInteger BWSectionLyrics = 9;
 
 #pragma mark - Build Player
 
-- (UIView *)buildPlayerSection:(UIView *)content {
-    // MARK: Pemutar (overlay di atas area konten; _position tetap di hierarki)
+- (UIScrollView *)buildPlayerSection:(UIView *)content {
     _playerSection = [UIScrollView new];
-    _playerSection.backgroundColor = BWHex(@"19181A");
+    _playerSection.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentAlways;
     _playerSection.showsVerticalScrollIndicator = NO;
+    _playerSection.backgroundColor = BWHex(@"210F16");
     _playerSection.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:_playerSection];
-    UIButton *closePlayerButton = [self roundButton:@"chevron.down" action:@selector(closePlayer) accessibility:@"Kembali"];
-    UILabel *playerTitle = [self makeLabel:@"Pemutar"
-        font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
-    playerTitle.textAlignment = NSTextAlignmentCenter;
-    [playerTitle setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UIButton *lyricsButton = [self roundButton:@"quote.bubble" action:@selector(openLyrics) accessibility:@"Lirik"];
-    UIButton *queueButton = [self roundButton:@"list.bullet" action:@selector(openQueue) accessibility:@"Antrean"];
-    UIStackView *playerHeader = [self horizontalStack:@[closePlayerButton, playerTitle, lyricsButton, queueButton] spacing:12];
-    playerHeader.alignment = UIStackViewAlignmentCenter;
-    UIView *coverWrapper = [UIView new];
-    coverWrapper.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *playerCover = [self coverViewForSong:nil size:0];
-    _playerCoverLabel = [self coverInitialLabel:playerCover];
-    _playerCoverLabel.font = [UIFont systemFontOfSize:40 weight:UIFontWeightBold];
-    [coverWrapper addSubview:playerCover];
+    [self.view addSubview:_playerSection];
+    CAGradientLayer *grad = [CAGradientLayer layer];
+    grad.colors = @[(id)BWHex(@"721F42").CGColor, (id)BWHex(@"401221").CGColor,
+                    (id)BWHex(@"210F16").CGColor, (id)BWHex(@"0E0E0E").CGColor];
+    grad.locations = @[@0.0, @0.333, @0.667, @1.0];
+    [_playerSection.layer insertSublayer:grad atIndex:0];
+    _playerGradient = grad;
+    UILayoutGuide *safe = _playerSection.contentLayoutGuide;
+    [safe.widthAnchor constraintEqualToAnchor:_playerSection.frameLayoutGuide.widthAnchor].active = YES;
+
+    UIView *handle = [UIView new];
+    handle.backgroundColor = [UIColor colorWithWhite:1 alpha:0.85];
+    handle.layer.cornerRadius = 2.5;
+    handle.translatesAutoresizingMaskIntoConstraints = NO;
+    [_playerSection addSubview:handle];
     [NSLayoutConstraint activateConstraints:@[
-        [playerCover.centerXAnchor constraintEqualToAnchor:coverWrapper.centerXAnchor],
-        [playerCover.topAnchor constraintEqualToAnchor:coverWrapper.topAnchor],
-        [playerCover.bottomAnchor constraintEqualToAnchor:coverWrapper.bottomAnchor],
-        [playerCover.widthAnchor constraintEqualToAnchor:coverWrapper.widthAnchor multiplier:0.62],
+        [handle.topAnchor constraintEqualToAnchor:safe.topAnchor constant:13],
+        [handle.centerXAnchor constraintEqualToAnchor:_playerSection.centerXAnchor],
+        [handle.widthAnchor constraintEqualToConstant:48],
+        [handle.heightAnchor constraintEqualToConstant:5]
+    ]];
+
+    UIButton *down = [self roundButton:@"chevron.down" action:@selector(closePlayer) accessibility:@"Tutup pemutar"];
+    UIButton *lyrics = [self roundButton:@"text.bubble" action:@selector(openLyrics) accessibility:@"Lirik"];
+    UIButton *queue = [self roundButton:@"list.bullet" action:@selector(openQueue) accessibility:@"Antrean"];
+    UILabel *heading = [self makeLabel:@"Pemutar" font:[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]
+                                color:BWHex(@"FAF8F8") lines:1];
+    [_playerSection addSubview:down];
+    [_playerSection addSubview:lyrics];
+    [_playerSection addSubview:queue];
+    [_playerSection addSubview:heading];
+    [NSLayoutConstraint activateConstraints:@[
+        [down.topAnchor constraintEqualToAnchor:safe.topAnchor constant:23],
+        [down.leadingAnchor constraintEqualToAnchor:_playerSection.leadingAnchor constant:17],
+        [heading.centerYAnchor constraintEqualToAnchor:down.centerYAnchor],
+        [heading.centerXAnchor constraintEqualToAnchor:_playerSection.centerXAnchor],
+        [queue.topAnchor constraintEqualToAnchor:down.topAnchor],
+        [queue.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-17],
+        [lyrics.trailingAnchor constraintEqualToAnchor:queue.leadingAnchor constant:-8],
+        [lyrics.centerYAnchor constraintEqualToAnchor:down.centerYAnchor]
+    ]];
+
+    UIView *playerCover = [self coverViewForSong:nil size:0];
+    playerCover.backgroundColor = BWHex(@"0E0E0E");
+    playerCover.layer.cornerRadius = 22;
+    _playerCoverLabel = [self coverInitialLabel:playerCover];
+    _playerCoverLabel.font = [UIFont systemFontOfSize:56 weight:UIFontWeightBold];
+    [_playerSection addSubview:playerCover];
+    NSLayoutConstraint *coverWidth = [playerCover.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-60];
+    coverWidth.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [playerCover.topAnchor constraintEqualToAnchor:safe.topAnchor constant:85],
+        [playerCover.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        coverWidth,
+        [playerCover.widthAnchor constraintLessThanOrEqualToConstant:332],
         [playerCover.heightAnchor constraintEqualToAnchor:playerCover.widthAnchor]
     ]];
-    _titleLabel = [self label:UIFontTextStyleHeadline];
-    _titleLabel.font = [UIFont systemFontOfSize:23 weight:UIFontWeightBold];
-    _titleLabel.textColor = BWHex(@"FAF8F8");
-    _titleLabel.text = @"Nothing playing";
-    _titleLabel.numberOfLines = 2;
-    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _playerStatus = [self makeLabel:@"Dijeda"
+
+    UIView *titleRow = [UIView new];
+    titleRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [_playerSection addSubview:titleRow];
+    _titleLabel = [self makeLabel:@"Belum ada lagu"
+        font:[UIFont systemFontOfSize:24 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
+    _playerStatus = [self makeLabel:@""
         font:[UIFont systemFontOfSize:14 weight:UIFontWeightMedium] color:BWHex(@"FF7184") lines:1];
-    _playerStatus.textAlignment = NSTextAlignmentRight;
-    UIStackView *playerTitleRow = [self horizontalStack:@[_titleLabel, _playerStatus] spacing:12];
-    playerTitleRow.alignment = UIStackViewAlignmentCenter;
+    UIImageView *wave = [[UIImageView alloc] initWithImage:
+        [self symbol:@"waveform" pointSize:16 weight:UIImageSymbolWeightSemibold]];
+    wave.tintColor = BWHex(@"DC1F3A");
+    wave.contentMode = UIViewContentModeScaleAspectFit;
+    wave.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *statusStack = [self horizontalStack:@[wave, _playerStatus] spacing:6];
+    statusStack.alignment = UIStackViewAlignmentCenter;
+    [titleRow addSubview:_titleLabel];
+    [titleRow addSubview:statusStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [titleRow.topAnchor constraintEqualToAnchor:playerCover.bottomAnchor constant:21],
+        [titleRow.leadingAnchor constraintEqualToAnchor:_playerSection.leadingAnchor constant:27],
+        [titleRow.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-27],
+        [titleRow.heightAnchor constraintEqualToConstant:30],
+        [_titleLabel.leadingAnchor constraintEqualToAnchor:titleRow.leadingAnchor],
+        [_titleLabel.centerYAnchor constraintEqualToAnchor:titleRow.centerYAnchor],
+        [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:statusStack.leadingAnchor constant:-8],
+        [statusStack.trailingAnchor constraintEqualToAnchor:titleRow.trailingAnchor],
+        [statusStack.centerYAnchor constraintEqualToAnchor:titleRow.centerYAnchor],
+        [wave.widthAnchor constraintEqualToConstant:18],
+        [wave.heightAnchor constraintEqualToConstant:18]
+    ]];
     _playerArtist = [self makeLabel:@""
-        font:[UIFont systemFontOfSize:16 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
+        font:[UIFont systemFontOfSize:16 weight:UIFontWeightRegular] color:BWHex(@"E7D6DA") lines:1];
+    [_playerSection addSubview:_playerArtist];
+    [NSLayoutConstraint activateConstraints:@[
+        [_playerArtist.topAnchor constraintEqualToAnchor:titleRow.bottomAnchor constant:3],
+        [_playerArtist.leadingAnchor constraintEqualToAnchor:_playerSection.leadingAnchor constant:27],
+        [_playerArtist.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-27]
+    ]];
+
     _position = [UISlider new];
     _position.enabled = NO;
-    _position.accessibilityLabel = @"Track position";
+    _position.accessibilityLabel = @"Posisi lagu";
     _position.continuous = NO;
     _position.minimumTrackTintColor = BWHex(@"DC1F3A");
-    _position.maximumTrackTintColor = BWHex(@"302D31");
+    _position.maximumTrackTintColor = BWHex(@"524B4F");
     _position.tintColor = BWHex(@"DC1F3A");
     _position.translatesAutoresizingMaskIntoConstraints = NO;
     [_position addTarget:self action:@selector(seek) forControlEvents:UIControlEventValueChanged];
+    [_playerSection addSubview:_position];
+    [NSLayoutConstraint activateConstraints:@[
+        [_position.topAnchor constraintEqualToAnchor:_playerArtist.bottomAnchor constant:20],
+        [_position.leadingAnchor constraintEqualToAnchor:_playerSection.leadingAnchor constant:27],
+        [_position.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-27],
+        [_position.heightAnchor constraintEqualToConstant:28]
+    ]];
     _elapsedLabel = [self makeLabel:@"0:00"
-        font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:BWHex(@"E3D6DA") lines:1];
     _durationLabel = [self makeLabel:@"0:00"
-        font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:BWHex(@"E3D6DA") lines:1];
     _durationLabel.textAlignment = NSTextAlignmentRight;
-    UIStackView *timeRow = [self horizontalStack:@[_elapsedLabel, [self spacerView], _durationLabel] spacing:12];
-    UIButton *prevButton = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:24];
-    UIButton *backButton = [self iconButton:@"gobackward.10" action:@selector(back10) accessibility:@"Mundur 10 detik" pointSize:24];
+    [_playerSection addSubview:_elapsedLabel];
+    [_playerSection addSubview:_durationLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_elapsedLabel.topAnchor constraintEqualToAnchor:_position.bottomAnchor constant:-2],
+        [_elapsedLabel.leadingAnchor constraintEqualToAnchor:_playerSection.leadingAnchor constant:27],
+        [_durationLabel.topAnchor constraintEqualToAnchor:_elapsedLabel.topAnchor],
+        [_durationLabel.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-27]
+    ]];
+
+    UIButton *prevButton = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:20];
+    UIButton *backButton = [self iconButton:@"gobackward.10" action:@selector(back10) accessibility:@"Mundur 10 detik" pointSize:22];
     _toggle = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_toggle setImage:[self symbol:@"play.fill" pointSize:28] forState:UIControlStateNormal];
+    [_toggle setImage:[self symbol:@"play.fill" pointSize:24 weight:UIImageSymbolWeightBold] forState:UIControlStateNormal];
     _toggle.tintColor = BWHex(@"FAF8F8");
     _toggle.backgroundColor = BWHex(@"DC1F3A");
-    _toggle.layer.cornerRadius = 35;
+    _toggle.layer.cornerRadius = 33;
     _toggle.layer.masksToBounds = YES;
     _toggle.accessibilityLabel = @"Putar";
     [_toggle addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
     _toggle.translatesAutoresizingMaskIntoConstraints = NO;
-    [_toggle.heightAnchor constraintEqualToConstant:70].active = YES;
-    UIButton *forwardButton = [self iconButton:@"goforward.10" action:@selector(forward10) accessibility:@"Maju 10 detik" pointSize:24];
-    UIButton *nextButton = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:24];
-    UIStackView *controls = [self horizontalStack:@[prevButton, backButton, _toggle, forwardButton, nextButton] spacing:8];
-    controls.distribution = UIStackViewDistributionFillEqually;
+    [_toggle.widthAnchor constraintEqualToConstant:66].active = YES;
+    [_toggle.heightAnchor constraintEqualToConstant:66].active = YES;
+    UIButton *forwardButton = [self iconButton:@"goforward.10" action:@selector(forward10) accessibility:@"Maju 10 detik" pointSize:22];
+    UIButton *nextButton = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:20];
+    [prevButton.widthAnchor constraintEqualToConstant:48].active = YES;
+    [backButton.widthAnchor constraintEqualToConstant:48].active = YES;
+    [forwardButton.widthAnchor constraintEqualToConstant:48].active = YES;
+    [nextButton.widthAnchor constraintEqualToConstant:48].active = YES;
+    UIStackView *controls = [self horizontalStack:@[prevButton, backButton, _toggle, forwardButton, nextButton] spacing:0];
     controls.alignment = UIStackViewAlignmentCenter;
-    _shuffleButton = [self iconButton:@"shuffle" action:@selector(toggleShuffle:) accessibility:@"Acak" pointSize:20];
-    _shuffleButton.tintColor = BWHex(@"BDB9BC");
-    _repeatButton = [self button:@"Repeat off" action:@selector(repeat:)];
-    _repeatButton.tintColor = BWHex(@"BDB9BC");
-    _repeatButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    _repeatButton.backgroundColor = BWHex(@"222124");
-    _repeatButton.layer.cornerRadius = 24;
-    _repeatButton.layer.masksToBounds = YES;
-    UIStackView *secondaryRow = [self horizontalStack:@[_shuffleButton, _repeatButton] spacing:12];
-    secondaryRow.distribution = UIStackViewDistributionFillEqually;
-    secondaryRow.alignment = UIStackViewAlignmentCenter;
-    UILabel *modeLabel = [self makeLabel:@"Mode=Geser"
-        font:[UIFont systemFontOfSize:12 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
-    modeLabel.textAlignment = NSTextAlignmentCenter;
+    controls.distribution = UIStackViewDistributionEqualSpacing;
+    __weak PlayerController *owner = self;
+    _waveControls = [[WaveControls alloc] initWithFallback:controls action:^(NSInteger action) {
+        PlayerController *player = owner;
+        if (!player || player->_section != BWSectionPlayer) return;
+        switch (action) {
+            case 1: [player previous]; break;
+            case 2: [player back10]; break;
+            case 3: [player toggle]; break;
+            case 4: [player forward10]; break;
+            case 5: [player next]; break;
+        }
+    }];
+    [self addChildViewController:_waveControls];
+    UIView *transport = _waveControls.view;
+    transport.translatesAutoresizingMaskIntoConstraints = NO;
+    [_playerSection addSubview:transport];
+    [NSLayoutConstraint activateConstraints:@[
+        [transport.topAnchor constraintEqualToAnchor:_elapsedLabel.bottomAnchor constant:16],
+        [transport.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
+        [transport.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
+        [transport.heightAnchor constraintEqualToConstant:66]
+    ]];
+    [_waveControls didMoveToParentViewController:self];
+
+    _shuffleButton = [self iconButton:@"shuffle" action:@selector(toggleShuffle:) accessibility:@"Acak mati" pointSize:21];
+    _repeatButton = [self iconButton:@"repeat" action:@selector(repeat:) accessibility:@"Ulangi mati" pointSize:21];
+    UIStackView *modes = [self horizontalStack:@[_shuffleButton, _repeatButton] spacing:12];
+    for (UIButton *button in @[_shuffleButton, _repeatButton]) {
+        button.tintColor = BWHex(@"BDB9BC");
+        button.backgroundColor = BWHex(@"302D31");
+        button.layer.cornerRadius = 24;
+        [button.widthAnchor constraintEqualToConstant:96].active = YES;
+    }
+    [_playerSection addSubview:modes];
+    [NSLayoutConstraint activateConstraints:@[
+        [modes.topAnchor constraintEqualToAnchor:transport.bottomAnchor constant:8],
+        [modes.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [modes.heightAnchor constraintEqualToConstant:48]
+    ]];
+
     UIView *nextCard = [UIView new];
     nextCard.backgroundColor = BWHex(@"222124");
-    nextCard.layer.cornerRadius = 16;
+    nextCard.layer.cornerRadius = 20;
     nextCard.layer.masksToBounds = YES;
     nextCard.translatesAutoresizingMaskIntoConstraints = NO;
-    [nextCard.heightAnchor constraintGreaterThanOrEqualToConstant:72].active = YES;
+    [_playerSection addSubview:nextCard];
+    [NSLayoutConstraint activateConstraints:@[
+        [nextCard.topAnchor constraintEqualToAnchor:modes.bottomAnchor constant:12],
+        [nextCard.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
+        [nextCard.leadingAnchor constraintEqualToAnchor:_playerSection.leadingAnchor constant:15],
+        [nextCard.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-15],
+        [nextCard.heightAnchor constraintEqualToConstant:106]
+    ]];
     UILabel *nextHeading = [self makeLabel:@"Berikutnya"
-        font:[UIFont systemFontOfSize:16 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
-    _nextLabel = [self makeLabel:@"Antrean kosong"
-        font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:2];
-    UIStackView *nextLabels = [self verticalStack:@[nextHeading, _nextLabel] spacing:2];
-    UIImageView *nextChevron = [[UIImageView alloc] initWithImage:[self symbol:@"chevron.up" pointSize:16]];
-    nextChevron.tintColor = BWHex(@"FAF8F8");
-    nextChevron.contentMode = UIViewContentModeCenter;
-    nextChevron.translatesAutoresizingMaskIntoConstraints = NO;
+        font:[UIFont systemFontOfSize:18 weight:UIFontWeightSemibold] color:BWHex(@"FAF8F8") lines:1];
+    [nextCard addSubview:nextHeading];
+    UIButton *nextChevron = [self iconButton:@"chevron.up" action:@selector(openQueue) accessibility:@"Buka antrean" pointSize:18];
+    [nextCard addSubview:nextChevron];
+    [NSLayoutConstraint activateConstraints:@[
+        [nextHeading.topAnchor constraintEqualToAnchor:nextCard.topAnchor constant:11],
+        [nextHeading.leadingAnchor constraintEqualToAnchor:nextCard.leadingAnchor constant:15],
+        [nextChevron.topAnchor constraintEqualToAnchor:nextCard.topAnchor constant:0],
+        [nextChevron.trailingAnchor constraintEqualToAnchor:nextCard.trailingAnchor constant:-14]
+    ]];
+    UIView *nextRow = [UIView new];
+    nextRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [nextCard addSubview:nextRow];
+    [NSLayoutConstraint activateConstraints:@[
+        [nextRow.topAnchor constraintEqualToAnchor:nextCard.topAnchor constant:39],
+        [nextRow.leadingAnchor constraintEqualToAnchor:nextCard.leadingAnchor constant:15],
+        [nextRow.trailingAnchor constraintEqualToAnchor:nextCard.trailingAnchor constant:-15],
+        [nextRow.heightAnchor constraintEqualToConstant:60]
+    ]];
+    _nextNumberLabel = [self makeLabel:@""
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:BWHex(@"AAA5A9") lines:1];
+    _nextCoverView = [self coverViewForSong:nil size:48];
+    _nextCoverView.layer.cornerRadius = 12;
+    _nextCoverLabel = [self coverInitialLabel:_nextCoverView];
+    _nextLabel = [self makeLabel:@"Tidak ada lagu berikutnya"
+        font:[UIFont systemFontOfSize:16 weight:UIFontWeightMedium] color:BWHex(@"FAF8F8") lines:2];
+    _nextDurationLabel = [self makeLabel:@""
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:BWHex(@"BDB9BC") lines:1];
+    _nextDurationLabel.textAlignment = NSTextAlignmentRight;
     UIButton *nextTap = [UIButton buttonWithType:UIButtonTypeCustom];
-    nextTap.accessibilityLabel = @"Berikutnya, buka antrean";
+    nextTap.accessibilityLabel = @"Buka antrean";
     [nextTap addTarget:self action:@selector(openQueue) forControlEvents:UIControlEventTouchUpInside];
     nextTap.translatesAutoresizingMaskIntoConstraints = NO;
-    [nextCard addSubview:nextLabels];
-    [nextCard addSubview:nextChevron];
+    [nextRow addSubview:_nextNumberLabel];
+    [nextRow addSubview:_nextCoverView];
+    [nextRow addSubview:_nextLabel];
+    [nextRow addSubview:_nextDurationLabel];
     [nextCard addSubview:nextTap];
     [NSLayoutConstraint activateConstraints:@[
-        [nextLabels.leadingAnchor constraintEqualToAnchor:nextCard.leadingAnchor constant:16],
-        [nextLabels.centerYAnchor constraintEqualToAnchor:nextCard.centerYAnchor],
-        [nextLabels.trailingAnchor constraintLessThanOrEqualToAnchor:nextChevron.leadingAnchor constant:-12],
-        [nextChevron.trailingAnchor constraintEqualToAnchor:nextCard.trailingAnchor constant:-16],
-        [nextChevron.centerYAnchor constraintEqualToAnchor:nextCard.centerYAnchor],
-        [nextChevron.widthAnchor constraintEqualToConstant:28],
-        [nextChevron.heightAnchor constraintEqualToConstant:28],
+        [_nextNumberLabel.leadingAnchor constraintEqualToAnchor:nextRow.leadingAnchor],
+        [_nextNumberLabel.centerYAnchor constraintEqualToAnchor:nextRow.centerYAnchor],
+        [_nextNumberLabel.widthAnchor constraintEqualToConstant:26],
+        [_nextCoverView.leadingAnchor constraintEqualToAnchor:nextRow.leadingAnchor constant:26],
+        [_nextCoverView.centerYAnchor constraintEqualToAnchor:nextRow.centerYAnchor],
+        [_nextLabel.leadingAnchor constraintEqualToAnchor:_nextCoverView.trailingAnchor constant:11],
+        [_nextLabel.centerYAnchor constraintEqualToAnchor:nextRow.centerYAnchor],
+        [_nextLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_nextDurationLabel.leadingAnchor constant:-6],
+        [_nextDurationLabel.trailingAnchor constraintEqualToAnchor:nextRow.trailingAnchor],
+        [_nextDurationLabel.centerYAnchor constraintEqualToAnchor:nextRow.centerYAnchor],
+        [_nextDurationLabel.widthAnchor constraintEqualToConstant:48],
         [nextTap.leadingAnchor constraintEqualToAnchor:nextCard.leadingAnchor],
         [nextTap.topAnchor constraintEqualToAnchor:nextCard.topAnchor],
         [nextTap.trailingAnchor constraintEqualToAnchor:nextCard.trailingAnchor],
         [nextTap.bottomAnchor constraintEqualToAnchor:nextCard.bottomAnchor]
-    ]];
-    UIStackView *playerStack = [self verticalStack:@[playerHeader, coverWrapper, playerTitleRow, _playerArtist,
-                                                     _position, timeRow, controls, secondaryRow, modeLabel, nextCard] spacing:12];
-    [_playerSection addSubview:playerStack];
-    [NSLayoutConstraint activateConstraints:@[
-        [playerStack.topAnchor constraintEqualToAnchor:_playerSection.contentLayoutGuide.topAnchor constant:12],
-        [playerStack.bottomAnchor constraintEqualToAnchor:_playerSection.contentLayoutGuide.bottomAnchor constant:-16],
-        [playerStack.leadingAnchor constraintEqualToAnchor:_playerSection.contentLayoutGuide.leadingAnchor constant:20],
-        [playerStack.trailingAnchor constraintEqualToAnchor:_playerSection.frameLayoutGuide.trailingAnchor constant:-20]
     ]];
     return _playerSection;
 }
@@ -1563,96 +1860,333 @@ static const NSInteger BWSectionLyrics = 9;
 #pragma mark - Build Queue
 
 - (UIView *)buildQueueSection:(UIView *)content {
-    // MARK: Antrean
     _queueSection = [UIView new];
-    _queueSection.backgroundColor = BWHex(@"19181A");
+    _queueSection.backgroundColor = BWHex(@"210F16");
     _queueSection.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:_queueSection];
-    UIButton *closeQueueButton = [self roundButton:@"chevron.down" action:@selector(closeQueue) accessibility:@"Kembali"];
-    UILabel *queueTitleLabel = [self makeLabel:@"Antrean"
-        font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
-    queueTitleLabel.textAlignment = NSTextAlignmentCenter;
-    [queueTitleLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UIButton *queueHeaderButton = [self roundButton:@"list.bullet" action:@selector(openQueue) accessibility:@"Antrean"];
-    queueHeaderButton.backgroundColor = BWHex(@"DC1F3A");
-    queueHeaderButton.tintColor = BWHex(@"FAF8F8");
-    UIStackView *queueHeader = [self horizontalStack:@[closeQueueButton, queueTitleLabel, queueHeaderButton] spacing:12];
-    queueHeader.alignment = UIStackViewAlignmentCenter;
-    UIView *queueCover = [self coverViewForSong:nil size:48];
-    _queueCoverLabel = [self coverInitialLabel:queueCover];
-    _queueNowTitle = [self makeLabel:@"Nothing playing"
-        font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
-    _queueNowArtist = [self makeLabel:@""
-        font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
-    UIStackView *queueNowLabels = [self verticalStack:@[_queueNowTitle, _queueNowArtist] spacing:2];
-    UIStackView *queueNowRow = [self horizontalStack:@[queueCover, queueNowLabels] spacing:12];
-    queueNowRow.alignment = UIStackViewAlignmentCenter;
-    _queueList = [self makeTable];
-    _queueEmptyLabel = [self makeLabel:@"Antrean kosong"
-        font:[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold] color:BWHex(@"BDB9BC") lines:1];
-    _queueEmptyLabel.textAlignment = NSTextAlignmentCenter;
-    [_queueSection addSubview:queueHeader];
-    [_queueSection addSubview:queueNowRow];
-    [_queueSection addSubview:_queueList];
-    [_queueSection addSubview:_queueEmptyLabel];
+    [self.view addSubview:_queueSection];
+    CAGradientLayer *grad = [CAGradientLayer layer];
+    grad.colors = @[(id)BWHex(@"721F42").CGColor, (id)BWHex(@"401221").CGColor,
+                    (id)BWHex(@"210F16").CGColor, (id)BWHex(@"0E0E0E").CGColor];
+    grad.locations = @[@0.0, @0.333, @0.667, @1.0];
+    [_queueSection.layer insertSublayer:grad atIndex:0];
+    _queueGradient = grad;
+    UILayoutGuide *safe = _queueSection.safeAreaLayoutGuide;
+
+    UIView *handle = [UIView new];
+    handle.backgroundColor = [UIColor colorWithWhite:1 alpha:0.85];
+    handle.layer.cornerRadius = 2.5;
+    handle.translatesAutoresizingMaskIntoConstraints = NO;
+    [_queueSection addSubview:handle];
     [NSLayoutConstraint activateConstraints:@[
-        [queueHeader.topAnchor constraintEqualToAnchor:_queueSection.topAnchor constant:12],
-        [queueHeader.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:20],
-        [queueHeader.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-20],
-        [queueNowRow.topAnchor constraintEqualToAnchor:queueHeader.bottomAnchor constant:16],
-        [queueNowRow.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:20],
-        [queueNowRow.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-20],
-        [_queueList.topAnchor constraintEqualToAnchor:queueNowRow.bottomAnchor constant:12],
-        [_queueList.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor],
-        [_queueList.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor],
-        [_queueList.bottomAnchor constraintEqualToAnchor:_queueSection.bottomAnchor],
-        [_queueEmptyLabel.centerXAnchor constraintEqualToAnchor:_queueSection.centerXAnchor],
-        [_queueEmptyLabel.centerYAnchor constraintEqualToAnchor:_queueSection.centerYAnchor],
-        [_queueEmptyLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_queueSection.leadingAnchor constant:20],
-        [_queueEmptyLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_queueSection.trailingAnchor constant:-20]
+        [handle.topAnchor constraintEqualToAnchor:safe.topAnchor constant:13],
+        [handle.centerXAnchor constraintEqualToAnchor:_queueSection.centerXAnchor],
+        [handle.widthAnchor constraintEqualToConstant:48],
+        [handle.heightAnchor constraintEqualToConstant:5]
+    ]];
+    UIButton *down = [self roundButton:@"chevron.down" action:@selector(closeQueue) accessibility:@"Tutup antrean"];
+    UILabel *heading = [self makeLabel:@"Antrean" font:[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]
+                                color:BWHex(@"FAF8F8") lines:1];
+    UIButton *activeQueue = [self roundButton:@"list.bullet" action:@selector(closeQueue) accessibility:@"Antrean"];
+    activeQueue.backgroundColor = BWHex(@"DC1F3A");
+    activeQueue.layer.borderWidth = 0;
+    activeQueue.tintColor = BWHex(@"FAF8F8");
+    [_queueSection addSubview:down];
+    [_queueSection addSubview:heading];
+    [_queueSection addSubview:activeQueue];
+    [NSLayoutConstraint activateConstraints:@[
+        [down.topAnchor constraintEqualToAnchor:safe.topAnchor constant:23],
+        [down.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:17],
+        [heading.centerYAnchor constraintEqualToAnchor:down.centerYAnchor],
+        [heading.centerXAnchor constraintEqualToAnchor:_queueSection.centerXAnchor],
+        [activeQueue.topAnchor constraintEqualToAnchor:down.topAnchor],
+        [activeQueue.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-17]
+    ]];
+
+    UIView *queueCover = [self coverViewForSong:nil size:84];
+    queueCover.backgroundColor = BWHex(@"0E0E0E");
+    queueCover.layer.cornerRadius = 16;
+    _queueCoverLabel = [self coverInitialLabel:queueCover];
+    [_queueSection addSubview:queueCover];
+    [NSLayoutConstraint activateConstraints:@[
+        [queueCover.topAnchor constraintEqualToAnchor:safe.topAnchor constant:88],
+        [queueCover.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:22]
+    ]];
+    _queueNowTitle = [self makeLabel:@"Belum ada lagu"
+        font:[UIFont systemFontOfSize:21 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
+    _queueNowArtist = [self makeLabel:@""
+        font:[UIFont systemFontOfSize:16 weight:UIFontWeightRegular] color:BWHex(@"E7D6DA") lines:1];
+    [_queueSection addSubview:_queueNowTitle];
+    [_queueSection addSubview:_queueNowArtist];
+    [NSLayoutConstraint activateConstraints:@[
+        [_queueNowTitle.topAnchor constraintEqualToAnchor:safe.topAnchor constant:104],
+        [_queueNowTitle.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:121],
+        [_queueNowTitle.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-20],
+        [_queueNowArtist.topAnchor constraintEqualToAnchor:safe.topAnchor constant:136],
+        [_queueNowArtist.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:121],
+        [_queueNowArtist.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-20]
+    ]];
+
+    _queuePosition = [UISlider new];
+    _queuePosition.enabled = NO;
+    _queuePosition.continuous = NO;
+    _queuePosition.minimumTrackTintColor = BWHex(@"DC1F3A");
+    _queuePosition.maximumTrackTintColor = BWHex(@"524B4F");
+    _queuePosition.tintColor = BWHex(@"DC1F3A");
+    _queuePosition.translatesAutoresizingMaskIntoConstraints = NO;
+    [_queuePosition addTarget:self action:@selector(queueSeekChanged) forControlEvents:UIControlEventValueChanged];
+    [_queueSection addSubview:_queuePosition];
+    _queueElapsed = [self makeLabel:@"0:00"
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:BWHex(@"E3D6DA") lines:1];
+    _queueDuration = [self makeLabel:@"0:00"
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:BWHex(@"E3D6DA") lines:1];
+    _queueDuration.textAlignment = NSTextAlignmentRight;
+    [_queueSection addSubview:_queueElapsed];
+    [_queueSection addSubview:_queueDuration];
+    [NSLayoutConstraint activateConstraints:@[
+        [_queuePosition.topAnchor constraintEqualToAnchor:safe.topAnchor constant:183],
+        [_queuePosition.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:27],
+        [_queuePosition.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-27],
+        [_queuePosition.heightAnchor constraintEqualToConstant:28],
+        [_queueElapsed.topAnchor constraintEqualToAnchor:safe.topAnchor constant:208],
+        [_queueElapsed.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:27],
+        [_queueDuration.topAnchor constraintEqualToAnchor:_queueElapsed.topAnchor],
+        [_queueDuration.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-27]
+    ]];
+
+    UIButton *prev = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:20];
+    UIButton *back = [self iconButton:@"gobackward.10" action:@selector(back10) accessibility:@"Mundur 10 detik" pointSize:22];
+    _queueToggle = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_queueToggle setImage:[self symbol:@"play.fill" pointSize:24 weight:UIImageSymbolWeightBold] forState:UIControlStateNormal];
+    _queueToggle.tintColor = BWHex(@"FAF8F8");
+    _queueToggle.backgroundColor = BWHex(@"DC1F3A");
+    _queueToggle.layer.cornerRadius = 33;
+    _queueToggle.layer.masksToBounds = YES;
+    _queueToggle.accessibilityLabel = @"Putar";
+    [_queueToggle addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
+    _queueToggle.translatesAutoresizingMaskIntoConstraints = NO;
+    [_queueToggle.widthAnchor constraintEqualToConstant:66].active = YES;
+    [_queueToggle.heightAnchor constraintEqualToConstant:66].active = YES;
+    UIButton *forward = [self iconButton:@"goforward.10" action:@selector(forward10) accessibility:@"Maju 10 detik" pointSize:22];
+    _queueNext = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:20];
+    [prev.widthAnchor constraintEqualToConstant:48].active = YES;
+    [back.widthAnchor constraintEqualToConstant:48].active = YES;
+    [forward.widthAnchor constraintEqualToConstant:48].active = YES;
+    [_queueNext.widthAnchor constraintEqualToConstant:48].active = YES;
+    UIStackView *controls = [self horizontalStack:@[prev, back, _queueToggle, forward, _queueNext] spacing:12];
+    controls.alignment = UIStackViewAlignmentCenter;
+    [controls setCustomSpacing:22 afterView:prev];
+    [controls setCustomSpacing:22 afterView:forward];
+    [_queueSection addSubview:controls];
+    [NSLayoutConstraint activateConstraints:@[
+        [controls.topAnchor constraintEqualToAnchor:safe.topAnchor constant:249],
+        [controls.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:32],
+        [controls.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-32],
+        [controls.heightAnchor constraintEqualToConstant:66]
+    ]];
+
+    UIView *sheet = [UIView new];
+    sheet.backgroundColor = BWHex(@"19181A");
+    sheet.layer.cornerRadius = 30;
+    sheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    sheet.layer.masksToBounds = YES;
+    sheet.translatesAutoresizingMaskIntoConstraints = NO;
+    [_queueSection addSubview:sheet];
+    [NSLayoutConstraint activateConstraints:@[
+        [sheet.topAnchor constraintEqualToAnchor:safe.topAnchor constant:338],
+        [sheet.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor],
+        [sheet.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor],
+        [sheet.bottomAnchor constraintEqualToAnchor:_queueSection.bottomAnchor]
+    ]];
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.showsVerticalScrollIndicator = NO;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [sheet addSubview:scroll];
+    _queueSheetStack = [[UIStackView alloc] initWithArrangedSubviews:@[]];
+    _queueSheetStack.axis = UILayoutConstraintAxisVertical;
+    _queueSheetStack.spacing = 0;
+    _queueSheetStack.alignment = UIStackViewAlignmentFill;
+    _queueSheetStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:_queueSheetStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:sheet.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:sheet.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:sheet.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:sheet.bottomAnchor],
+        [_queueSheetStack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:20],
+        [_queueSheetStack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24],
+        [_queueSheetStack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:20],
+        [_queueSheetStack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-20],
+        [_queueSheetStack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40]
     ]];
     return _queueSection;
+}
+
+- (void)queueSeekChanged {
+    double target = _queuePosition.value;
+    [_player seekToTime:CMTimeMakeWithSeconds(target, 600)];
+    _queueElapsed.text = [self formatClock:target];
+}
+
+- (void)queueRowTapped:(UIButton *)sender {
+    [self selectSongAtIndex:sender.tag];
+    [self closeQueue];
+}
+
+- (UIView *)queueHeadingView:(NSString *)text {
+    UIView *box = [UIView new];
+    box.translatesAutoresizingMaskIntoConstraints = NO;
+    [box.heightAnchor constraintEqualToConstant:39].active = YES;
+    UILabel *label = [self makeLabel:text
+        font:[UIFont systemFontOfSize:22 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
+    [box addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[
+        [label.topAnchor constraintEqualToAnchor:box.topAnchor],
+        [label.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
+        [label.trailingAnchor constraintLessThanOrEqualToAnchor:box.trailingAnchor]
+    ]];
+    return box;
+}
+
+- (UIView *)queueRowViewForIndex:(NSInteger)position {
+    NSInteger index = [self songAtPosition:position];
+    NSDictionary *song = _songs[index];
+    UIView *row = [UIView new];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [row.heightAnchor constraintEqualToConstant:69].active = YES;
+    UILabel *num = [self makeLabel:[NSString stringWithFormat:@"%02ld", (long)(position + 1)]
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] color:BWHex(@"AAA5A9") lines:1];
+    UIView *cover = [self coverViewForSong:song size:48];
+    cover.layer.cornerRadius = 12;
+    UILabel *title = [self makeLabel:[self titleForSong:song]
+        font:[UIFont systemFontOfSize:17 weight:UIFontWeightMedium]
+       color:index == _index ? BWHex(@"FF7184") : BWHex(@"FAF8F8") lines:1];
+    UILabel *artist = [self makeLabel:[self artistForSong:song]
+        font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
+    UIView *line = [UIView new];
+    line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButton *tap = [UIButton buttonWithType:UIButtonTypeCustom];
+    tap.tag = index;
+    tap.accessibilityLabel = [self titleForSong:song];
+    [tap addTarget:self action:@selector(queueRowTapped:) forControlEvents:UIControlEventTouchUpInside];
+    tap.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:num];
+    [row addSubview:cover];
+    [row addSubview:title];
+    [row addSubview:artist];
+    [row addSubview:line];
+    [row addSubview:tap];
+    [NSLayoutConstraint activateConstraints:@[
+        [num.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [num.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [num.widthAnchor constraintEqualToConstant:28],
+        [cover.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:28],
+        [cover.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [title.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:88],
+        [title.topAnchor constraintEqualToAnchor:row.topAnchor constant:12],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-8],
+        [artist.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [artist.topAnchor constraintEqualToAnchor:row.topAnchor constant:36],
+        [artist.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-8],
+        [line.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:88],
+        [line.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
+        [line.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+        [line.heightAnchor constraintEqualToConstant:1],
+        [tap.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [tap.topAnchor constraintEqualToAnchor:row.topAnchor],
+        [tap.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
+        [tap.bottomAnchor constraintEqualToAnchor:row.bottomAnchor]
+    ]];
+    return row;
+}
+
+- (void)rebuildQueueSheet {
+    if (!_queueSheetStack) return;
+    [self clearStack:_queueSheetStack];
+    if (!_songs.count) {
+        UILabel *empty = [self makeLabel:@"Antrean kosong"
+            font:[UIFont systemFontOfSize:17 weight:UIFontWeightMedium] color:BWHex(@"BDB9BC") lines:1];
+        [_queueSheetStack addArrangedSubview:empty];
+        return;
+    }
+    NSInteger cur = [self queuePosition];
+    BOOL anyPrev = cur > 0;
+    BOOL anyNext = cur + 1 < (NSInteger)_songs.count;
+    if (!anyPrev && !anyNext) {
+        UILabel *empty = [self makeLabel:@"Tidak ada lagu lain di antrean."
+            font:[UIFont systemFontOfSize:15 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
+        [_queueSheetStack addArrangedSubview:empty];
+        return;
+    }
+    if (anyPrev) {
+        [_queueSheetStack addArrangedSubview:[self queueHeadingView:@"Sebelumnya"]];
+        for (NSInteger i = 0; i < cur; i++) [_queueSheetStack addArrangedSubview:[self queueRowViewForIndex:i]];
+    }
+    if (anyNext) {
+        if (anyPrev) {
+            UIView *gap = [UIView new];
+            gap.translatesAutoresizingMaskIntoConstraints = NO;
+            [gap.heightAnchor constraintEqualToConstant:28].active = YES;
+            [_queueSheetStack addArrangedSubview:gap];
+        }
+        [_queueSheetStack addArrangedSubview:[self queueHeadingView:@"Berikutnya"]];
+        for (NSInteger i = cur + 1; i < (NSInteger)_songs.count; i++)
+            [_queueSheetStack addArrangedSubview:[self queueRowViewForIndex:i]];
+    }
 }
 
 #pragma mark - Build Lyrics
 
 - (UIView *)buildLyricsSection:(UIView *)content {
-    // MARK: Lirik
     _lyricsSection = [UIView new];
-    _lyricsSection.backgroundColor = BWHex(@"19181A");
+    _lyricsSection.backgroundColor = BWHex(@"0E0E0E");
     _lyricsSection.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:_lyricsSection];
+    [self.view addSubview:_lyricsSection];
+    CAGradientLayer *grad = [CAGradientLayer layer];
+    grad.colors = @[(id)BWHex(@"351722").CGColor, (id)BWHex(@"0E0E0E").CGColor];
+    grad.locations = @[@0.0, @0.55];
+    [_lyricsSection.layer insertSublayer:grad atIndex:0];
+    _lyricsGradient = grad;
+    UILayoutGuide *safe = _lyricsSection.safeAreaLayoutGuide;
     UIButton *lyricsBack = [self roundButton:@"chevron.left" action:@selector(closeLyrics) accessibility:@"Kembali"];
     UILabel *lyricsTitleLabel = [self makeLabel:@"Lirik"
-        font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
+        font:[UIFont systemFontOfSize:18 weight:UIFontWeightSemibold] color:BWHex(@"FAF8F8") lines:1];
     lyricsTitleLabel.textAlignment = NSTextAlignmentCenter;
-    [lyricsTitleLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *lyricsQueue = [self roundButton:@"list.bullet" action:@selector(openQueue) accessibility:@"Antrean"];
-    UIStackView *lyricsHeader = [self horizontalStack:@[lyricsBack, lyricsTitleLabel, lyricsQueue] spacing:12];
-    lyricsHeader.alignment = UIStackViewAlignmentCenter;
-    UIView *lyricsCover = [self coverViewForSong:nil size:48];
+    [_lyricsSection addSubview:lyricsBack];
+    [_lyricsSection addSubview:lyricsTitleLabel];
+    [_lyricsSection addSubview:lyricsQueue];
+    [NSLayoutConstraint activateConstraints:@[
+        [lyricsBack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:18],
+        [lyricsBack.leadingAnchor constraintEqualToAnchor:_lyricsSection.leadingAnchor constant:16],
+        [lyricsTitleLabel.centerYAnchor constraintEqualToAnchor:lyricsBack.centerYAnchor],
+        [lyricsTitleLabel.centerXAnchor constraintEqualToAnchor:_lyricsSection.centerXAnchor],
+        [lyricsQueue.topAnchor constraintEqualToAnchor:lyricsBack.topAnchor],
+        [lyricsQueue.trailingAnchor constraintEqualToAnchor:_lyricsSection.trailingAnchor constant:-16]
+    ]];
+    UIView *lyricsCover = [self coverViewForSong:nil size:64];
+    lyricsCover.layer.cornerRadius = 16;
     _lyricsCoverLabel = [self coverInitialLabel:lyricsCover];
-    _lyricsTitle = [self makeLabel:@"Nothing playing"
-        font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
+    _lyricsTitle = [self makeLabel:@"Belum ada lagu"
+        font:[UIFont systemFontOfSize:20 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
     _lyricsArtist = [self makeLabel:@""
-        font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
+        font:[UIFont systemFontOfSize:16 weight:UIFontWeightMedium] color:BWHex(@"F2D5DC") lines:1];
     UIStackView *lyricsLabels = [self verticalStack:@[_lyricsTitle, _lyricsArtist] spacing:2];
-    UIStackView *lyricsSongRow = [self horizontalStack:@[lyricsCover, lyricsLabels] spacing:12];
-    lyricsSongRow.alignment = UIStackViewAlignmentCenter;
+    [_lyricsSection addSubview:lyricsCover];
+    [_lyricsSection addSubview:lyricsLabels];
+    [NSLayoutConstraint activateConstraints:@[
+        [lyricsCover.topAnchor constraintEqualToAnchor:safe.topAnchor constant:73],
+        [lyricsCover.leadingAnchor constraintEqualToAnchor:_lyricsSection.leadingAnchor constant:22],
+        [lyricsLabels.leadingAnchor constraintEqualToAnchor:lyricsCover.trailingAnchor constant:14],
+        [lyricsLabels.centerYAnchor constraintEqualToAnchor:lyricsCover.centerYAnchor],
+        [lyricsLabels.trailingAnchor constraintLessThanOrEqualToAnchor:_lyricsSection.trailingAnchor constant:-20]
+    ]];
     UILabel *lyricsUnavailable = [self makeLabel:@"Lirik belum tersedia"
         font:[UIFont systemFontOfSize:23 weight:UIFontWeightBold] color:BWHex(@"BDB9BC") lines:1];
     lyricsUnavailable.textAlignment = NSTextAlignmentCenter;
-    [_lyricsSection addSubview:lyricsHeader];
-    [_lyricsSection addSubview:lyricsSongRow];
     [_lyricsSection addSubview:lyricsUnavailable];
     [NSLayoutConstraint activateConstraints:@[
-        [lyricsHeader.topAnchor constraintEqualToAnchor:_lyricsSection.topAnchor constant:12],
-        [lyricsHeader.leadingAnchor constraintEqualToAnchor:_lyricsSection.leadingAnchor constant:20],
-        [lyricsHeader.trailingAnchor constraintEqualToAnchor:_lyricsSection.trailingAnchor constant:-20],
-        [lyricsSongRow.topAnchor constraintEqualToAnchor:lyricsHeader.bottomAnchor constant:16],
-        [lyricsSongRow.leadingAnchor constraintEqualToAnchor:_lyricsSection.leadingAnchor constant:20],
-        [lyricsSongRow.trailingAnchor constraintEqualToAnchor:_lyricsSection.trailingAnchor constant:-20],
-        [lyricsUnavailable.topAnchor constraintEqualToAnchor:lyricsSongRow.bottomAnchor constant:32],
+        [lyricsUnavailable.topAnchor constraintEqualToAnchor:lyricsCover.bottomAnchor constant:36],
         [lyricsUnavailable.leadingAnchor constraintEqualToAnchor:_lyricsSection.leadingAnchor constant:20],
         [lyricsUnavailable.trailingAnchor constraintEqualToAnchor:_lyricsSection.trailingAnchor constant:-20]
     ]];
@@ -1669,7 +2203,22 @@ static const NSInteger BWSectionLyrics = 9;
     NSData *parsed = Transform(2, data);
     NSString *tracks = [[NSString alloc] initWithData:parsed encoding:NSUTF8StringEncoding];
     if (!self.view.window || !fixture || ![tracks containsString:@"abc"] || bw_next(0, 2, false) != 1) abort();
-    [self replace:@[@{@"file": fixture, @"title": @"Fixture"}]];
+    NSDictionary *song = @{@"file": fixture, @"title": @"Fixture"};
+    [self replace:@[song, song, song]];
+    [self showSection:BWSectionPlayer];
+    if (!_shuffleButton.window || !_repeatButton.window) abort();
+    _index = 2;
+    [_repeatButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    if (!_repeatButton.selected || [self nextSongIndex] != 0) abort();
+    [_repeatButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    if (_repeatButton.selected || [self nextSongIndex] != -1) abort();
+    [_shuffleButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    if (!_shuffleButton.selected || [self queuePosition] != 0 || [self nextSongIndex] < 0) abort();
+    NSSet *indices = [NSSet setWithArray:_shuffledOrder];
+    if (![indices isEqualToSet:[NSSet setWithArray:@[@0, @1, @2]]]) abort();
+    [_shuffleButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    if (_shuffleButton.selected || _index != 2 || [self nextSongIndex] != -1) abort();
+    [self replace:@[song]];
     [self selectSongAtIndex:0];
 }
 #endif
@@ -1702,6 +2251,10 @@ static const NSInteger BWSectionLyrics = 9;
     _position.value = 0;
     _elapsedLabel.text = @"0:00";
     _durationLabel.text = @"0:00";
+    _queuePosition.enabled = NO;
+    _queuePosition.value = 0;
+    _queueElapsed.text = @"0:00";
+    _queueDuration.text = @"0:00";
     _miniProgressWidth.constant = 0;
 }
 
@@ -1709,6 +2262,7 @@ static const NSInteger BWSectionLyrics = 9;
     [self clear];
     _songs = songs;
     _index = -1;
+    if (_shuffledOrder) [self shuffleQueue];
     _titleLabel.text = @"Select a track";
     _status.text = [NSString stringWithFormat:@"%lu in queue", (unsigned long)songs.count];
     [self reloadAllTables];
@@ -1818,26 +2372,22 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (void)toggle {
-    if (!_player.currentItem) [self selectSongAtIndex:MAX(0, _index)];
+    if (!_player.currentItem) [self selectSongAtIndex:_index >= 0 ? _index : [self songAtPosition:0]];
     else if (_player.timeControlStatus == AVPlayerTimeControlStatusPaused) [self play];
     else [self pause];
 }
 
 - (void)repeat:(UIButton *)button {
     _repeat = !_repeat;
-    [button setTitle:_repeat ? @"Repeat all" : @"Repeat off" forState:UIControlStateNormal];
+    button.selected = _repeat;
+    button.accessibilityLabel = _repeat ? @"Ulangi semua aktif" : @"Ulangi mati";
     button.tintColor = _repeat ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
-    if (_repeatButton && _repeatButton != button) {
-        [_repeatButton setTitle:_repeat ? @"Repeat all" : @"Repeat off" forState:UIControlStateNormal];
-        _repeatButton.tintColor = button.tintColor;
-    }
     [self refreshDerived];
 }
 
 - (void)next {
-    if (_index < 0) return;
-    uint64_t next = bw_next(_index, _songs.count, _repeat);
-    if (next < _songs.count) [self selectSongAtIndex:next];
+    NSInteger next = [self nextSongIndex];
+    if (next >= 0) [self selectSongAtIndex:next];
     else {
         [self clear];
         _status.text = @"End of queue";
@@ -1845,9 +2395,10 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (void)previous {
+    NSInteger pos = [self queuePosition];
     if (CMTimeGetSeconds(_player.currentTime) > 3) [_player seekToTime:kCMTimeZero];
-    else if (_index > 0) [self selectSongAtIndex:_index - 1];
-    else if (_index == 0) [self selectSongAtIndex:_repeat ? _songs.count - 1 : 0];
+    else if (pos > 0) [self selectSongAtIndex:[self songAtPosition:pos - 1]];
+    else if (pos == 0) [self selectSongAtIndex:[self songAtPosition:_repeat ? _songs.count - 1 : 0]];
 }
 
 - (void)seek { [_player seekToTime:CMTimeMakeWithSeconds(_position.value, 600)]; }
@@ -1861,6 +2412,8 @@ static const NSInteger BWSectionLyrics = 9;
     }
 #if TARGET_OS_SIMULATOR
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--smoke"] && CMTimeGetSeconds(time) > 0.2) {
+        if (!_waveControls.ready) return;
+        puts("BloodWave WaveUI frame OK");
         puts("BloodWave playback OK");
         fflush(stdout);
         exit(0);
@@ -1875,10 +2428,16 @@ static const NSInteger BWSectionLyrics = 9;
     double current = CMTimeGetSeconds(time);
     _elapsedLabel.text = [self formatClock:current];
     _durationLabel.text = [self formatClock:duration];
+    _queueElapsed.text = [self formatClock:current];
+    _queueDuration.text = [self formatClock:duration];
+    if (_queuePosition.enabled && !_queuePosition.tracking) {
+        _queuePosition.maximumValue = duration;
+        _queuePosition.value = current;
+    }
     if (_miniProgressWidth) {
         double fraction = (isfinite(duration) && duration > 0 && isfinite(current))
             ? MIN(1, MAX(0, current / duration)) : 0;
-        _miniProgressWidth.constant = fraction * _miniPlayerView.bounds.size.width;
+        _miniProgressWidth.constant = fraction * MAX(0, _miniPlayerView.bounds.size.width - 40);
     }
 }
 

@@ -5,7 +5,10 @@ import android.content.*;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.media.*;
 import android.net.Uri;
 import android.os.*;
@@ -19,6 +22,24 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class PlayerActivity extends Activity {
+    private WaveControls waveControls;
+
+    private void waveAction(int action) {
+        if (section != S_PLAYER || isFinishing() || isDestroyed()) return;
+        switch (action) {
+            case WaveControls.ACTION_PREV: prevTrack(); break;
+            case WaveControls.ACTION_BACK: seekBy(-10000); break;
+            case WaveControls.ACTION_TOGGLE: togglePlay(); break;
+            case WaveControls.ACTION_FORWARD: seekBy(10000); break;
+            case WaveControls.ACTION_NEXT: next(); break;
+        }
+    }
+
+    WaveControls openPlayer() {
+        showSection(S_PLAYER);
+        return waveControls;
+    }
+
     private static final int CANVAS = UiKit.CANVAS;
     private static final int BAR = UiKit.BAR;
     private static final int SURFACE = UiKit.SURFACE;
@@ -27,6 +48,12 @@ public final class PlayerActivity extends Activity {
     private static final int ACCENT = UiKit.ACCENT;
     private static final int TEXT = UiKit.TEXT;
     private static final int SECONDARY = UiKit.SECONDARY;
+    private static final int MUTED = UiKit.MUTED;
+    private static final int LINE = UiKit.LINE;
+    private static final int NAV_ACTIVE = UiKit.NAV_ACTIVE;
+    private static final int TAB_BG = UiKit.TAB_BG;
+    private static final int TAB_ACTIVE = UiKit.TAB_ACTIVE;
+    private static final int MINI_BG = UiKit.MINI_BG;
     private static final int S_HOME = 0, S_SEARCH = 1, S_LIBRARY = 2, S_DEVICE = 3, S_RECENT = 4;
     private static final int S_LIKED = 5, S_ARTIST = 6, S_ALBUM = 7, S_PLAYLIST = 8, S_SETTINGS = 9;
     private static final int S_RECAP = 10, S_PLAYER = 11, S_QUEUE = 12, S_LYRICS = 13;
@@ -40,31 +67,39 @@ public final class PlayerActivity extends Activity {
     private AudioFocusRequest focus;
     private TextView status, title;
     private EditText query;
-    private Button toggle;
+    private GlyphView toggleGlyph, miniToggleGlyph, playerStateWave;
+    private Button toggle, miniToggle;
     private SeekBar position;
     private ArrayAdapter<Song> rows;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private ArrayAdapter<Song> queueRows;
-    private Button miniToggle, shuffleButton, repeatButton;
+    private Button shuffleButton, repeatButton, playlistShuffle;
     private TextView miniArtist, miniCover, curTime, durationLabel, playerTitle, playerArtist;
     private TextView playerState, playerCover, searchHeading, queueCount, queueTitle, queueArtist;
     private TextView queueState, queueCover, lyricsTitle, lyricsArtist, lyricsCover, recapCardSub;
     private TextView libLikedRight, libPlaylistRight, libDeviceRight, libRecentRight;
-    private TextView nextTitle, nextArtist, nextCover;
+    private TextView nextTitle, nextArtist, nextCover, nextNumber, nextDuration;
+    private int nextSongIndex = -1;
     private View miniPlayer, tabBar, lyricsWave;
     private LinearLayout nextCard;
-    private ProgressBar miniProgress;
+    private View miniProgressFill;
     private FrameLayout contentFrame;
     private final ArrayList<View> sections = new ArrayList<>();
-    private final ArrayList<TextView> moodChips = new ArrayList<>();
+    private final ArrayList<LinearLayout> moodChips = new ArrayList<>();
+    private final ArrayList<GlyphView> moodIcons = new ArrayList<>();
     private final ArrayList<TextView> searchChips = new ArrayList<>();
     private final LinearLayout[] tabRoots = new LinearLayout[3];
-    private final TextView[] tabIcons = new TextView[3];
+    private final GlyphView[] tabIcons = new GlyphView[3];
     private final TextView[] tabLabels = new TextView[3];
+    private LinearLayout queueSheetDyn;
+    private TextView queueNowTitle, queueNowArtist, queueTimeCur, queueTimeDur;
+    private GlyphView queueToggleGlyph;
+    private SeekBar queueSeek;
     private LinearLayout homeDyn, deviceDyn, recentDyn, likedDyn, artistDyn, albumDyn, playlistDyn, recapDyn;
     private int section = S_HOME, lastTab = S_HOME, moodSelected, searchFilterSelected;
-    private boolean shuffleState;
+    // Playback positions map to source rows; never reorder the search adapter.
+    private ArrayList<Integer> shuffledOrder;
     private String artistDetail, albumDetail;
 
     private static final class Song {
@@ -85,10 +120,61 @@ public final class PlayerActivity extends Activity {
     }
 
     private void bindCover(TextView v, Song song) {
+        bindCover(v, song, 12);
+    }
+
+    private void bindCover(TextView v, Song song, int radiusDp) {
         if (v == null) return;
-        String name = song == null ? "BloodWave" : song.name;
-        v.setText(UiKit.initials(name));
-        v.setBackground(UiKit.coverBg(this, name));
+        v.setTypeface(UiKit.font(700));
+        if (song == null) {
+            v.setText("B");
+            v.setTextColor(ACCENT);
+            v.setBackground(UiKit.rounded(this, CONTROL, radiusDp));
+            return;
+        }
+        v.setText(UiKit.initials(song.name));
+        v.setTextColor(0xffffffff);
+        v.setBackground(UiKit.coverBg(this, song.name, radiusDp));
+    }
+
+    private FrameLayout iconButton(int kind, int ink, int bgColor, boolean border, int sizeDp, int iconDp, String cd, View.OnClickListener action) {
+        FrameLayout f = new FrameLayout(this);
+        if (bgColor != 0) {
+            GradientDrawable gd = sizeDp >= 40 && border && bgColor == CONTROL
+                ? UiKit.circleStroke(this, bgColor, LINE, 1)
+                : (sizeDp >= 40 ? UiKit.circleBg(this, bgColor) : UiKit.rounded(this, bgColor, sizeDp / 2));
+            if (bgColor == RED) gd = UiKit.circleBg(this, bgColor);
+            if (bgColor == TAB_BG) gd = UiKit.roundedStroke(this, bgColor, 33, LINE, 1);
+            f.setBackground(gd);
+        }
+        GlyphView g = new GlyphView(this, kind, ink);
+        f.addView(g, new FrameLayout.LayoutParams(UiKit.dp(this, iconDp), UiKit.dp(this, iconDp), Gravity.CENTER));
+        f.setClickable(true);
+        f.setFocusable(true);
+        f.setContentDescription(cd);
+        f.setOnClickListener(action);
+        return f;
+    }
+
+    private TextView pillLabel(String text, int sp, int color, int weight, int bgColor, boolean border, int heightDp, int padHDp) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(UiKit.font(weight));
+        t.setGravity(Gravity.CENTER);
+        t.setIncludeFontPadding(false);
+        t.setSingleLine(true);
+        GradientDrawable bg = UiKit.pill(this, bgColor);
+        if (border) bg = UiKit.pillStroke(this, bgColor, LINE, 1);
+        t.setBackground(bg);
+        t.setPadding(UiKit.dp(this, padHDp), 0, UiKit.dp(this, padHDp), 0);
+        t.setMinWidth(UiKit.dp(this, heightDp));
+        t.setMinimumWidth(UiKit.dp(this, heightDp));
+        t.setClickable(true);
+        t.setFocusable(true);
+        t.setLayoutParams(new LinearLayout.LayoutParams(-2, UiKit.dp(this, heightDp)));
+        return t;
     }
 
     private String fmt(int ms) {
@@ -141,16 +227,45 @@ public final class PlayerActivity extends Activity {
     }
 
     private void togglePlay() {
-        if (!ready) select(Math.max(index, 0));
+        if (!ready) select(index >= 0 ? index : songAt(0));
         else if (player.isPlaying()) pause();
         else start();
     }
 
+    private int queuePosition() {
+        return shuffledOrder == null ? index : shuffledOrder.indexOf(index);
+    }
+
+    private int songAt(int pos) {
+        if (pos < 0 || pos >= queue.size()) return -1;
+        return shuffledOrder == null ? pos : shuffledOrder.get(pos);
+    }
+
+    private int nextPosition() {
+        if (index < 0) return queue.isEmpty() ? -1 : 0;
+        return Catalog.next(queuePosition(), queue.size(), repeat);
+    }
+
+    private void shuffleQueue() {
+        shuffledOrder = new ArrayList<>(queue.size());
+        for (int i = 0; i < queue.size(); i++) {
+            if (i != index) shuffledOrder.add(i);
+        }
+        Collections.shuffle(shuffledOrder);
+        if (index >= 0) shuffledOrder.add(0, index);
+    }
+
+    private void toggleShuffle() {
+        if (shuffledOrder == null) shuffleQueue();
+        else shuffledOrder = null;
+        syncNow();
+    }
+
     private void prevTrack() {
+        int pos = queuePosition();
         if (ready && player != null && player.getCurrentPosition() > 3000) player.seekTo(0);
-        else if (index > 0) select(index - 1);
-        else if (repeat) select(queue.size() - 1);
-        else if (index == 0) select(0);
+        else if (pos > 0) select(songAt(pos - 1));
+        else if (pos == 0) select(songAt(repeat ? queue.size() - 1 : 0));
     }
 
     private void seekBy(int delta) {
@@ -167,26 +282,19 @@ public final class PlayerActivity extends Activity {
     private void showCollectionMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("Putar");
-        menu.getMenu().add("Acak");
+        menu.getMenu().add("Acak").setOnMenuItemClickListener(item -> {
+            toggleShuffle();
+            return true;
+        });
         menu.getMenu().add("Lihat artis");
         menu.getMenu().add("Tutup");
-        menu.setOnMenuItemClickListener(item -> true);
         menu.show();
     }
 
-    private LinearLayout waveView() {
-        LinearLayout w = new LinearLayout(this);
-        w.setOrientation(LinearLayout.HORIZONTAL);
-        w.setGravity(Gravity.BOTTOM);
-        int[] heights = {UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 9)};
-        for (int i = 0; i < heights.length; i++) {
-            View bar = new View(this);
-            bar.setBackgroundColor(ACCENT);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(UiKit.dp(this, 3), heights[i]);
-            lp.setMargins(0, 0, i < heights.length - 1 ? UiKit.dp(this, 3) : 0, 0);
-            w.addView(bar, lp);
-        }
-        return w;
+    private View waveView() {
+        GlyphView g = new GlyphView(this, GlyphView.WAVE, RED);
+        g.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(this, 18), UiKit.dp(this, 22)));
+        return g;
     }
 
     private void addSection(View v) {
@@ -220,26 +328,38 @@ public final class PlayerActivity extends Activity {
     }
 
     private void detailHeader(LinearLayout parent, String heading, View.OnClickListener back) {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout bar = new FrameLayout(this);
         parent.addView(bar, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52)));
-        UiKit.circleButton(this, bar, "\u2039", "Kembali", back);
-        TextView t = new TextView(this);
-        t.setText(heading);
-        t.setTextSize(17);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(TEXT);
-        t.setGravity(Gravity.CENTER);
-        bar.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-        View spacer = new View(this);
-        bar.addView(spacer, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        FrameLayout backBtn = iconButton(GlyphView.CHEV_LEFT, TEXT, CONTROL, true, 48, 20, "Kembali", back);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.START | Gravity.CENTER_VERTICAL);
+        blp.leftMargin = -UiKit.dp(this, 4);
+        bar.addView(backBtn, blp);
+        TextView t = UiKit.label(this, heading, 18, TEXT, 600);
+        bar.addView(t, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+    }
+
+    private LinearLayout detailHeaderWithRight(LinearLayout parent, String heading, View.OnClickListener back, View right) {
+        FrameLayout bar = new FrameLayout(this);
+        parent.addView(bar, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52)));
+        FrameLayout backBtn = iconButton(GlyphView.CHEV_LEFT, TEXT, CONTROL, true, 48, 20, "Kembali", back);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.START | Gravity.CENTER_VERTICAL);
+        blp.leftMargin = -UiKit.dp(this, 4);
+        bar.addView(backBtn, blp);
+        TextView t = UiKit.label(this, heading, 18, TEXT, 600);
+        bar.addView(t, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        if (right != null) {
+            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.END | Gravity.CENTER_VERTICAL);
+            rlp.rightMargin = -UiKit.dp(this, 2);
+            bar.addView(right, rlp);
+        }
+        return null;
     }
 
     private void restyleChips(ArrayList<TextView> chips, int selected) {
         for (int i = 0; i < chips.size(); i++) {
             TextView c = chips.get(i);
             boolean on = i == selected;
-            c.setBackground(UiKit.rounded(this, on ? RED : SURFACE, 11));
+            c.setBackground(on ? UiKit.rounded(this, RED, 11) : UiKit.roundedStroke(this, SURFACE, 11, LINE, 1));
             c.setTextColor(on ? 0xffffffff : TEXT);
         }
     }
@@ -250,16 +370,19 @@ public final class PlayerActivity extends Activity {
             TextView c = new TextView(this);
             c.setText(labels[i]);
             c.setTextSize(15);
-            c.setTypeface(Typeface.DEFAULT_BOLD);
+            c.setTypeface(UiKit.font(600));
+            c.setTextColor(TEXT);
+            c.setIncludeFontPadding(false);
             c.setGravity(Gravity.CENTER);
-            c.setMinHeight(UiKit.dp(this, 40));
-            c.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 8), UiKit.dp(this, 16), UiKit.dp(this, 8));
+            c.setSingleLine(true);
+            c.setPadding(UiKit.dp(this, 16), 0, UiKit.dp(this, 16), 0);
             c.setOnClickListener(v -> {
-                if (mood) { moodSelected = pos; restyleChips(moodChips, moodSelected); }
-                else { searchFilterSelected = pos; restyleChips(searchChips, searchFilterSelected); }
+                if (mood) moodSelected = pos;
+                else searchFilterSelected = pos;
+                restyleChips(store, pos);
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 40));
+            lp.rightMargin = UiKit.dp(this, 10);
             parent.addView(c, lp);
             store.add(c);
         }
@@ -269,58 +392,55 @@ public final class PlayerActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.START);
-        box.setPadding(0, UiKit.dp(this, 32), 0, UiKit.dp(this, 24));
+        box.setPadding(0, UiKit.dp(this, 9), 0, 0);
         parent.addView(box, new LinearLayout.LayoutParams(-1, -2));
-        TextView h = UiKit.tv(this, box, heading, 23, TEXT);
-        h.setTypeface(Typeface.DEFAULT_BOLD);
-        h.setGravity(Gravity.START);
-        TextView m = UiKit.tv(this, box, msg, 14, SECONDARY);
-        m.setGravity(Gravity.START);
-        m.setPadding(0, UiKit.dp(this, 4), 0, 0);
+        TextView h = UiKit.label(this, heading, 23, TEXT, 700);
+        box.addView(h, new LinearLayout.LayoutParams(-1, -2));
+        TextView m = UiKit.label(this, msg, 14, SECONDARY, 400);
+        m.setLineSpacing(0, 1.15f);
+        m.setMaxLines(2);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
+        mlp.topMargin = UiKit.dp(this, 6);
+        box.addView(m, mlp);
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        actions.setPadding(0, UiKit.dp(this, 16), 0, 0);
-        box.addView(actions, new LinearLayout.LayoutParams(-2, -2));
-        Button cari = new Button(this);
-        cari.setText("Cari lagu");
-        cari.setTextSize(15);
-        cari.setTextColor(0xffffffff);
-        cari.setAllCaps(false);
-        cari.setBackground(UiKit.rounded(this, RED, 26));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-2, -2);
+        alp.topMargin = UiKit.dp(this, 18);
+        box.addView(actions, alp);
+        TextView cari = pillLabel("Cari lagu", 15, 0xffffffff, 600, RED, false, 48, 22);
         cari.setOnClickListener(v -> showSection(S_SEARCH));
-        actions.addView(cari, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 52)));
-        Button buka = new Button(this);
-        buka.setText("Buka file");
-        buka.setTextSize(15);
-        buka.setTextColor(TEXT);
-        buka.setAllCaps(false);
-        buka.setBackground(UiKit.rounded(this, CONTROL, 26));
+        actions.addView(cari);
+        TextView buka = pillLabel("Buka file", 15, TEXT, 600, CONTROL, false, 48, 22);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 48));
+        blp.leftMargin = UiKit.dp(this, 12);
+        buka.setLayoutParams(blp);
         buka.setOnClickListener(v -> openFile());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 52));
-        lp.setMargins(UiKit.dp(this, 12), 0, 0, 0);
-        actions.addView(buka, lp);
+        actions.addView(buka);
     }
 
     private void headingRow(LinearLayout parent, String heading, String link, View.OnClickListener action) {
         LinearLayout r = new LinearLayout(this);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(0, UiKit.dp(this, 20), 0, UiKit.dp(this, 10));
-        parent.addView(r, new LinearLayout.LayoutParams(-1, -2));
-        TextView h = new TextView(this);
-        h.setText(heading);
-        h.setTextSize(21);
-        h.setTypeface(Typeface.DEFAULT_BOLD);
-        h.setTextColor(TEXT);
+        parent.addView(r, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48)));
+        TextView h = UiKit.label(this, heading, 23, TEXT, 700);
         r.addView(h, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView l = new TextView(this);
-        l.setText(link);
-        l.setTextSize(15);
-        l.setTextColor(ACCENT);
-        l.setMinHeight(UiKit.dp(this, 48));
-        l.setGravity(Gravity.CENTER_VERTICAL);
-        l.setPadding(UiKit.dp(this, 8), 0, UiKit.dp(this, 8), 0);
-        l.setOnClickListener(action);
-        r.addView(l, new LinearLayout.LayoutParams(-2, -2));
+        if (link != null && !link.isEmpty() && action != null) {
+            LinearLayout linkBox = new LinearLayout(this);
+            linkBox.setGravity(Gravity.CENTER_VERTICAL);
+            linkBox.setPadding(UiKit.dp(this, 8), 0, 0, 0);
+            linkBox.setContentDescription(link);
+            TextView l = UiKit.label(this, link, 15, ACCENT, 500);
+            linkBox.addView(l, new LinearLayout.LayoutParams(-2, -2));
+            GlyphView chev = new GlyphView(this, GlyphView.CHEV_RIGHT, ACCENT);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 14), UiKit.dp(this, 14));
+            clp.leftMargin = UiKit.dp(this, 4);
+            linkBox.addView(chev, clp);
+            linkBox.setOnClickListener(action);
+            linkBox.setClickable(true);
+            linkBox.setFocusable(true);
+            linkBox.setMinimumHeight(UiKit.dp(this, 48));
+            r.addView(linkBox, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 48)));
+        }
     }
 
     private void countHeading(LinearLayout parent, String heading, String right) {
@@ -328,16 +448,9 @@ public final class PlayerActivity extends Activity {
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, UiKit.dp(this, 16), 0, UiKit.dp(this, 8));
         parent.addView(r, new LinearLayout.LayoutParams(-1, -2));
-        TextView h = new TextView(this);
-        h.setText(heading);
-        h.setTextSize(20);
-        h.setTypeface(Typeface.DEFAULT_BOLD);
-        h.setTextColor(TEXT);
+        TextView h = UiKit.label(this, heading, 20, TEXT, 700);
         r.addView(h, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView c = new TextView(this);
-        c.setText(right);
-        c.setTextSize(13);
-        c.setTextColor(SECONDARY);
+        TextView c = UiKit.label(this, right, 13, SECONDARY, 500);
         r.addView(c, new LinearLayout.LayoutParams(-2, -2));
     }
 
@@ -349,12 +462,12 @@ public final class PlayerActivity extends Activity {
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setMinimumHeight(UiKit.dp(this, 64));
-        r.setPadding(0, UiKit.dp(this, 6), 0, UiKit.dp(this, 6));
+        r.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
         addSongNumber(r, number, active);
         TextView cover = UiKit.makeCover(this, 15);
-        bindCover(cover, song);
+        bindCover(cover, song, 10);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48));
-        clp.setMargins(0, 0, UiKit.dp(this, 12), 0);
+        clp.setMargins(number > 0 ? UiKit.dp(this, 8) : 0, 0, UiKit.dp(this, 12), 0);
         r.addView(cover, clp);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -366,10 +479,7 @@ public final class PlayerActivity extends Activity {
             r.addView(waveView(), wlp);
         }
         if (!durationInArtist && !song.duration.isEmpty()) {
-            TextView d = new TextView(this);
-            d.setText(song.duration);
-            d.setTextSize(13);
-            d.setTextColor(active ? ACCENT : SECONDARY);
+            TextView d = UiKit.label(this, song.duration, 13, active ? ACCENT : SECONDARY, 500);
             r.addView(d, new LinearLayout.LayoutParams(-2, -2));
         }
         if (menu) addSongMenuButton(r, song);
@@ -379,34 +489,30 @@ public final class PlayerActivity extends Activity {
 
     private void addSongNumber(LinearLayout r, int number, boolean active) {
         if (number <= 0) return;
-        TextView n = new TextView(this);
-        n.setText(String.format(Locale.US, "%02d", number));
-        n.setTextSize(13);
-        n.setTextColor(active ? ACCENT : SECONDARY);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(UiKit.dp(this, 32), -2);
+        TextView n = UiKit.label(this, String.format(Locale.US, "%02d", number), 13, active ? ACCENT : MUTED, 500);
+        n.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(UiKit.dp(this, 24), UiKit.dp(this, 48));
         r.addView(n, lp);
     }
 
     private void addSongTexts(LinearLayout col, Song song, boolean active, boolean durationInArtist) {
-        TextView name = UiKit.tv(this, col, song.name, 16, active ? ACCENT : TEXT);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView name = UiKit.label(this, song.name, 16, active ? ACCENT : TEXT, 600);
         name.setMaxLines(1);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(name, new LinearLayout.LayoutParams(-1, -2));
         String sub = artistLine(song);
-        if (durationInArtist && !song.duration.isEmpty()) sub = sub + " \u00b7 " + song.duration;
-        TextView artist = UiKit.tv(this, col, sub, 14, SECONDARY);
+        if (durationInArtist && !song.duration.isEmpty()) sub = sub + "  \u00b7  " + song.duration;
+        TextView artist = UiKit.label(this, sub, 14, SECONDARY, 400);
         artist.setMaxLines(1);
+        artist.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.topMargin = UiKit.dp(this, 4);
+        col.addView(artist, alp);
     }
 
     private void addSongMenuButton(LinearLayout r, Song song) {
-        Button m = new Button(this);
-        m.setText("\u22ee");
-        m.setTextSize(20);
-        m.setTextColor(SECONDARY);
-        m.setAllCaps(false);
-        m.setBackground(null);
-        m.setContentDescription("Menu koleksi untuk " + song.name);
-        m.setOnClickListener(v -> showCollectionMenu(v));
-        r.addView(m, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        FrameLayout m = iconButton(GlyphView.DOTS, SECONDARY, 0, false, 40, 18, "Menu koleksi untuk " + song.name, v -> showCollectionMenu(v));
+        r.addView(m, new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 48)));
     }
 
     private final class Holder {
@@ -507,14 +613,21 @@ public final class PlayerActivity extends Activity {
             .setOnAudioFocusChangeListener(change -> { if (change < 0) pause(); }).build();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(CANVAS);
-        root.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 4));
+        GradientDrawable glow = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0x7a671323, 0x5c41111d, 0x000e0e0e});
+        glow.setShape(GradientDrawable.RECTANGLE);
+        LayerDrawable layers = new LayerDrawable(new Drawable[]{ new ColorDrawable(CANVAS), glow });
+        layers.setLayerHeight(1, UiKit.dp(this, 360));
+        layers.setLayerGravity(1, Gravity.TOP);
+        root.setBackground(layers);
+        root.setPadding(0, UiKit.dp(this, 56), 0, UiKit.dp(this, 24));
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             root.setOnApplyWindowInsetsListener((v, insets) -> {
                 android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                v.setPadding(safe.left, UiKit.dp(this, 8) + safe.top, safe.right, safe.bottom);
+                v.setPadding(safe.left, Math.max(UiKit.dp(this, 56), safe.top), safe.right,
+                    Math.max(safe.bottom, UiKit.dp(this, 0)));
                 return insets;
             });
         }
@@ -540,7 +653,7 @@ public final class PlayerActivity extends Activity {
         root.addView(miniPlayer, mlp);
         tabBar = buildTabBar();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 66));
-        tlp.setMargins(UiKit.dp(this, 16), 0, UiKit.dp(this, 16), UiKit.dp(this, 8));
+        tlp.setMargins(UiKit.dp(this, 16), 0, UiKit.dp(this, 16), UiKit.dp(this, 2));
         root.addView(tabBar, tlp);
         setContentView(root);
         rebuildLists();
@@ -550,58 +663,113 @@ public final class PlayerActivity extends Activity {
 
     private void buildHome() {
         ScrollView sc = scrollSection();
-        GradientDrawable glow = new GradientDrawable();
-        glow.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-        glow.setColors(new int[]{0x7A671323, 0x5C41111D, 0x000E0E0E}, new float[]{0f, 0.47f, 1f});
-        sc.setBackground(glow);
-        LinearLayout body = sectionBody(sc);
+        sc.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 8), UiKit.dp(this, 20), UiKit.dp(this, 18));
+        sc.addView(body, new ScrollView.LayoutParams(-1, -2));
         LinearLayout brand = new LinearLayout(this);
         brand.setGravity(Gravity.CENTER_VERTICAL);
-        body.addView(brand, new LinearLayout.LayoutParams(-1, -2));
-        TextView mark = new TextView(this);
-        mark.setText("\u275a\u275a\u275a");
-        mark.setTextSize(15);
-        mark.setTextColor(RED);
-        mark.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2);
-        mlp.setMargins(0, 0, UiKit.dp(this, 8), 0);
-        brand.addView(mark, mlp);
-        TextView name = new TextView(this);
-        name.setText("BloodWave");
-        name.setTextSize(26);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
-        name.setTextColor(TEXT);
-        brand.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        UiKit.circleButton(this, brand, "\u2315", "Cari", v -> showSection(S_SEARCH));
+        body.addView(brand, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48)));
+        GlyphView logo = new GlyphView(this, GlyphView.LOGO, RED);
+        brand.addView(logo, new LinearLayout.LayoutParams(UiKit.dp(this, 34), UiKit.dp(this, 36)));
+        TextView name = UiKit.label(this, "BloodWave", 24, TEXT, 600);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, -2, 1);
+        nlp.leftMargin = UiKit.dp(this, 12);
+        brand.addView(name, nlp);
+        FrameLayout search = iconButton(GlyphView.SEARCH, TEXT, CONTROL, true, 48, 20, "Cari", v -> showSection(S_SEARCH));
+        brand.addView(search, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        View gap1 = new View(this);
+        body.addView(gap1, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 6)));
         HorizontalScrollView moodScroll = new HorizontalScrollView(this);
         moodScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout.LayoutParams mslp = new LinearLayout.LayoutParams(-1, -2);
-        mslp.setMargins(0, UiKit.dp(this, 16), 0, UiKit.dp(this, 4));
-        body.addView(moodScroll, mslp);
+        body.addView(moodScroll, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48)));
         LinearLayout moodRow = new LinearLayout(this);
         moodRow.setOrientation(LinearLayout.HORIZONTAL);
-        moodScroll.addView(moodRow, new HorizontalScrollView.LayoutParams(-2, -2));
-        buildChips(moodRow, new String[]{"Semua", "Senja akustik", "Fokus", "Jazz malam", "Indie lokal"}, moodChips, true);
-        restyleChips(moodChips, moodSelected);
+        moodRow.setGravity(Gravity.CENTER_VERTICAL);
+        moodScroll.addView(moodRow, new HorizontalScrollView.LayoutParams(-2, UiKit.dp(this, 48)));
+        buildMoodChips(moodRow);
+        View gap2 = new View(this);
+        body.addView(gap2, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 9)));
         homeDyn = new LinearLayout(this);
         homeDyn.setOrientation(LinearLayout.VERTICAL);
         body.addView(homeDyn, new LinearLayout.LayoutParams(-1, -2));
         addSection(sc);
     }
 
+    private void buildMoodChips(LinearLayout row) {
+        String[] labels = {"Semua", "Senja akustik", "Fokus", "Jazz malam", "Indie lokal"};
+        int[] widths = {86, 152, 102, 136, 132};
+        int[] kinds = {0, GlyphView.SUNSET, GlyphView.HEADPHONES, GlyphView.MOON, GlyphView.MIC};
+        for (int i = 0; i < labels.length; i++) {
+            final int pos = i;
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            if (i == 0) {
+                chip.setGravity(Gravity.CENTER);
+                TextView t = UiKit.label(this, labels[i], 15, TEXT, 600);
+                t.setSingleLine(true);
+                chip.addView(t, new LinearLayout.LayoutParams(-2, -2));
+            } else {
+                chip.setGravity(Gravity.CENTER_VERTICAL);
+                chip.setPadding(UiKit.dp(this, 14), 0, 0, 0);
+                GlyphView ic = new GlyphView(this, kinds[i], ACCENT);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(UiKit.dp(this, 20), UiKit.dp(this, 20));
+                chip.addView(ic, ilp);
+                TextView t = UiKit.label(this, labels[i], 15, TEXT, 600);
+                t.setSingleLine(true);
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
+                tlp.leftMargin = UiKit.dp(this, 4);
+                chip.addView(t, tlp);
+                moodIcons.add(ic);
+            }
+            chip.setOnClickListener(v -> {
+                moodSelected = pos;
+                restyleMoods();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(UiKit.dp(this, widths[i]), UiKit.dp(this, 40));
+            lp.rightMargin = UiKit.dp(this, 10);
+            row.addView(chip, lp);
+            moodChips.add(chip);
+        }
+        restyleMoods();
+    }
+
+    private void restyleMoods() {
+        for (int i = 0; i < moodChips.size(); i++) {
+            LinearLayout chip = moodChips.get(i);
+            boolean on = i == moodSelected;
+            chip.setBackground(on ? UiKit.rounded(this, RED, 11)
+                : UiKit.roundedStroke(this, SURFACE, 11, LINE, 1));
+            for (int k = 0; k < chip.getChildCount(); k++) {
+                View child = chip.getChildAt(k);
+                if (child instanceof GlyphView) ((GlyphView) child).setGlyphColor(on ? TEXT : ACCENT);
+                else if (child instanceof TextView) ((TextView) child).setTextColor(TEXT);
+            }
+        }
+    }
+
     private void buildSearch() {
-        LinearLayout s = plainSection();
-        TextView heading = UiKit.tv(this, s, "Cari", 34, TEXT);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setPadding(0, UiKit.dp(this, 8), 0, 0);
+        LinearLayout s = new LinearLayout(this);
+        s.setOrientation(LinearLayout.VERTICAL);
+        s.setBackgroundColor(CANVAS);
+        s.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 13), UiKit.dp(this, 20), UiKit.dp(this, 16));
+        TextView heading = UiKit.label(this, "Cari", 34, TEXT, 700);
+        heading.setLayoutParams(new LinearLayout.LayoutParams(-1, UiKit.dp(this, 38)));
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        s.addView(heading);
         buildSearchBar(s);
         buildSearchFilters(s);
-        status = UiKit.tv(this, s, "Cari lagu atau buka file audio.", 14, SECONDARY);
-        status.setPadding(0, UiKit.dp(this, 12), 0, 0);
+        status = UiKit.label(this, "", 14, SECONDARY, 400);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
+        stlp.topMargin = UiKit.dp(this, 8);
+        s.addView(status, stlp);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        searchHeading = UiKit.tv(this, s, "Hasil pencarian", 20, TEXT);
-        searchHeading.setTypeface(Typeface.DEFAULT_BOLD);
-        searchHeading.setPadding(0, UiKit.dp(this, 14), 0, UiKit.dp(this, 6));
+        searchHeading = UiKit.label(this, "Hasil pencarian", 20, TEXT, 700);
+        LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(-1, -2);
+        shlp.topMargin = UiKit.dp(this, 12);
+        shlp.bottomMargin = UiKit.dp(this, 6);
+        s.addView(searchHeading, shlp);
         buildSearchResults(s);
         addSection(s);
     }
@@ -609,51 +777,88 @@ public final class PlayerActivity extends Activity {
     private void buildSearchBar(LinearLayout s) {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52));
-        blp.setMargins(0, UiKit.dp(this, 14), 0, 0);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48));
+        blp.topMargin = UiKit.dp(this, 27);
         s.addView(bar, blp);
+        LinearLayout fieldBox = new LinearLayout(this);
+        fieldBox.setOrientation(LinearLayout.HORIZONTAL);
+        fieldBox.setGravity(Gravity.CENTER_VERTICAL);
+        fieldBox.setBackground(STROKE_CONTROL());
+        bar.addView(fieldBox, new LinearLayout.LayoutParams(0, UiKit.dp(this, 48), 1));
+        GlyphView searchIcon = new GlyphView(this, GlyphView.SEARCH, SECONDARY);
+        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(UiKit.dp(this, 20), UiKit.dp(this, 20));
+        silp.leftMargin = UiKit.dp(this, 18);
+        fieldBox.addView(searchIcon, silp);
         query = new EditText(this);
         query.setSingleLine();
         query.setHint("Cari lagu, artis, atau album");
         query.setHintTextColor(SECONDARY);
         query.setTextColor(TEXT);
         query.setTextSize(16);
-        query.setBackground(UiKit.rounded(this, CONTROL, 26));
-        query.setPadding(UiKit.dp(this, 18), 0, UiKit.dp(this, 8), 0);
+        query.setBackground(null);
+        query.setPadding(UiKit.dp(this, 12), 0, UiKit.dp(this, 8), 0);
         query.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         query.setOnEditorActionListener((v, id, event) -> { search(); return true; });
-        bar.addView(query, new LinearLayout.LayoutParams(0, UiKit.dp(this, 52), 1));
-        Button clearBtn = new Button(this);
-        clearBtn.setText("\u00d7");
-        clearBtn.setTextSize(19);
-        clearBtn.setTextColor(SECONDARY);
-        clearBtn.setAllCaps(false);
-        clearBtn.setBackground(null);
-        clearBtn.setContentDescription("Hapus teks pencarian");
-        clearBtn.setOnClickListener(v -> query.setText(""));
-        bar.addView(clearBtn, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 52)));
-        Button cari = new Button(this);
-        cari.setText("Cari");
-        cari.setTextSize(15);
-        cari.setTypeface(Typeface.DEFAULT_BOLD);
-        cari.setTextColor(0xffffffff);
-        cari.setAllCaps(false);
-        cari.setBackground(UiKit.rounded(this, RED, 26));
+        fieldBox.addView(query, new LinearLayout.LayoutParams(0, UiKit.dp(this, 48), 1));
+        TextView cari = pillLabel("Cari", 15, 0xffffffff, 600, RED, false, 48, 0);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 72), UiKit.dp(this, 48));
+        clp.leftMargin = UiKit.dp(this, 8);
+        cari.setLayoutParams(clp);
         cari.setOnClickListener(v -> search());
-        bar.addView(cari, new LinearLayout.LayoutParams(UiKit.dp(this, 76), UiKit.dp(this, 52)));
+        bar.addView(cari);
+    }
+
+    private GradientDrawable STROKE_CONTROL() {
+        return UiKit.pillStroke(this, CONTROL, LINE, 1);
     }
 
     private void buildSearchFilters(LinearLayout s) {
         HorizontalScrollView filterScroll = new HorizontalScrollView(this);
         filterScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, -2);
-        flp.setMargins(0, UiKit.dp(this, 14), 0, 0);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48));
+        flp.topMargin = UiKit.dp(this, 14);
         s.addView(filterScroll, flp);
         LinearLayout filterRow = new LinearLayout(this);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
-        filterScroll.addView(filterRow, new HorizontalScrollView.LayoutParams(-2, -2));
-        buildChips(filterRow, new String[]{"Semua", "Lagu", "Album", "Playlist", "Artis", "Pengguna"}, searchChips, false);
-        restyleChips(searchChips, searchFilterSelected);
+        filterScroll.addView(filterRow, new HorizontalScrollView.LayoutParams(-2, UiKit.dp(this, 48)));
+        String[] labels = {"Semua", "Lagu", "Album", "Playlist", "Artis", "Pengguna"};
+        int[] widths = {65, 52, 62, 70, 50, 85};
+        for (int i = 0; i < labels.length; i++) {
+            final int pos = i;
+            LinearLayout tab = new LinearLayout(this);
+            tab.setOrientation(LinearLayout.VERTICAL);
+            tab.setGravity(Gravity.CENTER_HORIZONTAL);
+            tab.setClickable(true);
+            TextView t = UiKit.label(this, labels[i], 14, i == 0 ? ACCENT : SECONDARY, i == 0 ? 700 : 500);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 17));
+            tlp.topMargin = UiKit.dp(this, 14);
+            tab.addView(t, tlp);
+            View line = new View(this);
+            line.setBackground(UiKit.rounded(this, ACCENT, 2));
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(UiKit.dp(this, Math.max(24, widths[i] - 16)), UiKit.dp(this, 3));
+            llp.topMargin = UiKit.dp(this, 14);
+            tab.addView(line, llp);
+            line.setVisibility(i == 0 ? View.VISIBLE : View.INVISIBLE);
+            final TextView labelView = t;
+            final View lineView = line;
+            tab.setOnClickListener(v -> {
+                searchFilterSelected = pos;
+                for (int k = 0; k < filterRow.getChildCount(); k++) {
+                    LinearLayout child = (LinearLayout) filterRow.getChildAt(k);
+                    TextView ct = (TextView) child.getChildAt(0);
+                    View cl = child.getChildAt(1);
+                    boolean on = k == pos;
+                    ct.setTextColor(on ? ACCENT : SECONDARY);
+                    ct.setTypeface(UiKit.font(on ? 700 : 500));
+                    cl.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+                }
+            });
+            LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(UiKit.dp(this, widths[i]), UiKit.dp(this, 48));
+            filterRow.addView(tab, tabLp);
+        }
+        View divider = new View(this);
+        divider.setBackgroundColor(LINE);
+        s.addView(divider, new LinearLayout.LayoutParams(-1, 1));
     }
 
     private void buildSearchResults(LinearLayout s) {
@@ -707,105 +912,95 @@ public final class PlayerActivity extends Activity {
         return emptyBox;
     }
 
-    private TextView libEntry(LinearLayout card, String icon, String label, View.OnClickListener action) {
+    private TextView libEntry(LinearLayout card, int iconKind, String label, View.OnClickListener action) {
         LinearLayout r = new LinearLayout(this);
         r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 16), 0);
         r.setOnClickListener(action);
-        card.addView(r, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 62)));
-        TextView ic = new TextView(this);
-        ic.setText(icon);
-        ic.setTextSize(20);
-        ic.setTextColor(ACCENT);
-        ic.setGravity(Gravity.CENTER);
-        r.addView(ic, new LinearLayout.LayoutParams(UiKit.dp(this, 40), -2));
-        TextView lb = new TextView(this);
-        lb.setText(label);
-        lb.setTextSize(16);
-        lb.setTextColor(TEXT);
-        r.addView(lb, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView right = new TextView(this);
-        right.setTextSize(13);
-        right.setTextColor(SECONDARY);
+        card.addView(r, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 72)));
+        GlyphView ic = new GlyphView(this, iconKind, ACCENT);
+        r.addView(ic, new LinearLayout.LayoutParams(UiKit.dp(this, 22), UiKit.dp(this, 22)));
+        TextView lb = UiKit.label(this, label, 16, TEXT, 500);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, -2, 1);
+        llp.leftMargin = UiKit.dp(this, 16);
+        r.addView(lb, llp);
+        TextView right = UiKit.label(this, "", 13, SECONDARY, 400);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2);
-        rlp.setMargins(0, 0, UiKit.dp(this, 8), 0);
+        rlp.rightMargin = UiKit.dp(this, 8);
         r.addView(right, rlp);
-        TextView chev = new TextView(this);
-        chev.setText("\u203a");
-        chev.setTextSize(22);
-        chev.setTextColor(SECONDARY);
-        r.addView(chev, new LinearLayout.LayoutParams(-2, -2));
+        GlyphView chev = new GlyphView(this, GlyphView.CHEV_RIGHT, SECONDARY);
+        r.addView(chev, new LinearLayout.LayoutParams(UiKit.dp(this, 16), UiKit.dp(this, 16)));
         return right;
     }
 
     private void divider(LinearLayout parent) {
         View d = new View(this);
-        d.setBackgroundColor(CONTROL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 1));
-        lp.setMargins(0, UiKit.dp(this, 4), 0, UiKit.dp(this, 4));
+        d.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 1);
+        lp.leftMargin = UiKit.dp(this, 20);
+        lp.rightMargin = UiKit.dp(this, 20);
         parent.addView(d, lp);
     }
 
     private void buildLibrary() {
         ScrollView sc = scrollSection();
-        LinearLayout body = sectionBody(sc);
+        sc.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 13), UiKit.dp(this, 20), UiKit.dp(this, 18));
+        sc.addView(body, new ScrollView.LayoutParams(-1, -2));
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        body.addView(head, new LinearLayout.LayoutParams(-1, -2));
-        TextView h = new TextView(this);
-        h.setText("Pustaka");
-        h.setTextSize(34);
-        h.setTypeface(Typeface.DEFAULT_BOLD);
-        h.setTextColor(TEXT);
+        body.addView(head, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48)));
+        TextView h = UiKit.label(this, "Pustaka", 34, TEXT, 700);
         head.addView(h, new LinearLayout.LayoutParams(0, -2, 1));
-        UiKit.circleButton(this, head, "\u2315", "Cari", v -> showSection(S_SEARCH));
+        FrameLayout searchBtn = iconButton(GlyphView.SEARCH, TEXT, CONTROL, true, 48, 20, "Cari", v -> showSection(S_SEARCH));
+        head.addView(searchBtn, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
         LinearLayout recap = new LinearLayout(this);
         recap.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable rg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xff7a1b2e, 0xff330d18});
-        rg.setCornerRadius(UiKit.dp(this, 20));
+        GradientDrawable rg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xff7a1b2e, 0xff4a1626});
+        rg.setCornerRadius(UiKit.dp(this, 22));
         recap.setBackground(rg);
-        recap.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 18));
+        recap.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 18));
         recap.setOnClickListener(v -> showSection(S_RECAP));
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-        rlp.setMargins(0, UiKit.dp(this, 16), 0, 0);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 155));
+        rlp.topMargin = UiKit.dp(this, 18);
         body.addView(recap, rlp);
-        TextView rt = UiKit.tv(this, recap, "Rekap 2026", 24, 0xffffffff);
-        rt.setTypeface(Typeface.DEFAULT_BOLD);
-        UiKit.tv(this, recap, "Musikmu tahun ini", 14, TEXT).setPadding(0, UiKit.dp(this, 4), 0, 0);
+        TextView rt = UiKit.label(this, "Rekap 2026", 24, 0xffffffff, 700);
+        recap.addView(rt, new LinearLayout.LayoutParams(-1, -2));
+        TextView rs = UiKit.label(this, "Musikmu tahun ini", 14, TEXT, 400);
+        LinearLayout.LayoutParams rslp = new LinearLayout.LayoutParams(-1, -2);
+        rslp.topMargin = UiKit.dp(this, 6);
+        recap.addView(rs, rslp);
+        Space fill = new Space(this);
+        recap.addView(fill, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout recapRow = new LinearLayout(this);
         recapRow.setGravity(Gravity.CENTER_VERTICAL);
-        recapRow.setPadding(0, UiKit.dp(this, 10), 0, 0);
-        recap.addView(recapRow, new LinearLayout.LayoutParams(-1, -2));
-        recapCardSub = new TextView(this);
-        recapCardSub.setTextSize(13);
-        recapCardSub.setTextColor(0xfff3c2cc);
+        recap.addView(recapRow, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 24)));
+        recapCardSub = UiKit.label(this, "", 13, 0xffeeccd2, 400);
         recapRow.addView(recapCardSub, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView chev = new TextView(this);
-        chev.setText("\u203a");
-        chev.setTextSize(26);
-        chev.setTextColor(0xffffffff);
-        recapRow.addView(chev, new LinearLayout.LayoutParams(-2, -2));
+        GlyphView rchev = new GlyphView(this, GlyphView.CHEV_RIGHT, TEXT);
+        recapRow.addView(rchev, new LinearLayout.LayoutParams(UiKit.dp(this, 18), UiKit.dp(this, 18)));
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(UiKit.rounded(this, SURFACE, 20));
-        card.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 8), UiKit.dp(this, 16), UiKit.dp(this, 8));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-        clp.setMargins(0, UiKit.dp(this, 16), 0, 0);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 288));
+        clp.topMargin = UiKit.dp(this, 19);
         body.addView(card, clp);
-        libLikedRight = libEntry(card, "\u2665", "Lagu Disukai", v -> showSection(S_LIKED));
+        libLikedRight = libEntry(card, GlyphView.HEART, "Lagu Disukai", v -> showSection(S_LIKED));
         divider(card);
-        libPlaylistRight = libEntry(card, "\u2630", "Playlist", v -> showSection(S_PLAYLIST));
+        libPlaylistRight = libEntry(card, GlyphView.PLAYLIST, "Playlist", v -> showSection(S_PLAYLIST));
         divider(card);
-        libDeviceRight = libEntry(card, "\u25a2", "Lagu di Perangkat", v -> showSection(S_DEVICE));
+        libDeviceRight = libEntry(card, GlyphView.DEVICE, "Lagu di Perangkat", v -> showSection(S_DEVICE));
         divider(card);
-        libRecentRight = libEntry(card, "\u21ba", "Baru Diputar", v -> showSection(S_RECENT));
+        libRecentRight = libEntry(card, GlyphView.RECENT, "Baru Diputar", v -> showSection(S_RECENT));
         LinearLayout settingsCard = new LinearLayout(this);
         settingsCard.setOrientation(LinearLayout.VERTICAL);
         settingsCard.setBackground(UiKit.rounded(this, SURFACE, 20));
-        settingsCard.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 8), UiKit.dp(this, 16), UiKit.dp(this, 8));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
-        slp.setMargins(0, UiKit.dp(this, 14), 0, 0);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 72));
+        slp.topMargin = UiKit.dp(this, 20);
         body.addView(settingsCard, slp);
-        libEntry(settingsCard, "\u2699", "Pengaturan", v -> showSection(S_SETTINGS));
+        libEntry(settingsCard, GlyphView.SETTINGS, "Pengaturan", v -> showSection(S_SETTINGS));
         addSection(sc);
     }
 
@@ -957,91 +1152,97 @@ public final class PlayerActivity extends Activity {
     }
 
     private void buildPlayer() {
-        ScrollView sc = scrollSection();
+        ScrollView sc = new ScrollView(this);
+        sc.setFillViewport(true);
+        sc.setVerticalScrollBarEnabled(false);
+        sc.setBackgroundColor(CANVAS);
+        sc.setBackground(playerGradient());
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable pg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xff5c1626, CANVAS});
-        body.setBackground(pg);
-        body.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 12), UiKit.dp(this, 20), UiKit.dp(this, 24));
         sc.addView(body, new ScrollView.LayoutParams(-1, -2));
-        buildPlayerTopBar(body);
-        buildPlayerHeader(body);
-        buildPlayerSeek(body);
-        buildPlayerControls(body);
-        buildPlayerShuffleRepeat(body);
-        buildPlayerNextCard(body);
-        addSection(sc);
-    }
-
-    private void buildPlayerTopBar(LinearLayout body) {
-        LinearLayout handleWrap = new LinearLayout(this);
-        handleWrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        body.addView(handleWrap, new LinearLayout.LayoutParams(-1, -2));
         View handle = new View(this);
-        handle.setBackground(UiKit.rounded(this, 0xff8e6a72, 2));
-        handleWrap.addView(handle, new LinearLayout.LayoutParams(UiKit.dp(this, 44), UiKit.dp(this, 4)));
-        LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52));
-        tlp.setMargins(0, UiKit.dp(this, 10), 0, 0);
-        body.addView(top, tlp);
-        UiKit.circleButton(this, top, "\u2304", "Tutup pemutar", v -> showSection(lastTab));
-        TextView heading = new TextView(this);
-        heading.setText("Pemutar");
-        heading.setTextSize(16);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setTextColor(TEXT);
-        heading.setGravity(Gravity.CENTER);
-        top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        UiKit.circleButton(this, top, "\u266a", "Lirik", v -> showSection(S_LYRICS));
-        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48));
-        qlp.setMargins(UiKit.dp(this, 8), 0, 0, 0);
-        Button queueBtn = new Button(this);
-        queueBtn.setText("\u2630");
-        queueBtn.setTextSize(19);
-        queueBtn.setTextColor(TEXT);
-        queueBtn.setAllCaps(false);
-        queueBtn.setBackground(UiKit.circleBg(this, CONTROL));
-        queueBtn.setContentDescription("Antrean");
-        queueBtn.setOnClickListener(v -> showSection(S_QUEUE));
-        top.addView(queueBtn, qlp);
-    }
+        handle.setBackground(UiKit.rounded(this, 0xffffffff, 3));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), Math.max(1, UiKit.dp(this, 5)));
+        hlp.topMargin = UiKit.dp(this, 7);
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        body.addView(handle, hlp);
 
-    private void buildPlayerHeader(LinearLayout body) {
-        playerCover = UiKit.makeCover(this, 44);
-        bindCover(playerCover, null);
-        LinearLayout.LayoutParams cvlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 240));
-        cvlp.setMargins(0, UiKit.dp(this, 18), 0, 0);
+        FrameLayout header = new FrameLayout(this);
+        LinearLayout.LayoutParams hrlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48));
+        hrlp.topMargin = UiKit.dp(this, 6);
+        hrlp.leftMargin = UiKit.dp(this, 17);
+        hrlp.rightMargin = UiKit.dp(this, 17);
+        body.addView(header, hrlp);
+        FrameLayout down = iconButton(GlyphView.CHEV_DOWN, TEXT, CONTROL, true, 48, 18, "Tutup pemutar", v -> showSection(lastTab));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.START | Gravity.CENTER_VERTICAL);
+        header.addView(down, dlp);
+        TextView heading = UiKit.label(this, "Pemutar", 17, TEXT, 600);
+        FrameLayout.LayoutParams hdlp = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        header.addView(heading, hdlp);
+        FrameLayout lyricsBtn = iconButton(GlyphView.LYRICS, TEXT, CONTROL, true, 48, 21, "Lirik", v -> showSection(S_LYRICS));
+        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.END | Gravity.CENTER_VERTICAL);
+        llp.rightMargin = UiKit.dp(this, 56);
+        header.addView(lyricsBtn, llp);
+        FrameLayout queueBtn = iconButton(GlyphView.QUEUE, TEXT, CONTROL, true, 48, 21, "Antrean", v -> showSection(S_QUEUE));
+        FrameLayout.LayoutParams qlp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.END | Gravity.CENTER_VERTICAL);
+        header.addView(queueBtn, qlp);
+
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int coverSize = screenW - UiKit.dp(this, 64);
+        playerCover = UiKit.makeCover(this, 64);
+        bindCover(playerCover, null, 22);
+        LinearLayout.LayoutParams cvlp = new LinearLayout.LayoutParams(coverSize, coverSize);
+        cvlp.topMargin = UiKit.dp(this, 18);
+        cvlp.leftMargin = UiKit.dp(this, 32);
+        cvlp.rightMargin = UiKit.dp(this, 32);
         body.addView(playerCover, cvlp);
+
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(-1, -2);
-        trlp.setMargins(0, UiKit.dp(this, 18), 0, 0);
+        trlp.topMargin = UiKit.dp(this, 25);
+        trlp.leftMargin = UiKit.dp(this, 28);
+        trlp.rightMargin = UiKit.dp(this, 28);
         body.addView(titleRow, trlp);
-        playerTitle = new TextView(this);
-        playerTitle.setText("Belum ada lagu");
-        playerTitle.setTextSize(23);
-        playerTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        playerTitle.setTextColor(TEXT);
-        playerTitle.setMaxLines(2);
+        playerTitle = UiKit.label(this, "Belum ada lagu", 24, TEXT, 700);
+        playerTitle.setMaxLines(1);
         playerTitle.setEllipsize(TextUtils.TruncateAt.END);
         titleRow.addView(playerTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        playerState = new TextView(this);
-        playerState.setTextSize(13);
-        playerState.setTextColor(ACCENT);
-        titleRow.addView(playerState, new LinearLayout.LayoutParams(-2, -2));
-        playerArtist = UiKit.tv(this, body, "", 15, SECONDARY);
-        playerArtist.setPadding(0, UiKit.dp(this, 4), 0, 0);
-    }
+        LinearLayout statusBox = new LinearLayout(this);
+        statusBox.setGravity(Gravity.CENTER_VERTICAL);
+        playerStateWave = new GlyphView(this, GlyphView.WAVE, RED);
+        LinearLayout.LayoutParams swlp = new LinearLayout.LayoutParams(UiKit.dp(this, 18), UiKit.dp(this, 24));
+        statusBox.addView(playerStateWave, swlp);
+        playerState = UiKit.label(this, "", 14, ACCENT, 500);
+        LinearLayout.LayoutParams pslp = new LinearLayout.LayoutParams(-2, -2);
+        pslp.leftMargin = UiKit.dp(this, 6);
+        statusBox.addView(playerState, pslp);
+        titleRow.addView(statusBox, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 24)));
+        playerArtist = UiKit.label(this, "", 16, 0xffe7d6da, 400);
+        playerArtist.setMaxLines(1);
+        playerArtist.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams palp = new LinearLayout.LayoutParams(-1, -2);
+        palp.topMargin = UiKit.dp(this, 7);
+        palp.leftMargin = UiKit.dp(this, 28);
+        palp.rightMargin = UiKit.dp(this, 28);
+        body.addView(playerArtist, palp);
 
-    private void buildPlayerSeek(LinearLayout body) {
         position = new SeekBar(this);
         position.setContentDescription("Posisi lagu");
         position.setEnabled(false);
+        position.setPadding(0, 0, 0, 0);
+        position.setSplitTrack(false);
         if (Build.VERSION.SDK_INT >= 21) {
             position.setProgressTintList(ColorStateList.valueOf(RED));
+            position.setProgressBackgroundTintList(ColorStateList.valueOf(0xff524b4f));
             position.setThumbTintList(ColorStateList.valueOf(RED));
         }
+        try {
+            int pid = getResources().getIdentifier("seek_progress", "drawable", getPackageName());
+            int tid = getResources().getIdentifier("seek_thumb", "drawable", getPackageName());
+            if (pid != 0) position.setProgressDrawable(getResources().getDrawable(pid, getTheme()));
+            if (tid != 0) position.setThumb(getResources().getDrawable(tid, getTheme()));
+        } catch (RuntimeException ignored) { }
         position.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) {}
             @Override public void onStopTrackingTouch(SeekBar bar) {
@@ -1050,243 +1251,342 @@ public final class PlayerActivity extends Activity {
             }
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {}
         });
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 44));
-        slp.setMargins(0, UiKit.dp(this, 10), 0, 0);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 24));
+        slp.topMargin = UiKit.dp(this, 24);
+        slp.leftMargin = UiKit.dp(this, 28);
+        slp.rightMargin = UiKit.dp(this, 28);
         body.addView(position, slp);
         LinearLayout times = new LinearLayout(this);
-        body.addView(times, new LinearLayout.LayoutParams(-1, -2));
-        curTime = new TextView(this);
-        curTime.setText("0:00");
-        curTime.setTextSize(13);
-        curTime.setTextColor(SECONDARY);
+        times.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams tmlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 16));
+        tmlp.leftMargin = UiKit.dp(this, 28);
+        tmlp.rightMargin = UiKit.dp(this, 28);
+        body.addView(times, tmlp);
+        curTime = UiKit.label(this, "0:00", 13, 0xffe3d6da, 500);
         times.addView(curTime, new LinearLayout.LayoutParams(0, -2, 1));
-        durationLabel = new TextView(this);
-        durationLabel.setText("0:00");
-        durationLabel.setTextSize(13);
-        durationLabel.setTextColor(SECONDARY);
+        durationLabel = UiKit.label(this, "0:00", 13, 0xffe3d6da, 500);
         times.addView(durationLabel, new LinearLayout.LayoutParams(-2, -2));
-    }
 
-    private void buildPlayerControls(LinearLayout body) {
         LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
         controls.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams colP = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 80));
-        colP.setMargins(0, UiKit.dp(this, 6), 0, 0);
-        body.addView(controls, colP);
-        Button prev = new Button(this);
-        prev.setText("\u00ab");
-        prev.setTextSize(24);
-        prev.setTextColor(TEXT);
-        prev.setAllCaps(false);
-        prev.setBackground(null);
-        prev.setContentDescription("Sebelumnya");
-        prev.setOnClickListener(v -> prevTrack());
-        controls.addView(prev, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 56)));
-        Button back10 = new Button(this);
-        back10.setText("-10d");
-        back10.setTextSize(13);
-        back10.setTextColor(TEXT);
-        back10.setAllCaps(false);
-        back10.setBackground(null);
+        controls.setPadding(UiKit.dp(this, 36), 0, UiKit.dp(this, 36), 0);
+        LinearLayout.LayoutParams crlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 70));
+        crlp.topMargin = UiKit.dp(this, 25);
+        waveControls = new WaveControls(this, controls, this::waveAction);
+        body.addView(waveControls, crlp);
+        FrameLayout prev = iconButton(GlyphView.PREV, TEXT, 0, false, 48, 26, "Sebelumnya", v -> prevTrack());
+        controls.addView(prev, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 25f));
+        FrameLayout back10 = new FrameLayout(this);
+        GlyphView backGlyph = new GlyphView(this, GlyphView.REWIND, TEXT);
+        backGlyph.setLabel("10");
+        back10.addView(backGlyph, new FrameLayout.LayoutParams(UiKit.dp(this, 22), UiKit.dp(this, 22), Gravity.CENTER));
         back10.setContentDescription("Mundur 10 detik");
         back10.setOnClickListener(v -> seekBy(-10000));
-        controls.addView(back10, new LinearLayout.LayoutParams(UiKit.dp(this, 56), UiKit.dp(this, 56)));
-        toggle = new Button(this);
-        toggle.setText("\u25b6");
-        toggle.setTextSize(24);
-        toggle.setTextColor(0xffffffff);
-        toggle.setAllCaps(false);
-        toggle.setBackground(UiKit.circleBg(this, RED));
-        toggle.setContentDescription("Putar");
-        toggle.setOnClickListener(v -> togglePlay());
-        LinearLayout.LayoutParams tglp = new LinearLayout.LayoutParams(UiKit.dp(this, 72), UiKit.dp(this, 72));
-        tglp.setMargins(UiKit.dp(this, 8), 0, UiKit.dp(this, 8), 0);
-        controls.addView(toggle, tglp);
-        Button fwd10 = new Button(this);
-        fwd10.setText("+10d");
-        fwd10.setTextSize(13);
-        fwd10.setTextColor(TEXT);
-        fwd10.setAllCaps(false);
-        fwd10.setBackground(null);
+        controls.addView(back10, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 14f));
+        FrameLayout play = new FrameLayout(this);
+        play.setBackground(UiKit.circleBg(this, RED));
+        toggleGlyph = new GlyphView(this, GlyphView.PLAY, TEXT);
+        play.addView(toggleGlyph, new FrameLayout.LayoutParams(UiKit.dp(this, 28), UiKit.dp(this, 28), Gravity.CENTER));
+        play.setContentDescription("Putar");
+        play.setOnClickListener(v -> togglePlay());
+        controls.addView(play, new LinearLayout.LayoutParams(UiKit.dp(this, 70), UiKit.dp(this, 70)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 14f));
+        FrameLayout fwd10 = new FrameLayout(this);
+        GlyphView fwdGlyph = new GlyphView(this, GlyphView.FORWARD, TEXT);
+        fwdGlyph.setLabel("10");
+        fwd10.addView(fwdGlyph, new FrameLayout.LayoutParams(UiKit.dp(this, 22), UiKit.dp(this, 22), Gravity.CENTER));
         fwd10.setContentDescription("Maju 10 detik");
         fwd10.setOnClickListener(v -> seekBy(10000));
-        controls.addView(fwd10, new LinearLayout.LayoutParams(UiKit.dp(this, 56), UiKit.dp(this, 56)));
-        Button next = new Button(this);
-        next.setText("\u00bb");
-        next.setTextSize(24);
-        next.setTextColor(TEXT);
-        next.setAllCaps(false);
-        next.setBackground(null);
-        next.setContentDescription("Berikutnya");
-        next.setOnClickListener(v -> next());
-        controls.addView(next, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 56)));
-    }
+        controls.addView(fwd10, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 25f));
+        FrameLayout next = iconButton(GlyphView.NEXT, TEXT, 0, false, 48, 26, "Berikutnya", v -> next());
+        controls.addView(next, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
 
-    private void buildPlayerShuffleRepeat(LinearLayout body) {
-        LinearLayout secondaryRow = new LinearLayout(this);
-        secondaryRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52));
-        srlp.setMargins(0, UiKit.dp(this, 8), 0, 0);
-        body.addView(secondaryRow, srlp);
+        LinearLayout modes = new LinearLayout(this);
+        modes.setGravity(Gravity.CENTER);
+        modes.setPadding(0, UiKit.dp(this, 8), 0, 0);
         shuffleButton = new Button(this);
-        shuffleButton.setText("Acak");
-        shuffleButton.setTextSize(14);
-        shuffleButton.setTextColor(TEXT);
-        shuffleButton.setAllCaps(false);
-        shuffleButton.setBackground(UiKit.rounded(this, CONTROL, 24));
-        shuffleButton.setContentDescription("Acak mati");
-        shuffleButton.setOnClickListener(v -> {
-            shuffleState = !shuffleState;
-            updateShuffleButton();
-        });
-        secondaryRow.addView(shuffleButton, new LinearLayout.LayoutParams(UiKit.dp(this, 118), UiKit.dp(this, 48)));
+        shuffleButton.setTag("player.shuffle");
+        shuffleButton.setOnClickListener(v -> toggleShuffle());
         repeatButton = new Button(this);
-        repeatButton.setText("Ulangi mati");
-        repeatButton.setTextSize(14);
-        repeatButton.setTextColor(TEXT);
-        repeatButton.setAllCaps(false);
-        repeatButton.setBackground(UiKit.rounded(this, CONTROL, 24));
-        repeatButton.setContentDescription("Ulangi mati");
+        repeatButton.setTag("player.repeat");
         repeatButton.setOnClickListener(v -> {
             repeat = !repeat;
-            updateRepeatButton();
+            syncNow();
         });
-        LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(UiKit.dp(this, 132), UiKit.dp(this, 48));
-        rlp2.setMargins(UiKit.dp(this, 10), 0, 0, 0);
-        secondaryRow.addView(repeatButton, rlp2);
-    }
+        for (Button button : new Button[]{shuffleButton, repeatButton}) {
+            button.setAllCaps(false);
+            button.setTextSize(14);
+            button.setBackground(UiKit.rounded(this, CONTROL, 24));
+            button.setMinHeight(UiKit.dp(this, 48));
+        }
+        modes.addView(shuffleButton, new LinearLayout.LayoutParams(UiKit.dp(this, 126), -2));
+        LinearLayout.LayoutParams repeatParams = new LinearLayout.LayoutParams(UiKit.dp(this, 142), -2);
+        repeatParams.leftMargin = UiKit.dp(this, 12);
+        modes.addView(repeatButton, repeatParams);
+        body.addView(modes, new LinearLayout.LayoutParams(-1, -2));
 
-    private void buildPlayerNextCard(LinearLayout body) {
         nextCard = new LinearLayout(this);
         nextCard.setOrientation(LinearLayout.VERTICAL);
-        nextCard.setBackground(UiKit.rounded(this, SURFACE, 16));
-        nextCard.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 14));
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
-        nlp.setMargins(0, UiKit.dp(this, 16), 0, 0);
-        body.addView(nextCard, nlp);
-        LinearLayout nextHead = new LinearLayout(this);
-        nextHead.setGravity(Gravity.CENTER_VERTICAL);
-        nextCard.addView(nextHead, new LinearLayout.LayoutParams(-1, -2));
-        TextView nh = new TextView(this);
-        nh.setText("Berikutnya");
-        nh.setTextSize(16);
-        nh.setTypeface(Typeface.DEFAULT_BOLD);
-        nh.setTextColor(TEXT);
-        nextHead.addView(nh, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView nchev = new TextView(this);
-        nchev.setText("\u2303");
-        nchev.setTextSize(18);
-        nchev.setTextColor(SECONDARY);
-        nextHead.addView(nchev, new LinearLayout.LayoutParams(-2, -2));
+        nextCard.setBackground(UiKit.rounded(this, SURFACE, 20));
+        LinearLayout.LayoutParams nclp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 112));
+        nclp.topMargin = UiKit.dp(this, 23);
+        nclp.leftMargin = UiKit.dp(this, 16);
+        nclp.rightMargin = UiKit.dp(this, 16);
+        body.addView(nextCard, nclp);
+        FrameLayout cardTop = new FrameLayout(this);
+        nextCard.addView(cardTop, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 42)));
+        TextView nh = UiKit.label(this, "Berikutnya", 18, TEXT, 600);
+        FrameLayout.LayoutParams nhlp = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.TOP);
+        nhlp.leftMargin = UiKit.dp(this, 16);
+        nhlp.topMargin = UiKit.dp(this, 12);
+        cardTop.addView(nh, nhlp);
+        FrameLayout expand = iconButton(GlyphView.CHEV_UP, TEXT, 0, false, 48, 20, "Buka antrean", v -> showSection(S_QUEUE));
+        FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.END | Gravity.TOP);
+        elp.topMargin = UiKit.dp(this, 1);
+        elp.rightMargin = UiKit.dp(this, 17);
+        cardTop.addView(expand, elp);
         LinearLayout nextRow = new LinearLayout(this);
         nextRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams nrlp = new LinearLayout.LayoutParams(-1, -2);
-        nrlp.setMargins(0, UiKit.dp(this, 10), 0, 0);
+        nextRow.setPadding(0, 0, 0, 0);
+        nextRow.setBackground(UiKit.rounded(this, SURFACE, 20));
+        LinearLayout.LayoutParams nrlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 64));
+        nrlp.leftMargin = UiKit.dp(this, 16);
+        nrlp.rightMargin = UiKit.dp(this, 16);
         nextCard.addView(nextRow, nrlp);
+        nextNumber = UiKit.label(this, "", 13, MUTED, 500);
+        nextNumber.setGravity(Gravity.CENTER_VERTICAL);
+        nextRow.addView(nextNumber, new LinearLayout.LayoutParams(UiKit.dp(this, 28), UiKit.dp(this, 48)));
         nextCover = UiKit.makeCover(this, 15);
-        LinearLayout.LayoutParams nclp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48));
-        nclp.setMargins(0, 0, UiKit.dp(this, 12), 0);
-        nextRow.addView(nextCover, nclp);
+        bindCover(nextCover, null, 12);
+        nextRow.addView(nextCover, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
         LinearLayout nextCol = new LinearLayout(this);
         nextCol.setOrientation(LinearLayout.VERTICAL);
-        nextRow.addView(nextCol, new LinearLayout.LayoutParams(0, -2, 1));
-        nextTitle = new TextView(this);
-        nextTitle.setTextSize(16);
-        nextTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        nextTitle.setTextColor(TEXT);
+        LinearLayout.LayoutParams ntclp = new LinearLayout.LayoutParams(0, -2, 1);
+        ntclp.leftMargin = UiKit.dp(this, 12);
+        nextRow.addView(nextCol, ntclp);
+        nextTitle = UiKit.label(this, "Tidak ada lagu berikutnya", 17, TEXT, 500);
         nextTitle.setMaxLines(1);
         nextTitle.setEllipsize(TextUtils.TruncateAt.END);
         nextCol.addView(nextTitle, new LinearLayout.LayoutParams(-1, -2));
-        nextArtist = new TextView(this);
-        nextArtist.setTextSize(13);
-        nextArtist.setTextColor(SECONDARY);
+        nextArtist = UiKit.label(this, "", 14, SECONDARY, 400);
         nextArtist.setMaxLines(1);
         nextArtist.setEllipsize(TextUtils.TruncateAt.END);
-        nextCol.addView(nextArtist, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams nartlp = new LinearLayout.LayoutParams(-1, -2);
+        nartlp.topMargin = UiKit.dp(this, 3);
+        nextCol.addView(nextArtist, nartlp);
+        nextDuration = UiKit.label(this, "", 13, SECONDARY, 500);
+        nextDuration.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        nextRow.addView(nextDuration, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        nextRow.setOnClickListener(v -> { if (nextSongIndex >= 0) select(nextSongIndex); });
+        addSection(sc);
+    }
+
+    private GradientDrawable playerGradient() {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xff721f42, 0xff401221, 0xff210f16, 0xff0e0e0e});
+    }
+
+    private SeekBar makeSeek(boolean queueCopy) {
+        SeekBar bar = new SeekBar(this);
+        bar.setContentDescription("Posisi lagu");
+        bar.setEnabled(false);
+        bar.setPadding(0, 0, 0, 0);
+        bar.setSplitTrack(false);
+        if (Build.VERSION.SDK_INT >= 21) {
+            bar.setProgressTintList(ColorStateList.valueOf(RED));
+            bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xff524b4f));
+            bar.setThumbTintList(ColorStateList.valueOf(RED));
+        }
+        try {
+            int pid = getResources().getIdentifier("seek_progress", "drawable", getPackageName());
+            int tid = getResources().getIdentifier("seek_thumb", "drawable", getPackageName());
+            if (pid != 0) bar.setProgressDrawable(getResources().getDrawable(pid, getTheme()));
+            if (tid != 0) bar.setThumb(getResources().getDrawable(tid, getTheme()));
+        } catch (RuntimeException ignored) { }
+        if (queueCopy) {
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onStartTrackingTouch(SeekBar b) {}
+                @Override public void onStopTrackingTouch(SeekBar b) {
+                    if (ready) player.seekTo(b.getProgress());
+                    if (queueTimeCur != null) queueTimeCur.setText(fmt(b.getProgress()));
+                }
+                @Override public void onProgressChanged(SeekBar b, int progress, boolean user) {}
+            });
+        }
+        return bar;
+    }
+
+    private LinearLayout queueSheetRow(int position) {
+        int pos = songAt(position);
+        int number = position + 1;
+        Song song = queue.get(pos);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setLayoutParams(new LinearLayout.LayoutParams(-1, UiKit.dp(this, 69)));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        wrap.addView(row, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 68)));
+        TextView num = UiKit.label(this, String.format(Locale.US, "%02d", number), 13, MUTED, 500);
+        num.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(num, new LinearLayout.LayoutParams(UiKit.dp(this, 28), UiKit.dp(this, 48)));
+        TextView cover = UiKit.makeCover(this, 15);
+        bindCover(cover, song, 12);
+        row.addView(cover, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1);
+        clp.leftMargin = UiKit.dp(this, 12);
+        row.addView(col, clp);
+        TextView title = UiKit.label(this, song.name, 17, pos == index ? ACCENT : TEXT, 500);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        TextView artist = UiKit.label(this, artistLine(song), 14, SECONDARY, 400);
+        artist.setMaxLines(1);
+        artist.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.topMargin = UiKit.dp(this, 3);
+        col.addView(artist, alp);
+        if (!song.duration.isEmpty()) {
+            TextView dur = UiKit.label(this, song.duration, 13, SECONDARY, 500);
+            dur.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            row.addView(dur, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        }
+        View line = new View(this);
+        line.setBackgroundColor(0x1affffff);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, 1);
+        llp.leftMargin = UiKit.dp(this, 88);
+        wrap.addView(line, llp);
+        wrap.setOnClickListener(v -> select(pos));
+        return wrap;
     }
 
     private void buildQueue() {
-        LinearLayout s = plainSection();
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        s.addView(head, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52)));
-        UiKit.circleButton(this, head, "\u2304", "Kembali", v -> showSection(lastTab));
-        TextView heading = new TextView(this);
-        heading.setText("Antrean");
-        heading.setTextSize(16);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setTextColor(TEXT);
-        heading.setGravity(Gravity.CENTER);
-        head.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView badge = new TextView(this);
-        badge.setText("\u2630");
-        badge.setTextSize(19);
-        badge.setTextColor(0xffffffff);
-        badge.setGravity(Gravity.CENTER);
-        badge.setBackground(UiKit.circleBg(this, RED));
-        head.addView(badge, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
-        LinearLayout now = new LinearLayout(this);
-        now.setGravity(Gravity.CENTER_VERTICAL);
-        now.setBackground(UiKit.rounded(this, SURFACE, 16));
-        now.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
-        nlp.setMargins(0, UiKit.dp(this, 14), 0, 0);
-        s.addView(now, nlp);
-        queueCover = UiKit.makeCover(this, 15);
-        LinearLayout.LayoutParams qclp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48));
-        qclp.setMargins(0, 0, UiKit.dp(this, 12), 0);
-        now.addView(queueCover, qclp);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        now.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
-        queueTitle = new TextView(this);
-        queueTitle.setTextSize(16);
-        queueTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        queueTitle.setTextColor(TEXT);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(playerGradient());
+        FrameLayout top = new FrameLayout(this);
+        root.addView(top, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 350)));
+
+        View handle = new View(this);
+        handle.setBackground(UiKit.rounded(this, 0xffffffff, 3));
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), Math.max(1, UiKit.dp(this, 5)),
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        hlp.topMargin = UiKit.dp(this, 7);
+        top.addView(handle, hlp);
+
+        FrameLayout down = iconButton(GlyphView.CHEV_DOWN, TEXT, CONTROL, true, 48, 18, "Tutup antrean", v -> showSection(lastTab));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.START | Gravity.TOP);
+        dlp.leftMargin = UiKit.dp(this, 17);
+        dlp.topMargin = UiKit.dp(this, 18);
+        top.addView(down, dlp);
+        FrameLayout activeQ = iconButton(GlyphView.QUEUE, TEXT, RED, false, 48, 21, "Antrean aktif", v -> showSection(lastTab));
+        FrameLayout.LayoutParams aqlp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.END | Gravity.TOP);
+        aqlp.rightMargin = UiKit.dp(this, 17);
+        aqlp.topMargin = UiKit.dp(this, 18);
+        top.addView(activeQ, aqlp);
+        TextView title = UiKit.label(this, "Antrean", 17, TEXT, 600);
+        FrameLayout.LayoutParams thlp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        thlp.topMargin = UiKit.dp(this, 31);
+        top.addView(title, thlp);
+
+        queueCover = UiKit.makeCover(this, 32);
+        bindCover(queueCover, null, 16);
+        FrameLayout.LayoutParams qclp = new FrameLayout.LayoutParams(UiKit.dp(this, 84), UiKit.dp(this, 84), Gravity.TOP | Gravity.START);
+        qclp.leftMargin = UiKit.dp(this, 22);
+        qclp.topMargin = UiKit.dp(this, 87);
+        top.addView(queueCover, qclp);
+        queueTitle = UiKit.label(this, "Belum ada lagu", 21, TEXT, 700);
         queueTitle.setMaxLines(1);
         queueTitle.setEllipsize(TextUtils.TruncateAt.END);
-        col.addView(queueTitle, new LinearLayout.LayoutParams(-1, -2));
-        queueArtist = new TextView(this);
-        queueArtist.setTextSize(13);
-        queueArtist.setTextColor(SECONDARY);
+        FrameLayout.LayoutParams qtlp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.START);
+        qtlp.leftMargin = UiKit.dp(this, 121);
+        qtlp.rightMargin = UiKit.dp(this, 20);
+        qtlp.topMargin = UiKit.dp(this, 104);
+        top.addView(queueTitle, qtlp);
+        queueArtist = UiKit.label(this, "", 16, 0xffe7d6da, 400);
         queueArtist.setMaxLines(1);
         queueArtist.setEllipsize(TextUtils.TruncateAt.END);
-        col.addView(queueArtist, new LinearLayout.LayoutParams(-1, -2));
-        queueState = new TextView(this);
-        queueState.setTextSize(13);
-        queueState.setTextColor(ACCENT);
-        now.addView(queueState, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout countRow = new LinearLayout(this);
-        countRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams crlp = new LinearLayout.LayoutParams(-1, -2);
-        crlp.setMargins(0, UiKit.dp(this, 18), 0, UiKit.dp(this, 6));
-        s.addView(countRow, crlp);
-        TextView dh = new TextView(this);
-        dh.setText("Daftar putar");
-        dh.setTextSize(20);
-        dh.setTypeface(Typeface.DEFAULT_BOLD);
-        dh.setTextColor(TEXT);
-        countRow.addView(dh, new LinearLayout.LayoutParams(0, -2, 1));
-        queueCount = new TextView(this);
-        queueCount.setTextSize(13);
-        queueCount.setTextColor(SECONDARY);
-        countRow.addView(queueCount, new LinearLayout.LayoutParams(-2, -2));
-        ListView list = new ListView(this);
-        queueRows = new SongRows(true);
-        list.setAdapter(queueRows);
-        list.setDivider(null);
-        list.setBackgroundColor(CANVAS);
-        list.setOnItemClickListener((parent, item, i, id) -> select(i));
-        s.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView empty = new TextView(this);
-        empty.setText("Antrean kosong");
-        empty.setTextSize(15);
-        empty.setTextColor(SECONDARY);
-        empty.setGravity(Gravity.CENTER);
-        empty.setPadding(0, UiKit.dp(this, 48), 0, 0);
-        s.addView(empty, new LinearLayout.LayoutParams(-1, -2));
-        list.setEmptyView(empty);
-        addSection(s);
+        FrameLayout.LayoutParams qalp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.START);
+        qalp.leftMargin = UiKit.dp(this, 121);
+        qalp.rightMargin = UiKit.dp(this, 20);
+        qalp.topMargin = UiKit.dp(this, 135);
+        top.addView(queueArtist, qalp);
+
+        queueSeek = makeSeek(true);
+        FrameLayout.LayoutParams qslp = new FrameLayout.LayoutParams(-1, UiKit.dp(this, 24));
+        qslp.leftMargin = UiKit.dp(this, 28);
+        qslp.rightMargin = UiKit.dp(this, 28);
+        qslp.topMargin = UiKit.dp(this, 190);
+        top.addView(queueSeek, qslp);
+        LinearLayout times = new LinearLayout(this);
+        times.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout.LayoutParams qtlp2 = new FrameLayout.LayoutParams(-1, UiKit.dp(this, 16));
+        qtlp2.leftMargin = UiKit.dp(this, 28);
+        qtlp2.rightMargin = UiKit.dp(this, 28);
+        qtlp2.topMargin = UiKit.dp(this, 214);
+        top.addView(times, qtlp2);
+        queueTimeCur = UiKit.label(this, "0:00", 13, 0xffe3d6da, 500);
+        times.addView(queueTimeCur, new LinearLayout.LayoutParams(0, -2, 1));
+        queueTimeDur = UiKit.label(this, "0:00", 13, 0xffe3d6da, 500);
+        times.addView(queueTimeDur, new LinearLayout.LayoutParams(-2, -2));
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setPadding(UiKit.dp(this, 36), 0, UiKit.dp(this, 36), 0);
+        FrameLayout.LayoutParams qcrlp = new FrameLayout.LayoutParams(-1, UiKit.dp(this, 70));
+        qcrlp.topMargin = UiKit.dp(this, 255);
+        top.addView(controls, qcrlp);
+        FrameLayout prev = iconButton(GlyphView.PREV, TEXT, 0, false, 48, 26, "Sebelumnya", v -> prevTrack());
+        controls.addView(prev, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 25f));
+        FrameLayout back10 = new FrameLayout(this);
+        GlyphView bg1 = new GlyphView(this, GlyphView.REWIND, TEXT);
+        bg1.setLabel("10");
+        back10.addView(bg1, new FrameLayout.LayoutParams(UiKit.dp(this, 22), UiKit.dp(this, 22), Gravity.CENTER));
+        back10.setContentDescription("Mundur 10 detik");
+        back10.setOnClickListener(v -> seekBy(-10000));
+        controls.addView(back10, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 14f));
+        FrameLayout play = new FrameLayout(this);
+        play.setBackground(UiKit.circleBg(this, RED));
+        queueToggleGlyph = new GlyphView(this, GlyphView.PLAY, TEXT);
+        play.addView(queueToggleGlyph, new FrameLayout.LayoutParams(UiKit.dp(this, 28), UiKit.dp(this, 28), Gravity.CENTER));
+        play.setContentDescription("Putar");
+        play.setOnClickListener(v -> togglePlay());
+        controls.addView(play, new LinearLayout.LayoutParams(UiKit.dp(this, 70), UiKit.dp(this, 70)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 14f));
+        FrameLayout fwd10 = new FrameLayout(this);
+        GlyphView fg1 = new GlyphView(this, GlyphView.FORWARD, TEXT);
+        fg1.setLabel("10");
+        fwd10.addView(fg1, new FrameLayout.LayoutParams(UiKit.dp(this, 22), UiKit.dp(this, 22), Gravity.CENTER));
+        fwd10.setContentDescription("Maju 10 detik");
+        fwd10.setOnClickListener(v -> seekBy(10000));
+        controls.addView(fwd10, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        controls.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 25f));
+        FrameLayout next = iconButton(GlyphView.NEXT, TEXT, 0, false, 48, 26, "Berikutnya", v -> next());
+        controls.addView(next, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+
+        FrameLayout sheet = new FrameLayout(this);
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(BAR);
+        sheetBg.setCornerRadii(new float[]{UiKit.dpF(this, 30), UiKit.dpF(this, 30), UiKit.dpF(this, 30), UiKit.dpF(this, 30), 0, 0, 0, 0});
+        sheet.setBackground(sheetBg);
+        root.addView(sheet, new LinearLayout.LayoutParams(-1, 0, 1));
+        ScrollView sheetScroll = new ScrollView(this);
+        sheetScroll.setVerticalScrollBarEnabled(false);
+        sheet.addView(sheetScroll, new FrameLayout.LayoutParams(-1, -1));
+        queueSheetDyn = new LinearLayout(this);
+        queueSheetDyn.setOrientation(LinearLayout.VERTICAL);
+        queueSheetDyn.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 24));
+        sheetScroll.addView(queueSheetDyn, new ScrollView.LayoutParams(-1, -2));
+        addSection(root);
     }
 
     private void buildLyrics() {
@@ -1296,7 +1596,7 @@ public final class PlayerActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
         s.addView(head, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52)));
-        UiKit.circleButton(this, head, "\u2039", "Kembali", v -> showSection(S_PLAYER));
+        UiKit.circleButton(this, head, "\u2039", "Kembali", v -> openPlayer());
         TextView heading = new TextView(this);
         heading.setText("Lirik");
         heading.setTextSize(16);
@@ -1354,88 +1654,75 @@ public final class PlayerActivity extends Activity {
     }
 
     private View buildMiniPlayer() {
-        LinearLayout mini = new LinearLayout(this);
-        mini.setOrientation(LinearLayout.VERTICAL);
-        mini.setBackground(UiKit.rounded(this, 0xff302429, 20));
-        mini.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 4));
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        mini.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout mini = new FrameLayout(this);
+        mini.setBackground(UiKit.roundedStroke(this, MINI_BG, 20, LINE, 1));
         miniCover = UiKit.makeCover(this, 15);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48));
-        clp.setMargins(0, 0, UiKit.dp(this, 10), 0);
-        row.addView(miniCover, clp);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
-        title = new TextView(this);
-        title.setText("Belum ada lagu");
-        title.setTextSize(16);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(TEXT);
+        bindCover(miniCover, null, 12);
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.TOP | Gravity.START);
+        clp.leftMargin = UiKit.dp(this, 8);
+        clp.topMargin = UiKit.dp(this, 8);
+        mini.addView(miniCover, clp);
+        title = UiKit.label(this, "Belum ada lagu", 16, TEXT, 600);
         title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        col.addView(title, new LinearLayout.LayoutParams(-1, -2));
-        miniArtist = new TextView(this);
-        miniArtist.setTextSize(14);
-        miniArtist.setTextColor(SECONDARY);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.START);
+        tlp.leftMargin = UiKit.dp(this, 66);
+        tlp.rightMargin = UiKit.dp(this, 150);
+        tlp.topMargin = UiKit.dp(this, 10);
+        mini.addView(title, tlp);
+        miniArtist = UiKit.label(this, "Ketuk untuk memutar", 14, SECONDARY, 400);
         miniArtist.setMaxLines(1);
         miniArtist.setEllipsize(TextUtils.TruncateAt.END);
-        col.addView(miniArtist, new LinearLayout.LayoutParams(-1, -2));
-        Button prev = new Button(this);
-        prev.setText("\u00ab");
-        prev.setTextSize(22);
-        prev.setTextColor(TEXT);
-        prev.setAllCaps(false);
-        prev.setBackground(null);
-        prev.setContentDescription("Sebelumnya");
-        prev.setOnClickListener(v -> prevTrack());
-        row.addView(prev, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
-        miniToggle = new Button(this);
-        miniToggle.setText("\u25b6");
-        miniToggle.setTextSize(19);
-        miniToggle.setTextColor(TEXT);
-        miniToggle.setAllCaps(false);
-        miniToggle.setBackground(null);
-        miniToggle.setContentDescription("Putar");
-        miniToggle.setOnClickListener(v -> togglePlay());
-        row.addView(miniToggle, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
-        Button next = new Button(this);
-        next.setText("\u00bb");
-        next.setTextSize(22);
-        next.setTextColor(TEXT);
-        next.setAllCaps(false);
-        next.setBackground(null);
-        next.setContentDescription("Berikutnya");
-        next.setOnClickListener(v -> next());
-        row.addView(next, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
-        miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        miniProgress.setMax(1000);
-        miniProgress.setProgress(0);
-        miniProgress.setFocusable(false);
-        if (Build.VERSION.SDK_INT >= 21) {
-            miniProgress.setProgressTintList(ColorStateList.valueOf(RED));
-            miniProgress.setIndeterminateTintList(null);
-        }
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 3));
-        plp.setMargins(UiKit.dp(this, 12), UiKit.dp(this, 4), UiKit.dp(this, 12), 0);
-        mini.addView(miniProgress, plp);
-        mini.setOnClickListener(v -> showSection(S_PLAYER));
+        FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.START);
+        alp.leftMargin = UiKit.dp(this, 66);
+        alp.rightMargin = UiKit.dp(this, 150);
+        alp.topMargin = UiKit.dp(this, 33);
+        mini.addView(miniArtist, alp);
+        FrameLayout track = new FrameLayout(this);
+        track.setBackground(UiKit.rounded(this, 0x26ffffff, 2));
+        miniProgressFill = new View(this);
+        miniProgressFill.setBackground(UiKit.pill(this, RED));
+        track.addView(miniProgressFill, new FrameLayout.LayoutParams(0, -1));
+        FrameLayout.LayoutParams trlp = new FrameLayout.LayoutParams(-1, Math.max(1, UiKit.dp(this, 3)));
+        trlp.leftMargin = UiKit.dp(this, 20);
+        trlp.rightMargin = UiKit.dp(this, 20);
+        trlp.topMargin = UiKit.dp(this, 59);
+        mini.addView(track, trlp);
+        FrameLayout prev = iconButton(GlyphView.PREV, TEXT, 0, false, 48, 26, "Sebelumnya", v -> prevTrack());
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.TOP | Gravity.END);
+        plp.rightMargin = UiKit.dp(this, 102);
+        plp.topMargin = UiKit.dp(this, 8);
+        mini.addView(prev, plp);
+        FrameLayout pause = new FrameLayout(this);
+        miniToggleGlyph = new GlyphView(this, GlyphView.PLAY, TEXT);
+        pause.addView(miniToggleGlyph, new FrameLayout.LayoutParams(UiKit.dp(this, 26), UiKit.dp(this, 26), Gravity.CENTER));
+        pause.setContentDescription("Putar");
+        pause.setOnClickListener(v -> togglePlay());
+        FrameLayout.LayoutParams pl2 = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.TOP | Gravity.END);
+        pl2.rightMargin = UiKit.dp(this, 54);
+        pl2.topMargin = UiKit.dp(this, 8);
+        mini.addView(pause, pl2);
+        FrameLayout next = iconButton(GlyphView.NEXT, TEXT, 0, false, 48, 26, "Berikutnya", v -> next());
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48), Gravity.TOP | Gravity.END);
+        nlp.rightMargin = UiKit.dp(this, 6);
+        nlp.topMargin = UiKit.dp(this, 8);
+        mini.addView(next, nlp);
+        mini.setOnClickListener(v -> openPlayer());
         return mini;
     }
 
     private View buildTabBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackground(UiKit.rounded(this, 0xff252427, 33));
+        bar.setBackground(UiKit.roundedStroke(this, TAB_BG, 33, LINE, 1));
         bar.setPadding(UiKit.dp(this, 5), UiKit.dp(this, 5), UiKit.dp(this, 5), UiKit.dp(this, 5));
-        addTab(bar, 0, "\u2302", "Beranda", S_HOME);
-        addTab(bar, 1, "\u2315", "Cari", S_SEARCH);
-        addTab(bar, 2, "\u2630", "Pustaka", S_LIBRARY);
+        addTab(bar, 0, GlyphView.HOME, "Beranda", S_HOME);
+        addTab(bar, 1, GlyphView.SEARCH, "Cari", S_SEARCH);
+        addTab(bar, 2, GlyphView.LIBRARY, "Pustaka", S_LIBRARY);
         return bar;
     }
 
-    private void addTab(LinearLayout bar, int slot, String icon, String labelText, final int target) {
+    private void addTab(LinearLayout bar, int slot, int icon, String labelText, final int target) {
         LinearLayout tab = new LinearLayout(this);
         tab.setOrientation(LinearLayout.VERTICAL);
         tab.setGravity(Gravity.CENTER);
@@ -1444,16 +1731,13 @@ public final class PlayerActivity extends Activity {
         tab.setContentDescription(labelText);
         tab.setOnClickListener(v -> showSection(target));
         bar.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
-        TextView ic = new TextView(this);
-        ic.setText(icon);
-        ic.setTextSize(18);
-        ic.setGravity(Gravity.CENTER);
-        tab.addView(ic, new LinearLayout.LayoutParams(-1, -2));
-        TextView lb = new TextView(this);
-        lb.setText(labelText);
-        lb.setTextSize(12);
+        GlyphView ic = new GlyphView(this, icon, TEXT);
+        tab.addView(ic, new LinearLayout.LayoutParams(UiKit.dp(this, 20), UiKit.dp(this, 20)));
+        TextView lb = UiKit.label(this, labelText, 12, TEXT, 500);
         lb.setGravity(Gravity.CENTER);
-        tab.addView(lb, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
+        llp.topMargin = UiKit.dp(this, 4);
+        tab.addView(lb, llp);
         tabRoots[slot] = tab;
         tabIcons[slot] = ic;
         tabLabels[slot] = lb;
@@ -1471,9 +1755,12 @@ public final class PlayerActivity extends Activity {
         for (int i = 0; i < 3; i++) {
             if (tabRoots[i] == null) continue;
             boolean on = i == active;
-            tabRoots[i].setBackground(on ? UiKit.rounded(this, 0xff48252E, 28) : null);
-            tabIcons[i].setTextColor(on ? ACCENT : SECONDARY);
-            tabLabels[i].setTextColor(on ? ACCENT : SECONDARY);
+            tabRoots[i].setBackground(on ? UiKit.rounded(this, TAB_ACTIVE, 28) : null);
+            tabIcons[i].setKind(i == 0 ? (on ? GlyphView.HOME : GlyphView.HOME_OUTLINE) : (i == 1 ? GlyphView.SEARCH : GlyphView.LIBRARY));
+            tabIcons[i].setGlyphColor(on ? ACCENT : TEXT);
+            tabLabels[i].setTextColor(on ? ACCENT : TEXT);
+            tabLabels[i].setTypeface(UiKit.font(on ? 600 : 500));
+            tabRoots[i].setSelected(on);
         }
     }
 
@@ -1486,29 +1773,81 @@ public final class PlayerActivity extends Activity {
         boolean chrome = s != S_PLAYER && s != S_QUEUE && s != S_LYRICS;
         if (miniPlayer != null) miniPlayer.setVisibility(chrome ? View.VISIBLE : View.GONE);
         if (tabBar != null) tabBar.setVisibility(chrome ? View.VISIBLE : View.GONE);
+        if (s == S_QUEUE) rebuildQueueSheet();
         refreshTabs();
+    }
+
+    private void rebuildQueueSheet() {
+        if (queueSheetDyn == null) return;
+        queueSheetDyn.removeAllViews();
+        if (queue.isEmpty()) {
+            TextView empty = UiKit.label(this, "Antrean kosong", 17, SECONDARY, 500);
+            queueSheetDyn.addView(empty);
+            return;
+        }
+        int cur = queuePosition();
+        boolean anyPrev = cur > 0;
+        boolean anyNext = cur + 1 < queue.size();
+        if (!anyPrev && !anyNext) {
+            TextView empty = UiKit.label(this, "Tidak ada lagu lain di antrean.", 15, SECONDARY, 400);
+            queueSheetDyn.addView(empty);
+            return;
+        }
+        if (anyPrev) {
+            TextView h = UiKit.label(this, "Sebelumnya", 22, TEXT, 700);
+            LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+            hlp.bottomMargin = UiKit.dp(this, 12);
+            queueSheetDyn.addView(h, hlp);
+            for (int i = 0; i < cur; i++) queueSheetDyn.addView(queueSheetRow(i));
+        }
+        if (anyNext) {
+            if (anyPrev) {
+                View gap = new View(this);
+                LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 28));
+                queueSheetDyn.addView(gap, glp);
+            }
+            TextView h = UiKit.label(this, "Berikutnya", 22, TEXT, 700);
+            LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+            hlp.bottomMargin = UiKit.dp(this, 12);
+            queueSheetDyn.addView(h, hlp);
+            for (int i = cur + 1; i < queue.size(); i++) queueSheetDyn.addView(queueSheetRow(i));
+        }
     }
 
     private void syncPlayButtons() {
         boolean playing = playingNow();
-        if (toggle != null) {
-            toggle.setText(playing ? "\u275a\u275a" : "\u25b6");
-            toggle.setContentDescription(playing ? "Jeda" : "Putar");
+        if (waveControls != null) waveControls.setPlaying(playing);
+        int glyph = playing ? GlyphView.PAUSE : GlyphView.PLAY;
+        String cd = playing ? "Jeda" : "Putar";
+        if (toggleGlyph != null) {
+            toggleGlyph.setKind(glyph);
+            ((View) toggleGlyph.getParent()).setContentDescription(cd);
         }
-        if (miniToggle != null) {
-            miniToggle.setText(playing ? "\u275a\u275a" : "\u25b6");
-            miniToggle.setContentDescription(playing ? "Jeda" : "Putar");
+        if (queueToggleGlyph != null) {
+            queueToggleGlyph.setKind(glyph);
+            ((View) queueToggleGlyph.getParent()).setContentDescription(cd);
+        }
+        if (miniToggleGlyph != null) {
+            miniToggleGlyph.setKind(glyph);
+            ((View) miniToggleGlyph.getParent()).setContentDescription(cd);
         }
     }
 
     private void updateShuffleButton() {
         if (shuffleButton == null) return;
-        shuffleButton.setTextColor(shuffleState ? ACCENT : TEXT);
-        shuffleButton.setContentDescription(shuffleState ? "Acak aktif" : "Acak mati");
+        boolean active = shuffledOrder != null;
+        shuffleButton.setSelected(active);
+        shuffleButton.setText(active ? "Acak aktif" : "Acak mati");
+        shuffleButton.setTextColor(active ? ACCENT : TEXT);
+        if (playlistShuffle != null) {
+            playlistShuffle.setSelected(active);
+            playlistShuffle.setTextColor(active ? ACCENT : TEXT);
+        }
     }
 
     private void updateRepeatButton() {
         if (repeatButton == null) return;
+        repeatButton.setSelected(repeat);
         repeatButton.setText(repeat ? "Ulangi semua" : "Ulangi mati");
         repeatButton.setTextColor(repeat ? ACCENT : TEXT);
         repeatButton.setContentDescription(repeat ? "Ulangi semua aktif" : "Ulangi mati");
@@ -1517,45 +1856,126 @@ public final class PlayerActivity extends Activity {
     private void syncNow() {
         Song cur = index >= 0 && index < queue.size() ? queue.get(index) : null;
         String heading = cur == null ? (queue.isEmpty() ? "Belum ada lagu" : "Pilih lagu") : cur.name;
+        boolean playing = playingNow();
         if (title != null) title.setText(heading);
         if (miniArtist != null) miniArtist.setText(cur == null ? "Ketuk untuk memutar" : artistLine(cur));
-        bindCover(miniCover, cur);
+        bindCover(miniCover, cur, 12);
         if (playerTitle != null) playerTitle.setText(heading);
         if (playerArtist != null) playerArtist.setText(cur == null ? "Pilih lagu dari Beranda atau Cari" : sourceLine(cur));
-        bindCover(playerCover, cur);
+        bindCover(playerCover, cur, 22);
         if (playerState != null) {
-            boolean playing = playingNow();
-            playerState.setText(playing ? "\u266a Diputar" : (ready ? "Jeda" : (cur != null ? "Memuat\u2026" : "")));
+            playerState.setText(playing ? "Diputar" : (ready ? "Jeda" : (cur != null ? "Memuat\u2026" : "")));
         }
-        bindCover(queueCover, cur);
+        if (playerStateWave != null) playerStateWave.setVisibility(playing ? View.VISIBLE : View.GONE);
+        bindCover(queueCover, cur, 16);
         if (queueTitle != null) queueTitle.setText(heading);
         if (queueArtist != null) queueArtist.setText(cur == null ? "Belum ada lagu" : sourceLine(cur));
-        if (queueState != null) queueState.setText(playingNow() ? "Diputar" : (ready ? "Jeda" : ""));
+        if (queueState != null) queueState.setText(playing ? "Diputar" : (ready ? "Jeda" : ""));
         bindCover(lyricsCover, cur);
         if (lyricsTitle != null) lyricsTitle.setText(heading);
         if (lyricsArtist != null) lyricsArtist.setText(cur == null ? "Belum ada lagu" : artistLine(cur));
-        if (lyricsWave != null) lyricsWave.setVisibility(playingNow() ? View.VISIBLE : View.GONE);
-        int nextIndex = index + 1;
-        if (nextIndex >= 0 && nextIndex < queue.size()) {
-            final int ni = nextIndex;
-            Song nxt = queue.get(ni);
+        if (lyricsWave != null) lyricsWave.setVisibility(playing ? View.VISIBLE : View.GONE);
+        int nextPos = nextPosition();
+        if (nextPos >= 0) {
+            int nextIndex = songAt(nextPos);
+            nextSongIndex = nextIndex;
+            Song nxt = queue.get(nextIndex);
             if (nextTitle != null) nextTitle.setText(nxt.name);
             if (nextArtist != null) nextArtist.setText(artistLine(nxt));
-            bindCover(nextCover, nxt);
-            if (nextCard != null) nextCard.setOnClickListener(v -> select(ni));
+            if (nextNumber != null) nextNumber.setText(String.format(Locale.US, "%02d", nextPos + 1));
+            if (nextDuration != null) nextDuration.setText(nxt.duration);
+            bindCover(nextCover, nxt, 12);
         } else {
+            nextSongIndex = -1;
             if (nextTitle != null) nextTitle.setText("Tidak ada lagu berikutnya");
             if (nextArtist != null) nextArtist.setText(index >= 0 ? "Antrean selesai" : "Pilih lagu untuk melihat berikutnya");
-            bindCover(nextCover, null);
-            if (nextCard != null) nextCard.setOnClickListener(null);
+            if (nextNumber != null) nextNumber.setText("");
+            if (nextDuration != null) nextDuration.setText("");
+            bindCover(nextCover, null, 12);
         }
         if (ready && player != null) {
-            if (curTime != null) curTime.setText(fmt(player.getCurrentPosition()));
-            if (durationLabel != null && player.getDuration() > 0) durationLabel.setText(fmt(player.getDuration()));
+            int pos = player.getCurrentPosition();
+            int dur = player.getDuration();
+            if (curTime != null) curTime.setText(fmt(pos));
+            if (durationLabel != null && dur > 0) durationLabel.setText(fmt(dur));
+            if (queueSeek != null) {
+                queueSeek.setMax(Math.max(1, dur));
+                queueSeek.setProgress(pos);
+            }
+            if (queueTimeCur != null) queueTimeCur.setText(fmt(pos));
+            if (queueTimeDur != null) queueTimeDur.setText(fmt(Math.max(0, dur)));
         }
         syncPlayButtons();
         updateShuffleButton();
         updateRepeatButton();
+        rebuildQueueSheet();
+    }
+
+    private LinearLayout buildHomeCard(int pos, Song song, boolean active) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setOnClickListener(v -> select(pos));
+        int cw = UiKit.dp(this, 166);
+        FrameLayout coverBox = new FrameLayout(this);
+        card.addView(coverBox, new LinearLayout.LayoutParams(cw, cw));
+        TextView cover = UiKit.makeCover(this, 32);
+        bindCover(cover, song, 12);
+        coverBox.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        if (active) {
+            FrameLayout badge = new FrameLayout(this);
+            badge.setBackground(UiKit.circleBg(this, 0xd60e0e0e));
+            GlyphView wave = new GlyphView(this, GlyphView.WAVE, TEXT);
+            badge.addView(wave, new FrameLayout.LayoutParams(UiKit.dp(this, 20), UiKit.dp(this, 22), Gravity.CENTER));
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(UiKit.dp(this, 38), UiKit.dp(this, 38),
+                Gravity.TOP | Gravity.END);
+            blp.topMargin = UiKit.dp(this, 10);
+            blp.rightMargin = UiKit.dp(this, 12);
+            coverBox.addView(badge, blp);
+        }
+        TextView title = UiKit.label(this, song.name, 14, active ? ACCENT : TEXT, 600);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(cw, -2);
+        tlp.topMargin = UiKit.dp(this, 9);
+        card.addView(title, tlp);
+        TextView artist = UiKit.label(this, artistLine(song), 14, SECONDARY, 400);
+        artist.setMaxLines(1);
+        artist.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(cw, -2);
+        alp.topMargin = UiKit.dp(this, 7);
+        card.addView(artist, alp);
+        return card;
+    }
+
+    private LinearLayout buildQuickRow(int pos, Song song, boolean active) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(-1, UiKit.dp(this, 60)));
+        row.setOnClickListener(v -> select(pos));
+        TextView cover = UiKit.makeCover(this, 15);
+        bindCover(cover, song, 7);
+        row.addView(cover, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1);
+        clp.leftMargin = UiKit.dp(this, 14);
+        row.addView(col, clp);
+        TextView title = UiKit.label(this, song.name, 16, active ? ACCENT : TEXT, 600);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        String detail = artistLine(song) + (song.duration.isEmpty() ? "" : "  \u00b7  " + song.duration);
+        TextView sub = UiKit.label(this, detail, 14, SECONDARY, 400);
+        sub.setMaxLines(1);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = UiKit.dp(this, 4);
+        col.addView(sub, slp);
+        FrameLayout menu = iconButton(GlyphView.DOTS, SECONDARY, 0, false, 40, 18,
+            "Opsi lainnya untuk " + song.name, v -> showCollectionMenu(v));
+        row.addView(menu, new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 48)));
+        return row;
     }
 
     private void rebuildHome() {
@@ -1565,45 +1985,49 @@ public final class PlayerActivity extends Activity {
             emptyState(homeDyn, "Belum ada lagu", "Cari lagu atau buka file audio untuk mulai mendengarkan.");
             return;
         }
-        headingRow(homeDyn, "Dengarkan lagi", "Antrean \u203a", v -> showSection(S_QUEUE));
-        HorizontalScrollView hsv = new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        homeDyn.addView(hsv, new LinearLayout.LayoutParams(-1, -2));
+        headingRow(homeDyn, "Dengarkan lagi", "Antrean", v -> showSection(S_QUEUE));
+        View gap = new View(this);
+        homeDyn.addView(gap, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 3)));
+        HorizontalScrollView cardScroll = new HorizontalScrollView(this);
+        cardScroll.setHorizontalScrollBarEnabled(false);
+        homeDyn.addView(cardScroll, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 216)));
         LinearLayout cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.HORIZONTAL);
-        hsv.addView(cards, new HorizontalScrollView.LayoutParams(-2, -2));
+        cardScroll.addView(cards, new HorizontalScrollView.LayoutParams(-2, -2));
         for (int i = 0; i < queue.size(); i++) {
-            final int pos = i;
-            Song song = queue.get(i);
-            boolean active = i == index;
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setOnClickListener(v -> select(pos));
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 152), -2);
-            clp.setMargins(0, 0, UiKit.dp(this, 14), 0);
+            LinearLayout card = buildHomeCard(i, queue.get(i), i == index);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 166), -2);
+            if (i < queue.size() - 1) clp.rightMargin = UiKit.dp(this, 13);
             cards.addView(card, clp);
-            TextView cover = UiKit.makeCover(this, 32);
-            bindCover(cover, song);
-            card.addView(cover, new LinearLayout.LayoutParams(UiKit.dp(this, 150), UiKit.dp(this, 150)));
-            TextView name = new TextView(this);
-            name.setText(song.name);
-            name.setTextSize(16);
-            name.setTypeface(Typeface.DEFAULT_BOLD);
-            name.setTextColor(active ? ACCENT : TEXT);
-            name.setMaxLines(1);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            name.setPadding(0, UiKit.dp(this, 10), 0, 0);
-            card.addView(name, new LinearLayout.LayoutParams(-1, -2));
-            TextView artist = new TextView(this);
-            artist.setText(artistLine(song));
-            artist.setTextSize(13);
-            artist.setTextColor(SECONDARY);
-            artist.setMaxLines(1);
-            artist.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(artist, new LinearLayout.LayoutParams(-1, -2));
         }
-        headingRow(homeDyn, "Pilihan cepat", "Cari lagu \u203a", v -> showSection(S_SEARCH));
-        for (int i = 0; i < queue.size(); i++) songRow(homeDyn, i, 0, true, true);
+        View gap2 = new View(this);
+        homeDyn.addView(gap2, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 19)));
+        headingRow(homeDyn, "Pilihan cepat", "Cari lagu", v -> showSection(S_SEARCH));
+        View gap3 = new View(this);
+        homeDyn.addView(gap3, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 3)));
+        HorizontalScrollView quickScroll = new HorizontalScrollView(this);
+        quickScroll.setHorizontalScrollBarEnabled(false);
+        homeDyn.addView(quickScroll, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 192)));
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+        quickScroll.addView(cols, new HorizontalScrollView.LayoutParams(-2, UiKit.dp(this, 192)));
+        int colWidth = getResources().getDisplayMetrics().widthPixels - UiKit.dp(this, 40);
+        int columns = (queue.size() + 2) / 3;
+        for (int c = 0; c < columns; c++) {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(colWidth, UiKit.dp(this, 192));
+            if (c < columns - 1) colLp.rightMargin = UiKit.dp(this, 20);
+            cols.addView(col, colLp);
+            for (int k = 0; k < 3; k++) {
+                int ix = c * 3 + k;
+                if (ix >= queue.size()) break;
+                LinearLayout row = buildQuickRow(ix, queue.get(ix), ix == index);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 60));
+                if (k > 0) rlp.topMargin = UiKit.dp(this, 6);
+                col.addView(row, rlp);
+            }
+        }
     }
 
     private void rebuildDevice() {
@@ -1749,6 +2173,7 @@ public final class PlayerActivity extends Activity {
     private void rebuildPlaylist() {
         if (playlistDyn == null) return;
         playlistDyn.removeAllViews();
+        playlistShuffle = null;
         if (queue.isEmpty()) {
             emptyState(playlistDyn, "Playlist kosong", "Antreanmu kosong. Cari lagu atau buka file untuk membuat playlist.");
             return;
@@ -1768,18 +2193,17 @@ public final class PlayerActivity extends Activity {
         play.setTextColor(0xffffffff);
         play.setAllCaps(false);
         play.setBackground(UiKit.rounded(this, RED, 26));
-        play.setOnClickListener(v -> select(0));
+        play.setOnClickListener(v -> select(songAt(0)));
         actions.addView(play, new LinearLayout.LayoutParams(0, UiKit.dp(this, 52), 1));
-        Button acak = new Button(this);
-        acak.setText("Acak");
-        acak.setTextSize(15);
-        acak.setTextColor(TEXT);
-        acak.setAllCaps(false);
-        acak.setBackground(UiKit.rounded(this, CONTROL, 26));
-        acak.setOnClickListener(v -> { shuffleState = !shuffleState; updateShuffleButton(); });
+        playlistShuffle = new Button(this);
+        playlistShuffle.setText("Acak");
+        playlistShuffle.setTextSize(15);
+        playlistShuffle.setAllCaps(false);
+        playlistShuffle.setBackground(UiKit.rounded(this, CONTROL, 26));
+        playlistShuffle.setOnClickListener(v -> toggleShuffle());
         LinearLayout.LayoutParams acalp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 52), 1);
         acalp.setMargins(UiKit.dp(this, 12), 0, 0, 0);
-        actions.addView(acak, acalp);
+        actions.addView(playlistShuffle, acalp);
         TextView listHeading = UiKit.tv(this, playlistDyn, "Daftar putar", 20, TEXT);
         listHeading.setTypeface(Typeface.DEFAULT_BOLD);
         listHeading.setPadding(0, UiKit.dp(this, 20), 0, UiKit.dp(this, 8));
@@ -1851,6 +2275,7 @@ public final class PlayerActivity extends Activity {
         queue.clear();
         queue.addAll(songs);
         index = -1;
+        if (shuffledOrder != null) shuffleQueue();
         artistDetail = null;
         albumDetail = null;
         if (title != null) title.setText("Pilih lagu");
@@ -1957,13 +2382,22 @@ public final class PlayerActivity extends Activity {
     }
 
     private void next() {
-        int i = Catalog.next(index, queue.size(), repeat);
-        if (i >= 0) select(i);
+        int pos = nextPosition();
+        if (pos >= 0) select(songAt(pos));
         else if (index >= 0) {
             clear();
             if (status != null) status.setText("Antrean selesai");
             syncNow();
         }
+    }
+
+    private void updateMiniProgress(int pos, int dur) {
+        if (miniProgressFill == null) return;
+        View parent = (View) miniProgressFill.getParent();
+        int w = parent != null ? parent.getWidth() : 0;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) miniProgressFill.getLayoutParams();
+        lp.width = dur > 0 ? Math.max(0, Math.min(w, (int) (w * (long) pos / dur))) : 0;
+        miniProgressFill.setLayoutParams(lp);
     }
 
     private final Runnable update = new Runnable() {
@@ -1974,9 +2408,13 @@ public final class PlayerActivity extends Activity {
                 position.setProgress(pos);
                 if (curTime != null) curTime.setText(fmt(pos));
                 if (durationLabel != null && player.getDuration() > 0) durationLabel.setText(fmt(player.getDuration()));
-                if (miniProgress != null && position.getMax() > 0) {
-                    miniProgress.setProgress((int) (pos * 1000L / position.getMax()));
+                updateMiniProgress(pos, Math.max(1, player.getDuration()));
+                if (queueSeek != null) {
+                    queueSeek.setMax(Math.max(1, player.getDuration()));
+                    queueSeek.setProgress(pos);
                 }
+                if (queueTimeCur != null) queueTimeCur.setText(fmt(pos));
+                if (queueTimeDur != null) queueTimeDur.setText(fmt(Math.max(0, player.getDuration())));
             }
             main.postDelayed(this, 400);
         }
@@ -2019,7 +2457,10 @@ public final class PlayerActivity extends Activity {
         }
         if (curTime != null) curTime.setText("0:00");
         if (durationLabel != null) durationLabel.setText("0:00");
-        if (miniProgress != null) miniProgress.setProgress(0);
+        updateMiniProgress(0, 1);
+        if (queueSeek != null) queueSeek.setProgress(0);
+        if (queueTimeCur != null) queueTimeCur.setText("0:00");
+        if (queueTimeDur != null) queueTimeDur.setText("0:00");
         syncPlayButtons();
     }
 

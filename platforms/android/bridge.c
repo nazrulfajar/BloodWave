@@ -2,6 +2,16 @@
 #include <stdlib.h>
 #include "bloodwave.h"
 
+// Register only the optional renderer. Catalog and audio remain available if
+// this device cannot create a BloodView.
+JNIEXPORT jboolean JNICALL
+Java_com_nazrulfajar_bloodwave_WaveControls_registerView(JNIEnv *env, jclass cls) {
+    (void)cls;
+    JavaVM *vm = NULL;
+    if ((*env)->GetJavaVM(env, &vm) != JNI_OK) return JNI_FALSE;
+    return bw_register_view((uint64_t)(uintptr_t)vm) == JNI_VERSION_1_6;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_nazrulfajar_bloodwave_Catalog_transform(JNIEnv *env, jclass cls, jint op, jbyteArray input) {
     (void)cls;

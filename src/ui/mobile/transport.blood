@@ -1,0 +1,32 @@
+namespace bloodwave
+
+// The media player lives in the host. Action is consumed once by the same
+// event that delivered the click; the subsequent state update comes from it.
+@derive(Copy)
+struct WavePlayer {
+    playing: bool = false
+    action: u32 = 0u32
+}
+
+fn wave_draw(s: WavePlayer, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let compact = v.width() < 304.0
+    let width = if compact { 160.0 } else { 304.0 }
+    v.col("transport", ui.Box { h: .Fill, style: st.canvas_bg, align: .Center, justify: .Center }) { mut v =>
+        v.col("buttons", ui.Box { w: .Fixed(width), h: .Fixed(48.0) }) { mut v =>
+            bw_player_controls(mut v, st, s.playing, false, compact)
+        }
+    }
+}
+
+fn wave_on(mut s: WavePlayer, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.action = match msg {
+        .Prev => 1u32,
+        .SeekBack => 2u32,
+        .PlayPause => 3u32,
+        .SeekFwd => 4u32,
+        .Next => 5u32,
+        _ => 0u32,
+    }
+    move cmds
+}

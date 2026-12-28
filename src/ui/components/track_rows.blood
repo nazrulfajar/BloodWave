@@ -1,0 +1,64 @@
+namespace bloodwave
+
+fn bw_track_pick_label(title: str) -> str {
+    "Putar ${title}"
+}
+
+fn bw_track_menu_label(title: str) -> str {
+    "Menu ${title}"
+}
+
+fn bw_track_meta(mut v: ui.View<Msg>, gap: f32, title_h: f32, detail_h: f32, detail_key: str, title_st: ui.StyleId, detail_st: ui.StyleId, title: str, detail: str) {
+    v.col("meta", ui.Box { gap: gap }) { mut v =>
+        v.text_box("title", title, .Fill, .Fixed(title_h), title_st)
+        v.text_box(detail_key, detail, .Fill, .Fixed(detail_h), detail_st)
+    }
+}
+
+fn bw_track_row(mut v: ui.View<Msg>, st: DesignStyles, ix: u64, tr: bloodwave.track.Track, current: bool) {
+    v.row_ix(ix, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center }) { mut v =>
+        v.on_click(Msg.TrackPicked(ix))
+        v.describe_click_label(bw_track_pick_label(tr.title))
+        v.text_box("num", bw_num2(ix + 1), .Fixed(28.0), .Fixed(18.0), if current { st.txt_accent13 } else { st.txt_muted13 })
+        bw_cover(mut v, "cover", tr.title, 40.0, 24.0, st.cover_sm, st.letter_sm)
+        bw_track_meta(mut v, 2.0, 20.0, 18.0, "artist", if current { st.txt_card_on } else { st.txt_card }, st.txt_muted14, tr.title, tr.artist)
+        if current {
+            v.text_box("playing", "Diputar", .Fixed(64.0), .Fixed(18.0), st.txt_accent14)
+        }
+        v.text_box("dur", bloodwave.track.fmt_ms(tr.duration_ms), .Fixed(48.0), .Fixed(18.0), st.txt_muted13)
+    }
+}
+
+fn bw_quick_row(mut v: ui.View<Msg>, st: DesignStyles, ix: u64, tr: bloodwave.track.Track, current: bool) {
+    v.row_ix(ix, ui.Box { h: .Fixed(60.0), gap: 14.0, align: .Center }) { mut v =>
+        v.row("hit", ui.Box { w: .Fill, h: .Fixed(60.0), gap: 14.0, align: .Center }) { mut v =>
+            bw_cover(mut v, "cover", tr.title, 48.0, 26.0, st.cover_xs, st.letter_sm)
+            bw_track_meta(mut v, 4.0, 20.0, 18.0, "detail", if current { st.txt_card_on } else { st.txt_card }, st.txt_muted14, tr.title, "${tr.artist}  ·  ${bloodwave.track.fmt_ms(tr.duration_ms)}")
+        }
+        v.on_click(Msg.TrackPicked(ix))
+        v.describe_click_label(bw_track_pick_label(tr.title))
+        v.col("menuhit", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            bw_icon_sized(mut v, "dots", BwIcon.Dots, 4.0, 18.0, bw_muted())
+        }
+        v.on_click(Msg.TrackMenu(ix))
+        v.describe_click_label(bw_track_menu_label(tr.title))
+    }
+}
+
+fn bw_queue_row(mut v: ui.View<Msg>, st: DesignStyles, ix: u64, tr: bloodwave.track.Track) {
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Fixed(74.0), gap: 0.0 }) { mut v =>
+        v.row("hit", ui.Box { h: .Fixed(73.0), gap: 0.0, align: .Center }) { mut v =>
+            v.on_click(Msg.TrackPicked(ix))
+            v.describe_click_label(bw_track_pick_label(tr.title))
+            v.text_box("num", bw_num2(ix + 1), .Fixed(28.0), .Fixed(16.0), st.txt_nav_muted)
+            v.col("coverbox", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                bw_cover(mut v, "cover", tr.title, 48.0, 26.0, st.cover_sm, st.letter_sm)
+            }
+            v.spacer("cgap", .Fixed(12.0), .Fixed(1.0))
+            bw_track_meta(mut v, 6.0, 18.0, 17.0, "artist", st.txt_white15, st.txt_muted14, tr.title, tr.artist)
+        }
+        v.row("sep", ui.Box { h: .Fixed(1.0), pad: ui.Insets { left: 88.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
+        }
+    }
+}

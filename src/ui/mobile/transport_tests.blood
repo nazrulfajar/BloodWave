@@ -1,0 +1,22 @@
+namespace bloodwave
+
+test "mobile transport maps visible actions and keeps playback host owned" {
+    let widths: Vec<f32> = [288.0, 304.0, 412.0]
+    for i in 0..widths.len() {
+        let player = WavePlayer { playing: true }
+        let scene = ui.Scene.open<Msg>(256, widths[i], 70.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(player, mut shell, ui.OutlineText {}, wave_draw)
+        let controls = ui.key("transport").child("buttons").child("controls")
+        scene.input_with(mut player, .Activate { id: controls.child("prev") }, wave_draw, wave_on)
+        assert player.action == 1u32
+        scene.input_with(mut player, .Activate { id: controls.child("back10") }, wave_draw, wave_on)
+        assert player.action == (if i == 0 { 1u32 } else { 2u32 })
+        scene.input_with(mut player, .Activate { id: controls.child("play") }, wave_draw, wave_on)
+        assert player.action == 3u32 && player.playing
+        scene.input_with(mut player, .Activate { id: controls.child("fwd10") }, wave_draw, wave_on)
+        assert player.action == (if i == 0 { 3u32 } else { 4u32 })
+        scene.input_with(mut player, .Activate { id: controls.child("next") }, wave_draw, wave_on)
+        assert player.action == 5u32
+    }
+}
