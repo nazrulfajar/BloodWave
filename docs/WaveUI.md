@@ -1,8 +1,9 @@
 # WaveUI di BloodWave
 
 WaveUI adalah kumpulan komponen internal di atas `pkg/ui` Blood 0.0.25. Desktop
-memakai Beranda, kartu, baris lagu, kontrol pemutar, dan sakelar bersama. Android
-dan iOS masih menampilkan Views dan UIKit. Keduanya belum menjalankan layar Blood.
+memakai Beranda, kartu, baris lagu, kontrol pemutar, dan sakelar bersama. Pada layar
+pemutar penuh Android dan iOS, kontrol transport yang sama dirender oleh Blood
+melalui Vulkan dan Metal. Beranda dan layar mobile lain masih memakai Views dan UIKit.
 
 ## Menambah komponen
 
@@ -48,12 +49,24 @@ tetap dan kontrol lengkap.
 - CI Linux menyalin `src/waveui`, `src/ui` dan `track.blood` ke paket uji
   `scripts/ci/waveui/package.blood`. `blood test` di paket ini mendeteksi
   ketergantungan ke desktop. `ui.FakeShell` menguji aksi menu dan lagu tanpa GPU.
-- Paket mobile mengikutsertakan `src/waveui/layout` beserta tesnya. CI
-  menjalankan tes paket di runner sebelum kompilasi silang. Ini belum menguji
-  rendering di perangkat.
-- Untuk menghubungkan tampilan mobile, uji satu baris dengan
-  [BloodView di Android](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/android/README.md)
-  dan [Surface di iOS](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/ios/surface.blood).
-  Validasi lifecycle, sentuhan, fokus, skala teks, pembaca layar dan perubahan
-  ukuran sebelum mengganti layar native. Pertahankan pemutar dan pemilih
-  berkas milik sistem selama migrasi.
+- CI menguji paket inti mobile lebih dahulu. Setelah itu `stage_ui_host` memeriksa
+  SHA-256 arsip Blood yang dipin, menyalin host dan lisensi MIT, lalu memilih
+  manifest dan ekspor di `platforms/mobile/waveui/` sesuai target. Build library
+  menargetkan paket `bloodwave` agar ABI katalog dan ekspor UI sama-sama tersedia.
+- Android memakai `BloodView` di dalam `WaveControls`. Registrasi JNI terjadi
+  saat kontrol dibuat. iOS memasang `BloodSurface` dari `BloodViewController.m`
+  sebagai anak pengendali pemutar. Kedua host mempertahankan kontrol native
+  sampai renderer menerima frame pertama. Android memakai kontrol native saat
+  eksplorasi sentuh aktif pada saat pembuatan kontrol.
+- `src/ui/mobile/transport.blood` meneruskan status pemutaran ke
+  `bw_player_controls`. Lebar di bawah 304 satuan logis memakai mode ringkas.
+  MediaPlayer dan AVPlayer tetap memiliki sesi audio. Event 265 dengan
+  `a=0/1` memberi tahu Blood kapan ikon putar/jeda harus berubah.
+- Khusus strip ini, tanpa editor teks, bit 16–23 jawaban event memuat satu aksi
+  (1 sebelumnya, 2 mundur 10 detik, 3 putar/jeda, 4 maju 10 detik, 5 berikutnya).
+  Host memberi tanda bit 24 setelah presentasi frame tanpa drop. Patch di
+  `scripts/ci/waveui/` menghapus bit tambahan sebelum host memproses
+  keyboard. Jangan gunakan protokol ini untuk kolom teks.
+- Tes headless memeriksa kelima aksi. Tes emulator Android dan simulator iOS
+  membuka pemutar dan mewajibkan frame WaveUI serta kemajuan audio. Tes itu
+  belum mengukur latensi sentuhan atau performa perangkat fisik.

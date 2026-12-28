@@ -11,6 +11,8 @@ import org.bloodlang.ui.BloodView;
 public final class WaveControls extends FrameLayout {
     static final int ACTION_PREV = 1, ACTION_BACK = 2, ACTION_TOGGLE = 3,
             ACTION_FORWARD = 4, ACTION_NEXT = 5;
+    private static native boolean registerView();
+    private static boolean registered;
     private final BloodView blood;
     private final View fallback;
     private boolean playing, ready;
@@ -43,8 +45,9 @@ public final class WaveControls extends FrameLayout {
         AccessibilityManager access = context.getSystemService(AccessibilityManager.class);
         if (access != null && access.isTouchExplorationEnabled()) return null;
         try {
-            System.loadLibrary("bloodwave");
-            return new BloodView(context);
+            System.loadLibrary("bw_jni");
+            if (!registered) registered = registerView();
+            return registered ? new BloodView(context) : null;
         } catch (LinkageError | RuntimeException failure) {
             android.util.Log.w("WaveUI", "Using native playback controls", failure);
             return null;

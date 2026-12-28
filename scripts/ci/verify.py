@@ -129,6 +129,9 @@ def stage_ui_host(root, platform):
                 continue
             sdk.extract(member, vendor, filter="data")
 
+    if platform == "android":
+        run(sys.executable, "scripts/ci/waveui/android_host.py",
+            vendor / "ui/android/java/org/bloodlang/ui/BloodView.java")
     source = root / "src"
     shutil.copytree("src/ui", source / "ui")
     shutil.copytree("src/waveui", source / "waveui", dirs_exist_ok=True)
@@ -163,7 +166,7 @@ def build_mobile(target):
     exports = ["bw_version_code", "bw_active_line", "bw_mobile", "bw_next"]
     exports.extend(f"blood_{platform}_{fn}" for fn in ("open", "close", "event", "snapshot"))
     if not ios:
-        exports.append("JNI_OnLoad")
+        exports.append("bw_register_view")
     for symbol in exports:
         name = "_" + symbol if ios else symbol
         if not re.search(rf"\bT\s+{name}$", symbols, re.MULTILINE) or symbol not in declarations:

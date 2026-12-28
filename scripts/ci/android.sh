@@ -23,7 +23,6 @@ if [[ ! -f "$blood_java/BloodView.java" ]]; then
   echo "Staged BloodView.java missing at $blood_java/BloodView.java" >&2
   exit 1
 fi
-python3 scripts/ci/waveui/android_host.py "$blood_java/BloodView.java"
 javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$work/classes" "$app"/*.java "$blood_java"/*.java
 jar cf "$work/app.jar" -C "$work/classes" .
 "$tools/d8" --min-api 28 --lib "$sdk" --output "$base/dex" "$work/app.jar"

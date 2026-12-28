@@ -8,7 +8,7 @@ Package {
         Dep { name: "ui.android", source: .Blood, allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["bw_*", "blood_android_*", "JNI_OnLoad"]
+        symbols: ["bw_*", "blood_android_*"]
         common: Link {
             c_sources: [
                 "vendor/ui/android/host/native_activity.c",

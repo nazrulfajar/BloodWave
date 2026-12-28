@@ -34,3 +34,28 @@ for anchor, replacement in [
         raise SystemExit(f"Unexpected Android Blood host: {anchor}")
     src = src.replace(anchor, replacement)
 path.write_text(src)
+
+# A tick can be idle or dropped. Report readiness only after Vulkan accepted
+# a visible frame for this view, then consume the signal in its event reply.
+host = path.parents[4] / "host"
+for name, patches in [
+    ("native_activity.c", [
+        ("bool                        retry;", "bool retry, wavePresented;"),
+        ("s->retry = dropped_after != dropped_before;",
+         "s->retry = dropped_after != dropped_before;\n"
+         "            s->wavePresented = !s->retry && !offscreen;"),
+    ]),
+    ("view_jni.inc", [
+        ("if (s->retry) flags |= BLOOD_ANDROID_REQ_WANTS_FRAME;",
+         """if (s->retry) flags |= BLOOD_ANDROID_REQ_WANTS_FRAME;
+        if (s->wavePresented) flags |= (1u << 24);
+        s->wavePresented = false;"""),
+    ]),
+]:
+    file = host / name
+    src = file.read_text()
+    for anchor, replacement in patches:
+        if src.count(anchor) != 1:
+            raise SystemExit(f"Unexpected Android renderer: {anchor}")
+        src = src.replace(anchor, replacement)
+    file.write_text(src)

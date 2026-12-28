@@ -3,7 +3,7 @@
 /// `WavePlayer`/`wave_draw`/`wave_on`; never compiled from this directory.
 /// ABI: AndroidApp.h -- `[u8]`/`mut [u8]` lower to (ptr, size_t), bool to 0/1.
 /// Return flags reuse the editor-budget bits (no keyboard here): bits 16..=23 carry
-/// `player.action` (1..=5), bit 24 marks a rendered EV_TICK. Kind 265 (EV_EXTERNAL)
+/// `player.action` (1..=5), the host sets bit 24 after presentation. Kind 265 (EV_EXTERNAL)
 /// with a=0/1 is the native player's authoritative playing state.
 namespace bloodwave
 
@@ -17,9 +17,8 @@ priv struct Host {
     player: WavePlayer
 }
 
-@export("JNI_OnLoad")
-pub fn jni_on_load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
-    let _ = reserved
+@export("bw_register_view")
+pub fn bw_register_view(vm: u64) -> i32 needs { Bridge } {
     Bridge.register(vm)
 }
 
@@ -55,7 +54,6 @@ pub fn blood_android_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, no
         let flags: u32 = h.surface.requests(0u32, false)
         if act >= 1u32 && act <= 5u32 { flags = flags | (act << 16) }
         h.player.action = 0u32
-        if kind == ui.engine.EV_TICK { flags = flags | (1u32 << 24) }
         flags
     }) {
         .Some(flags) => flags,

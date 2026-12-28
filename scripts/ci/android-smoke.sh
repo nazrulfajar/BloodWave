@@ -19,5 +19,9 @@ adb install "$RUNNER_TEMP/bw-android/tests/signed.apk"
 adb shell am instrument -w "$pkg.tests/$pkg.PlaybackTest" | tee "$RUNNER_TEMP/playback.txt"
 if ! grep -F "playback=passed" "$RUNNER_TEMP/playback.txt"; then
   adb logcat -b crash -d
+  adb logcat -d -s WaveUI BloodAndroid AndroidRuntime
+  adb shell pm list features | grep -i vulkan || true
   exit 1
 fi
+
+grep -F "waveui=passed" "$RUNNER_TEMP/playback.txt"
