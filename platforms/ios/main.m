@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <stdlib.h>
 #import "Catalog.h"
+#import "WaveControls.h"
 
 static UIColor *BWHex(NSString *hex) {
     unsigned long v = strtol(hex.UTF8String, NULL, 16);
@@ -28,6 +29,7 @@ static const NSInteger BWSectionLyrics = 9;
 @end
 
 @implementation PlayerController {
+    WaveControls *_waveControls;
     UITableView *_list;
     UILabel *_status, *_titleLabel;
     UIButton *_toggle;
@@ -267,6 +269,7 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (void)syncPlayControl:(BOOL)playing {
+    _waveControls.playing = playing;
     UIImage *image = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"
       withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:28
                                                   weight:UIImageSymbolWeightBold]];
@@ -1548,9 +1551,26 @@ static const NSInteger BWSectionLyrics = 9;
         [nextTap.trailingAnchor constraintEqualToAnchor:nextCard.trailingAnchor],
         [nextTap.bottomAnchor constraintEqualToAnchor:nextCard.bottomAnchor]
     ]];
+    __weak PlayerController *owner = self;
+    _waveControls = [[WaveControls alloc] initWithFallback:controls action:^(NSInteger action) {
+        PlayerController *player = owner;
+        if (!player || player->_section != BWSectionPlayer) return;
+        switch (action) {
+            case 1: [player previous]; break;
+            case 2: [player back10]; break;
+            case 3: [player toggle]; break;
+            case 4: [player forward10]; break;
+            case 5: [player next]; break;
+        }
+    }];
+    [self addChildViewController:_waveControls];
+    UIView *transport = _waveControls.view;
+    transport.translatesAutoresizingMaskIntoConstraints = NO;
+    [transport.heightAnchor constraintEqualToConstant:70].active = YES;
     UIStackView *playerStack = [self verticalStack:@[playerHeader, coverWrapper, playerTitleRow, _playerArtist,
-                                                     _position, timeRow, controls, secondaryRow, modeLabel, nextCard] spacing:12];
+                                                     _position, timeRow, transport, secondaryRow, modeLabel, nextCard] spacing:12];
     [_playerSection addSubview:playerStack];
+    [_waveControls didMoveToParentViewController:self];
     [NSLayoutConstraint activateConstraints:@[
         [playerStack.topAnchor constraintEqualToAnchor:_playerSection.contentLayoutGuide.topAnchor constant:12],
         [playerStack.bottomAnchor constraintEqualToAnchor:_playerSection.contentLayoutGuide.bottomAnchor constant:-16],
@@ -1670,6 +1690,7 @@ static const NSInteger BWSectionLyrics = 9;
     NSString *tracks = [[NSString alloc] initWithData:parsed encoding:NSUTF8StringEncoding];
     if (!self.view.window || !fixture || ![tracks containsString:@"abc"] || bw_next(0, 2, false) != 1) abort();
     [self replace:@[@{@"file": fixture, @"title": @"Fixture"}]];
+    [self showSection:BWSectionPlayer];
     [self selectSongAtIndex:0];
 }
 #endif
@@ -1861,6 +1882,8 @@ static const NSInteger BWSectionLyrics = 9;
     }
 #if TARGET_OS_SIMULATOR
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--smoke"] && CMTimeGetSeconds(time) > 0.2) {
+        if (!_waveControls.ready) return;
+        puts("BloodWave WaveUI frame OK");
         puts("BloodWave playback OK");
         fflush(stdout);
         exit(0);

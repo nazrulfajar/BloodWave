@@ -1,0 +1,71 @@
+/// Android BloodView host for the Wave player controls (Blood 0.0.25 `ui.android`).
+/// Staged as `src/ui_host.blood` (namespace `bloodwave`) alongside the common
+/// `WavePlayer`/`wave_draw`/`wave_on`; never compiled from this directory.
+/// ABI: AndroidApp.h -- `[u8]`/`mut [u8]` lower to (ptr, size_t), bool to 0/1.
+/// Return flags reuse the editor-budget bits (no keyboard here): bits 16..=23 carry
+/// `player.action` (1..=5), bit 24 marks a rendered EV_TICK. Kind 265 (EV_EXTERNAL)
+/// with a=0/1 is the native player's authoritative playing state.
+namespace bloodwave
+
+extern service Bridge {
+    fn register(vm: u64) -> i32 = "blood_android_register_view";
+}
+
+/// One retained BloodView: the Android surface plus the player model it draws/routes.
+priv struct Host {
+    surface: ui.android.Surface<Msg>
+    player: WavePlayer
+}
+
+@export("JNI_OnLoad")
+pub fn jni_on_load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
+    let _ = reserved
+    Bridge.register(vm)
+}
+
+@export("blood_android_open")
+pub fn blood_android_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let surface = ui.android.Surface.new<Msg>(256u64, .Dark)
+    std.hot.box_new<Host>(Host { surface: move surface, player: WavePlayer {} })
+}
+
+@export("blood_android_close")
+pub fn blood_android_close(handle: u64) -> bool {
+    std.hot.try_box_drop<Host>(handle)
+}
+
+@export("blood_android_event")
+pub fn blood_android_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost } {
+    let _ = text
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    match std.hot.try_with_box_mut<Host, u32>(handle, |mut h: Host| -> u32 {
+        if kind == 265u32 && (a == 0i32 || a == 1i32) {
+            h.player.playing = a == 1i32
+            h.surface.inner.window.invalidate()
+        } else {
+            let pref = if reduce_motion { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+            h.surface.inner.window.prefer(pref)
+            ui.android.route_with(mut h.surface.inner.window, mut h.player, ev, wave_draw, wave_on)
+            if kind == ui.engine.EV_TICK {
+                h.surface.frame_with(h.player, handle, wave_draw)
+            }
+        }
+        let act = h.player.action
+        let flags: u32 = h.surface.requests(0u32, false)
+        if act >= 1u32 && act <= 5u32 { flags = flags | (act << 16) }
+        h.player.action = 0u32
+        if kind == ui.engine.EV_TICK { flags = flags | (1u32 << 24) }
+        flags
+    }) {
+        .Some(flags) => flags,
+        .None => 0u32,
+    }
+}
+
+@export("blood_android_snapshot")
+pub fn blood_android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0
+}

@@ -19,6 +19,24 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class PlayerActivity extends Activity {
+    private WaveControls waveControls;
+
+    private void waveAction(int action) {
+        if (section != S_PLAYER || isFinishing() || isDestroyed()) return;
+        switch (action) {
+            case WaveControls.ACTION_PREV: prevTrack(); break;
+            case WaveControls.ACTION_BACK: seekBy(-10000); break;
+            case WaveControls.ACTION_TOGGLE: togglePlay(); break;
+            case WaveControls.ACTION_FORWARD: seekBy(10000); break;
+            case WaveControls.ACTION_NEXT: next(); break;
+        }
+    }
+
+    WaveControls openPlayer() {
+        showSection(S_PLAYER);
+        return waveControls;
+    }
+
     private static final int CANVAS = UiKit.CANVAS;
     private static final int BAR = UiKit.BAR;
     private static final int SURFACE = UiKit.SURFACE;
@@ -1072,7 +1090,8 @@ public final class PlayerActivity extends Activity {
         controls.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams colP = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 80));
         colP.setMargins(0, UiKit.dp(this, 6), 0, 0);
-        body.addView(controls, colP);
+        waveControls = new WaveControls(this, controls, this::waveAction);
+        body.addView(waveControls, colP);
         Button prev = new Button(this);
         prev.setText("\u00ab");
         prev.setTextSize(24);
@@ -1296,7 +1315,7 @@ public final class PlayerActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
         s.addView(head, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52)));
-        UiKit.circleButton(this, head, "\u2039", "Kembali", v -> showSection(S_PLAYER));
+        UiKit.circleButton(this, head, "\u2039", "Kembali", v -> openPlayer());
         TextView heading = new TextView(this);
         heading.setText("Lirik");
         heading.setTextSize(16);
@@ -1420,7 +1439,7 @@ public final class PlayerActivity extends Activity {
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 3));
         plp.setMargins(UiKit.dp(this, 12), UiKit.dp(this, 4), UiKit.dp(this, 12), 0);
         mini.addView(miniProgress, plp);
-        mini.setOnClickListener(v -> showSection(S_PLAYER));
+        mini.setOnClickListener(v -> openPlayer());
         return mini;
     }
 
@@ -1491,6 +1510,7 @@ public final class PlayerActivity extends Activity {
 
     private void syncPlayButtons() {
         boolean playing = playingNow();
+        if (waveControls != null) waveControls.setPlaying(playing);
         if (toggle != null) {
             toggle.setText(playing ? "\u275a\u275a" : "\u25b6");
             toggle.setContentDescription(playing ? "Jeda" : "Putar");
