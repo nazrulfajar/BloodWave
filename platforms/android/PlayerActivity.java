@@ -102,7 +102,19 @@ public final class PlayerActivity extends Activity {
     private LinearLayout homeDyn, deviceDyn, recentDyn, likedDyn, artistDyn, albumDyn, playlistDyn, recapDyn;
     private int section = S_HOME, lastTab = S_HOME, moodSelected, searchFilterSelected;
     private ArrayList<Long> shuffledOrder;
+    private QueueSnapshot undoSnapshot;
     private String artistDetail, albumDetail;
+
+    private static final class QueueSnapshot {
+        final ArrayList<Song> entries;
+        final ArrayList<Long> shuffledOrder;
+        final int index;
+        QueueSnapshot(ArrayList<Song> entries, ArrayList<Long> shuffledOrder, int index) {
+            this.entries = entries;
+            this.shuffledOrder = shuffledOrder;
+            this.index = index;
+        }
+    }
 
     private static final class RowTarget {
         final long listId, revision, entryId, index;
@@ -438,6 +450,182 @@ public final class PlayerActivity extends Activity {
         }
     }
 
+    private QueueSnapshot captureQueue() {
+        ArrayList<Long> order = shuffledOrder == null ? null : new ArrayList<>(shuffledOrder);
+        return new QueueSnapshot(new ArrayList<>(queue), order, index);
+    }
+
+    private JSONArray longArray(ArrayList<Long> values) {
+        JSONArray array = new JSONArray();
+        for (Long value : values) array.put(value.longValue());
+        return array;
+    }
+
+    private ArrayList<Long> parseQueueIds(JSONArray array) {
+        ArrayList<Long> ids = new ArrayList<>();
+        if (array != null) {
+            for (int i = 0; i < array.length(); i++) {
+                long id = array.optLong(i);
+                if (id > 0) ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    private boolean applyQueueEdit(ArrayList<Long> resultIds, long resultCurrent, QueueSnapshot snapshot, long oldCurrent) {
+        LinkedHashMap<Long, Song> byId = new LinkedHashMap<>();
+        for (Song song : queue) byId.put(Long.valueOf(song.entryId), song);
+        ArrayList<Long> order = new ArrayList<>();
+        for (Long id : resultIds) {
+            if (id != null && byId.containsKey(id) && !order.contains(id)) order.add(id);
+        }
+        if (playbackOrder().equals(order) && oldCurrent == resultCurrent) return false;
+        if (shuffledOrder != null) {
+            ArrayList<Song> remaining = new ArrayList<>();
+            for (Song song : queue) {
+                if (order.contains(Long.valueOf(song.entryId))) remaining.add(song);
+            }
+            queue.clear();
+            queue.addAll(remaining);
+            shuffledOrder = order.isEmpty() ? null : new ArrayList<>(order);
+        } else {
+            queue.clear();
+            for (Long id : order) queue.add(byId.get(id));
+        }
+        index = resultCurrent > 0 ? findEntry(resultCurrent) : -1;
+        undoSnapshot = snapshot;
+        queueRevision++;
+        return true;
+    }
+
+    private void removeQueueEntry(RowTarget target) {
+        Song song = queueTargetSong(target);
+        if (song == null) return;
+        long entryId = song.entryId;
+        if (entryId <= 0 || findEntry(entryId) < 0) return;
+        ArrayList<Long> ids = playbackOrder();
+        long current = currentEntryId();
+        QueueSnapshot snapshot = captureQueue();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("ids", longArray(ids));
+            payload.put("current", current);
+            ArrayList<Long> remove = new ArrayList<>();
+            remove.add(Long.valueOf(entryId));
+            payload.put("remove", longArray(remove));
+            Object result = Catalog.call("queue.remove", payload);
+            if (!(result instanceof JSONObject)) throw new IOException("Invalid queue.remove result");
+            JSONObject page = (JSONObject)result;
+            ArrayList<Long> updated = parseQueueIds(page.optJSONArray("ids"));
+            long updatedCurrent = page.optLong("current", 0);
+            if (!applyQueueEdit(updated, updatedCurrent, snapshot, current)) return;
+            if (updatedCurrent > 0 && updatedCurrent != current) selectEntry(updatedCurrent);
+            else {
+                if (updatedCurrent == 0) clear();
+                rebuildLists();
+                syncNow();
+            }
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.remove failed", failure);
+        }
+    }
+
+    private void moveQueueEntry(RowTarget target, int offset) {
+        Song song = queueTargetSong(target);
+        if (song == null) return;
+        ArrayList<Long> ids = playbackOrder();
+        int pos = ids.indexOf(Long.valueOf(song.entryId));
+        if (pos < 0 || ids.size() < 2) return;
+        int to = Math.max(0, Math.min(ids.size() - 1, pos + offset));
+        if (to == pos) return;
+        long current = currentEntryId();
+        QueueSnapshot snapshot = captureQueue();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("ids", longArray(ids));
+            payload.put("current", current);
+            payload.put("entry", song.entryId);
+            payload.put("to", to);
+            Object result = Catalog.call("queue.move", payload);
+            if (!(result instanceof JSONObject)) throw new IOException("Invalid queue.move result");
+            JSONObject page = (JSONObject)result;
+            ArrayList<Long> updated = parseQueueIds(page.optJSONArray("ids"));
+            long updatedCurrent = page.optLong("current", current);
+            if (!applyQueueEdit(updated, updatedCurrent, snapshot, current)) return;
+            if (updatedCurrent > 0 && updatedCurrent != current) selectEntry(updatedCurrent);
+            else {
+                if (updatedCurrent == 0 && current != 0) clear();
+                rebuildLists();
+                syncNow();
+            }
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.move failed", failure);
+        }
+    }
+
+    private void clearQueue() {
+        if (queue.isEmpty()) return;
+        QueueSnapshot snapshot = captureQueue();
+        undoSnapshot = snapshot;
+        queue.clear();
+        shuffledOrder = null;
+        index = -1;
+        queueRevision++;
+        clear();
+        rebuildLists();
+        syncNow();
+    }
+
+    private void undoQueueEdit() {
+        QueueSnapshot snapshot = undoSnapshot;
+        if (snapshot == null) return;
+        undoSnapshot = null;
+        long oldCurrent = currentEntryId();
+        queue.clear();
+        queue.addAll(snapshot.entries);
+        shuffledOrder = snapshot.shuffledOrder == null ? null : new ArrayList<>(snapshot.shuffledOrder);
+        index = snapshot.index;
+        if (index >= queue.size()) index = queue.isEmpty() ? -1 : queue.size() - 1;
+        long restored = currentEntryId();
+        queueRevision++;
+        if (restored > 0 && (restored != oldCurrent || player == null)) {
+            selectEntry(restored);
+        } else if (restored == 0 && oldCurrent > 0) {
+            clear();
+            rebuildLists();
+            syncNow();
+        } else {
+            rebuildLists();
+            syncNow();
+        }
+    }
+
+    private void restoreQueueOrder() {
+        if (shuffledOrder == null) return;
+        shuffledOrder = null;
+        queueRevision++;
+        rebuildLists();
+        syncNow();
+    }
+
+    private void showQueueRowMenu(View anchor, RowTarget target) {
+        if (queueTargetSong(target) == null) return;
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Hapus").setOnMenuItemClickListener(item -> {
+            removeQueueEntry(target);
+            return true;
+        });
+        menu.getMenu().add("Pindah ke atas").setOnMenuItemClickListener(item -> {
+            moveQueueEntry(target, -1);
+            return true;
+        });
+        menu.getMenu().add("Pindah ke bawah").setOnMenuItemClickListener(item -> {
+            moveQueueEntry(target, 1);
+            return true;
+        });
+        menu.show();
+    }
+
     private long insertAfterCurrent(Song source) {
         Song entry = queueCopy(source);
         long current = currentEntryId();
@@ -477,6 +665,7 @@ public final class PlayerActivity extends Activity {
         queue.clear();
         queue.addAll(entries);
         shuffledOrder = null;
+        undoSnapshot = null;
         queueRevision++;
         artistDetail = null;
         albumDetail = null;
@@ -1679,6 +1868,9 @@ public final class PlayerActivity extends Activity {
             dur.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             row.addView(dur, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
         }
+        FrameLayout rowMenu = iconButton(GlyphView.DOTS, SECONDARY, 0, false, 40, 18,
+            "Menu antrean untuk " + song.name, v -> showQueueRowMenu(v, target));
+        row.addView(rowMenu, new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 48)));
         View line = new View(this);
         line.setBackgroundColor(0x1affffff);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, 1);
@@ -1999,9 +2191,40 @@ public final class PlayerActivity extends Activity {
         refreshTabs();
     }
 
+    private TextView queueToolButton(String label, String tag, boolean enabled, View.OnClickListener action) {
+        TextView button = pillLabel(label, 13, enabled ? TEXT : MUTED, 600, CONTROL, true, 40, 12);
+        button.setTag(tag);
+        button.setEnabled(enabled);
+        button.setAlpha(enabled ? 1f : 0.5f);
+        if (enabled) button.setOnClickListener(action);
+        return button;
+    }
+
+    private void addQueueToolbar() {
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        scroll.addView(row, new HorizontalScrollView.LayoutParams(-2, UiKit.dp(this, 48)));
+        row.addView(queueToolButton("Urungkan", "queue.undo", undoSnapshot != null, v -> undoQueueEdit()));
+        TextView clearButton = queueToolButton("Kosongkan", "queue.clear", !queue.isEmpty(), v -> clearQueue());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 40));
+        clp.leftMargin = UiKit.dp(this, 8);
+        clearButton.setLayoutParams(clp);
+        row.addView(clearButton);
+        TextView restoreButton = queueToolButton("Pulihkan urutan", "queue.restore", shuffledOrder != null, v -> restoreQueueOrder());
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 40));
+        rlp.leftMargin = UiKit.dp(this, 8);
+        restoreButton.setLayoutParams(rlp);
+        row.addView(restoreButton);
+        queueSheetDyn.addView(scroll, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48)));
+    }
+
     private void rebuildQueueSheet() {
         if (queueSheetDyn == null) return;
         queueSheetDyn.removeAllViews();
+        addQueueToolbar();
         if (queue.isEmpty()) {
             TextView empty = UiKit.label(this, "Antrean kosong", 17, SECONDARY, 500);
             queueSheetDyn.addView(empty);
@@ -2009,26 +2232,33 @@ public final class PlayerActivity extends Activity {
         }
         int total = playbackOrder().size();
         int cur = queuePosition();
-        boolean anyPrev = cur > 0;
-        boolean anyNext = cur + 1 < total;
-        if (!anyPrev && !anyNext) {
-            TextView empty = UiKit.label(this, "Tidak ada lagu lain di antrean.", 15, SECONDARY, 400);
-            queueSheetDyn.addView(empty);
+        if (cur < 0) {
+            for (int i = 0; i < total; i++) queueSheetDyn.addView(queueSheetRow(i));
             return;
         }
-        if (anyPrev) {
+        if (cur > 0) {
             TextView h = UiKit.label(this, "Sebelumnya", 22, TEXT, 700);
             LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
             hlp.bottomMargin = UiKit.dp(this, 12);
             queueSheetDyn.addView(h, hlp);
             for (int i = 0; i < cur; i++) queueSheetDyn.addView(queueSheetRow(i));
         }
-        if (anyNext) {
-            if (anyPrev) {
+        if (cur < total) {
+            if (cur > 0) {
                 View gap = new View(this);
                 LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 28));
                 queueSheetDyn.addView(gap, glp);
             }
+            TextView h = UiKit.label(this, "Sedang diputar", 22, TEXT, 700);
+            LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+            hlp.bottomMargin = UiKit.dp(this, 12);
+            queueSheetDyn.addView(h, hlp);
+            queueSheetDyn.addView(queueSheetRow(cur));
+        }
+        if (cur + 1 < total) {
+            View gap = new View(this);
+            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 28));
+            queueSheetDyn.addView(gap, glp);
             TextView h = UiKit.label(this, "Berikutnya", 22, TEXT, 700);
             LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
             hlp.bottomMargin = UiKit.dp(this, 12);
@@ -2547,6 +2777,7 @@ public final class PlayerActivity extends Activity {
         for (Song song : songs) queue.add(queueCopy(song));
         index = -1;
         shuffledOrder = null;
+        undoSnapshot = null;
         if (shuffleActive && !queue.isEmpty()) shuffleQueueOrder();
         artistDetail = null;
         albumDetail = null;

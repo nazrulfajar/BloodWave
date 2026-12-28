@@ -227,6 +227,140 @@ pub fn reorder_entries(entries: Vec<bloodwave.media.QueueEntry>, order: Vec<u64>
     out
 }
 
+fn id_contains(ids: Vec<u64>, wanted: u64) -> bool {
+    for i in 0..ids.len() {
+        match ids.get_cloned(i) {
+            .Some(id) => {
+                if id == wanted {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn id_position(ids: Vec<u64>, wanted: u64) -> Option<u64> {
+    for i in 0..ids.len() {
+        match ids.get_cloned(i) {
+            .Some(id) => {
+                if id == wanted {
+                    return .Some(i)
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn next_remaining(ids: Vec<u64>, out: Vec<u64>, pos: u64) -> Option<u64> {
+    let n = ids.len()
+    loop (i: u64 = pos + 1) {
+        if i >= n {
+            break .None
+        }
+        let id = match ids.get_cloned(i) {
+            .Some(x) => x,
+            .None => 0,
+        }
+        if id_contains(out.clone(), id) {
+            break .Some(id)
+        }
+        continue(i + 1)
+    }
+}
+
+fn previous_remaining(ids: Vec<u64>, out: Vec<u64>, pos: u64) -> Option<u64> {
+    loop (step: u64 = 0) {
+        if step >= pos {
+            break .None
+        }
+        let at = pos - 1 - step
+        let id = match ids.get_cloned(at) {
+            .Some(x) => x,
+            .None => 0,
+        }
+        if id_contains(out.clone(), id) {
+            break .Some(id)
+        }
+        continue(step + 1)
+    }
+}
+
+pub fn remove_ids(ids: Vec<u64>, current: u64, remove: Vec<u64>) -> (Vec<u64>, u64) {
+    let out: Vec<u64> = []
+    for i in 0..ids.len() {
+        match ids.get_cloned(i) {
+            .Some(id) => {
+                if !id_contains(remove.clone(), id) {
+                    out.push(id)
+                }
+            }
+            .None => {}
+        }
+    }
+    if out.is_empty() {
+        return (out, 0)
+    }
+    if id_contains(out.clone(), current) {
+        return (out, current)
+    }
+    match id_position(ids.clone(), current) {
+        .Some(pos) => match next_remaining(ids.clone(), out.clone(), pos) {
+            .Some(id) => (out, id),
+            .None => match previous_remaining(ids, out.clone(), pos) {
+                .Some(id) => (out, id),
+                .None => (out, 0),
+            },
+        },
+        .None => match out.get_cloned(0) {
+            .Some(id) => (out, id),
+            .None => (out, 0),
+        },
+    }
+}
+
+pub fn move_id(ids: Vec<u64>, current: u64, entry: u64, to: u64) -> (Vec<u64>, u64) {
+    let n = ids.len()
+    if n < 2 {
+        return (ids.clone(), current)
+    }
+    let idx = match id_position(ids.clone(), entry) {
+        .Some(pos) => pos,
+        .None => return (ids.clone(), current),
+    }
+    let max_pos = n - 1
+    let target = if to > max_pos { max_pos } else { to }
+    if target == idx {
+        return (ids.clone(), current)
+    }
+    let rest: Vec<u64> = []
+    for i in 0..n {
+        if i != idx {
+            match ids.get_cloned(i) {
+                .Some(id) => rest.push(id),
+                .None => {}
+            }
+        }
+    }
+    let out: Vec<u64> = []
+    let k = 0u64
+    for i in 0..n {
+        if i == target {
+            out.push(entry)
+        } else {
+            match rest.get_cloned(k) {
+                .Some(id) => out.push(id),
+                .None => {}
+            }
+            k += 1
+        }
+    }
+    (out, current)
+}
+
 fn save_undo(mut s: Player) {
     s.undo_entries = s.entries.clone()
     s.undo_index = s.index

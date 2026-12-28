@@ -372,6 +372,20 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 }
             }
         }
+        .QueueMoveUp(entry_id) => {
+            let idx = s.player.find_entry(entry_id)
+            if idx != std.u64.MAX && idx > 0 && s.player.move_entry(entry_id, idx - 1) {
+                s.status = "Lagu dinaikkan"
+            }
+            s.menu_target = .None
+        }
+        .QueueMoveDown(entry_id) => {
+            let idx = s.player.find_entry(entry_id)
+            if idx != std.u64.MAX && idx + 1 < s.player.entries.len() && s.player.move_entry(entry_id, idx + 1) {
+                s.status = "Lagu diturunkan"
+            }
+            s.menu_target = .None
+        }
         .QueueUndo => {
             if s.player.undo() {
                 stop_playback(mut s)

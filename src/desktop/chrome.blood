@@ -267,6 +267,8 @@ fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             v.button_box("menuplaynext", "Putar berikutnya", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuPlayNext)
             v.button_box("menuaddqueue", "Tambah ke antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuAddQueue)
             if !is_search_target_list(target.list_id) && target.entry_id != 0 {
+                v.button_box("menuup", "Naikkan", .Fixed(126.0), .Fixed(44.0), st.btn_ghost, Msg.QueueMoveUp(target.entry_id))
+                v.button_box("menudown", "Turunkan", .Fixed(126.0), .Fixed(44.0), st.btn_ghost, Msg.QueueMoveDown(target.entry_id))
                 v.button_box("menuqueue", "Hapus dari antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.QueueRemove(target.entry_id))
             }
             v.button_box("menuclose", "Tutup", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuClose)

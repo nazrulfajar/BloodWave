@@ -38,6 +38,8 @@ enum Msg {
     MenuAddQueue,
     MenuClose,
     QueueRemove(u64),
+    QueueMoveUp(u64),
+    QueueMoveDown(u64),
     QueueUndo,
     QueueClear,
     RestoreOrder,

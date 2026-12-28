@@ -61,6 +61,10 @@ static const uint64_t BWListSearch = 2;
     NSString *_repeatMode;
     NSMutableArray<NSDictionary *> *_searchResults;
     NSMutableDictionary<NSNumber *, NSString *> *_durationCache;
+    NSArray<NSDictionary *> *_undoSongs;
+    NSArray<NSNumber *> *_undoShuffleOriginalIds;
+    NSInteger _undoIndex;
+    BOOL _undoShuffled, _undoValid;
     NSUInteger _generation, _searchGeneration;
     NSURLSessionDataTask *_task, *_searchTask;
     AVPlayer *_player;
@@ -773,6 +777,7 @@ static const uint64_t BWListSearch = 2;
     NSArray<NSNumber *> *original = _shuffleOriginalIds;
     _shuffled = NO;
     _shuffleOriginalIds = nil;
+    [self refreshShuffleButton];
     if (!original.count || original.count != _songs.count) {
         [self refreshDerived];
         return;
@@ -796,6 +801,194 @@ static const uint64_t BWListSearch = 2;
         [self reloadAllTables];
         [self rebuildHome];
     }
+    [self refreshDerived];
+}
+
+- (void)refreshShuffleButton {
+    if (!_shuffleButton) return;
+    _shuffleButton.selected = _shuffled;
+    _shuffleButton.tintColor = _shuffled ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
+    _shuffleButton.accessibilityLabel = _shuffled ? @"Acak aktif" : @"Acak mati";
+}
+
+- (BOOL)playbackRequested {
+    if (_player.currentItem != nil)
+        return _player.timeControlStatus != AVPlayerTimeControlStatusPaused;
+    return _task != nil && _active;
+}
+
+- (void)saveQueueUndo {
+    _undoSongs = [_songs copy];
+    _undoShuffleOriginalIds = [_shuffleOriginalIds copy];
+    _undoIndex = _index;
+    _undoShuffled = _shuffled;
+    _undoValid = YES;
+}
+
+- (void)invalidateQueueUndo {
+    _undoValid = NO;
+    _undoSongs = nil;
+    _undoShuffleOriginalIds = nil;
+    _undoIndex = -1;
+    _undoShuffled = NO;
+}
+
+- (NSArray<NSNumber *> *)filteredOriginalIdsAfterRemoving:(NSArray<NSNumber *> *)removedIds {
+    if (!_shuffleOriginalIds) return nil;
+    NSSet<NSNumber *> *removed = [NSSet setWithArray:removedIds ?: @[]];
+    NSMutableArray<NSNumber *> *kept = [NSMutableArray arrayWithCapacity:_shuffleOriginalIds.count];
+    for (NSNumber *ident in _shuffleOriginalIds) {
+        if (![ident isKindOfClass:NSNumber.class]) continue;
+        if ([removed containsObject:ident]) continue;
+        if ([self indexOfEntryId:ident.unsignedLongLongValue] < 0) continue;
+        [kept addObject:ident];
+    }
+    return kept.count ? kept : nil;
+}
+
+- (NSDictionary *)validatedQueueEditResult:(NSDictionary *)result {
+    if (![result isKindOfClass:NSDictionary.class]) return nil;
+    id rawIds = result[@"ids"];
+    id rawCurrent = result[@"current"];
+    if (![rawIds isKindOfClass:NSArray.class] || ![rawCurrent isKindOfClass:NSNumber.class]) return nil;
+    NSArray *ids = rawIds;
+    NSMutableDictionary<NSNumber *, NSDictionary *> *byId = [NSMutableDictionary dictionary];
+    for (NSDictionary *entry in _songs) {
+        NSNumber *ident = [entry isKindOfClass:NSDictionary.class] ? entry[@"entry_id"] : nil;
+        if (![ident isKindOfClass:NSNumber.class] || byId[ident] != nil) return nil;
+        byId[ident] = entry;
+    }
+    NSMutableArray<NSDictionary *> *reordered = [NSMutableArray arrayWithCapacity:ids.count];
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:ids.count];
+    for (id value in ids) {
+        if (![value isKindOfClass:NSNumber.class] || [seen containsObject:value]) return nil;
+        NSDictionary *entry = byId[value];
+        if (!entry) return nil;
+        [seen addObject:value];
+        [reordered addObject:entry];
+    }
+    return @{@"entries": reordered, @"current": rawCurrent};
+}
+
+- (void)applyQueueEdit:(NSDictionary *)edit removedIds:(NSArray<NSNumber *> *)removedIds {
+    NSArray<NSDictionary *> *entries = edit[@"entries"];
+    _songs = [entries mutableCopy];
+    uint64_t currentId = [edit[@"current"] unsignedLongLongValue];
+    _index = currentId ? [self indexOfEntryId:currentId] : -1;
+    if (!_songs.count) {
+        _shuffled = NO;
+        _shuffleOriginalIds = nil;
+    } else if (removedIds.count) {
+        _shuffleOriginalIds = [self filteredOriginalIdsAfterRemoving:removedIds];
+    }
+    _queueRevision++;
+    [self refreshShuffleButton];
+}
+
+- (void)queueRemoveEntryId:(uint64_t)entryId {
+    if ([self indexOfEntryId:entryId] < 0) return;
+    uint64_t oldCurrent = [self currentEntryId];
+    BOOL removedActive = oldCurrent != 0 && oldCurrent == entryId;
+    BOOL wasPlaying = [self playbackRequested];
+    NSDictionary *payload = @{
+        @"ids": [self entryIds],
+        @"current": @(oldCurrent),
+        @"remove": @[@(entryId)]
+    };
+    NSString *error = nil;
+    id result = ApiCall(@"queue.remove", payload, &error);
+    NSDictionary *edit = [self validatedQueueEditResult:result];
+    if (!edit) return;
+    NSArray<NSNumber *> *removed = @[@(entryId)];
+    [self saveQueueUndo];
+    [self applyQueueEdit:edit removedIds:removed];
+    if (removedActive) {
+        if (!_songs.count) {
+            [self clear];
+            _titleLabel.text = @"Belum ada lagu";
+            [self setPlaybackStatus:@"Antrean kosong"];
+            [self reloadAllTables];
+            [self rebuildHome];
+            [self refreshDerived];
+        } else {
+            NSInteger nextIndex = _index;
+            [self selectEntryAtIndex:nextIndex autoplay:wasPlaying];
+        }
+    } else {
+        [self reloadAllTables];
+        [self rebuildHome];
+        [self refreshDerived];
+    }
+}
+
+- (void)queueMoveEntryId:(uint64_t)entryId direction:(NSInteger)direction {
+    NSInteger existing = [self indexOfEntryId:entryId];
+    NSInteger count = (NSInteger)_songs.count;
+    if (existing < 0 || count < 2) return;
+    NSInteger target = existing + direction;
+    if (target < 0 || target >= count) return;
+    NSDictionary *payload = @{
+        @"ids": [self entryIds],
+        @"current": @([self currentEntryId]),
+        @"entry": @(entryId),
+        @"to": @((uint64_t)target)
+    };
+    NSString *error = nil;
+    id result = ApiCall(@"queue.move", payload, &error);
+    NSDictionary *edit = [self validatedQueueEditResult:result];
+    if (!edit) return;
+    [self saveQueueUndo];
+    [self applyQueueEdit:edit removedIds:nil];
+    [self reloadAllTables];
+    [self rebuildHome];
+    [self refreshDerived];
+}
+
+- (void)queueUndo {
+    if (!_undoValid || !_undoSongs) return;
+    uint64_t beforeId = [self currentEntryId];
+    NSArray<NSDictionary *> *songs = _undoSongs;
+    NSArray<NSNumber *> *originalIds = _undoShuffleOriginalIds;
+    NSInteger index = _undoIndex;
+    BOOL shuffled = _undoShuffled;
+    [self invalidateQueueUndo];
+    _songs = [songs mutableCopy];
+    _shuffleOriginalIds = [originalIds copy];
+    _index = (index >= 0 && index < (NSInteger)_songs.count) ? index : -1;
+    _shuffled = shuffled;
+    _queueRevision++;
+    [self refreshShuffleButton];
+    uint64_t afterId = [self currentEntryId];
+    if (afterId != 0 && afterId != beforeId) {
+        BOOL wasPlaying = [self playbackRequested];
+        [self selectEntryAtIndex:_index autoplay:wasPlaying];
+    } else {
+        [self reloadAllTables];
+        [self rebuildHome];
+        [self refreshDerived];
+    }
+}
+
+- (void)queueClear {
+    if (!_songs.count) return;
+    NSArray<NSNumber *> *ids = [self entryIds];
+    NSDictionary *payload = @{
+        @"ids": ids,
+        @"current": @([self currentEntryId]),
+        @"remove": ids
+    };
+    NSString *error = nil;
+    id result = ApiCall(@"queue.remove", payload, &error);
+    NSDictionary *edit = [self validatedQueueEditResult:result];
+    if (!edit) return;
+    [self saveQueueUndo];
+    [self applyQueueEdit:edit removedIds:ids];
+    _index = -1;
+    [self clear];
+    _titleLabel.text = @"Belum ada lagu";
+    [self setPlaybackStatus:@"Antrean kosong"];
+    [self reloadAllTables];
+    [self rebuildHome];
     [self refreshDerived];
 }
 
@@ -2329,6 +2522,90 @@ static const uint64_t BWListSearch = 2;
     [self closeQueue];
 }
 
+- (void)queueRowMenu:(UIButton *)button {
+    BWRowTarget *target = [self targetForButton:button];
+    if (![self validateTarget:target] || target.listId != BWListQueue) return;
+    NSInteger index = [self indexOfEntryId:target.entryId];
+    if (index < 0) return;
+    NSDictionary *entry = _songs[index];
+    NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
+    NSString *title = [self titleForSong:song];
+    NSString *artist = [self artistForSong:song];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title.length ? title : @"Lagu"
+        message:artist.length ? artist : nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak PlayerController *weakSelf = self;
+    uint64_t entryId = target.entryId;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hapus" style:UIAlertActionStyleDestructive
+        handler:^(__unused UIAlertAction *action) {
+            PlayerController *s = weakSelf;
+            if (!s || ![s validateTarget:target]) return;
+            [s queueRemoveEntryId:entryId];
+        }]];
+    UIAlertAction *up = [UIAlertAction actionWithTitle:@"Pindah ke atas" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            PlayerController *s = weakSelf;
+            if (!s || ![s validateTarget:target]) return;
+            [s queueMoveEntryId:entryId direction:-1];
+        }];
+    up.enabled = index > 0;
+    [sheet addAction:up];
+    UIAlertAction *down = [UIAlertAction actionWithTitle:@"Pindah ke bawah" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            PlayerController *s = weakSelf;
+            if (!s || ![s validateTarget:target]) return;
+            [s queueMoveEntryId:entryId direction:1];
+        }];
+    down.enabled = index + 1 < (NSInteger)_songs.count;
+    [sheet addAction:down];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Tutup" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = button;
+    sheet.popoverPresentationController.sourceRect = button ? button.bounds : CGRectZero;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (UIButton *)queueToolButton:(NSString *)title action:(SEL)action {
+    UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
+    cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
+        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]}];
+    cfg.baseForegroundColor = BWHex(@"FAF8F8");
+    cfg.background.backgroundColor = BWHex(@"302D31");
+    cfg.background.cornerRadius = 16;
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(8, 6, 8, 6);
+    UIButton *button = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    button.accessibilityLabel = title;
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.75;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
+    return button;
+}
+
+- (UIView *)queueToolbarView {
+    UIButton *undo = [self queueToolButton:@"Urungkan" action:@selector(queueUndo)];
+    UIButton *clear = [self queueToolButton:@"Kosongkan" action:@selector(queueClear)];
+    UIButton *restore = [self queueToolButton:@"Pulihkan urutan" action:@selector(restoreQueueOrder)];
+    undo.enabled = _undoValid;
+    undo.alpha = _undoValid ? 1.0 : 0.45;
+    BOOL hasSongs = _songs.count > 0;
+    clear.enabled = hasSongs;
+    clear.alpha = hasSongs ? 1.0 : 0.45;
+    BOOL canRestore = _shuffled || _shuffleOriginalIds.count > 0;
+    restore.enabled = canRestore;
+    restore.alpha = canRestore ? 1.0 : 0.45;
+    UIStackView *row = [self horizontalStack:@[undo, clear, restore] spacing:8];
+    row.distribution = UIStackViewDistributionFillProportionally;
+    row.alignment = UIStackViewAlignmentFill;
+    return row;
+}
+
+- (void)addQueueSheetGap {
+    UIView *gap = [UIView new];
+    gap.translatesAutoresizingMaskIntoConstraints = NO;
+    [gap.heightAnchor constraintEqualToConstant:20].active = YES;
+    [_queueSheetStack addArrangedSubview:gap];
+}
+
 - (UIView *)queueHeadingView:(NSString *)text {
     UIView *box = [UIView new];
     box.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2374,12 +2651,20 @@ static const uint64_t BWListSearch = 2;
     tap.accessibilityLabel = [self titleForSong:song];
     [tap addTarget:self action:@selector(queueRowTapped:) forControlEvents:UIControlEventTouchUpInside];
     tap.translatesAutoresizingMaskIntoConstraints = NO;
+    BWTargetButton *menu = [[BWTargetButton alloc] initWithFrame:CGRectZero];
+    menu.rowTarget = target;
+    [menu setImage:[self symbol:@"ellipsis" pointSize:18 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
+    menu.tintColor = BWHex(@"BDB9BC");
+    menu.accessibilityLabel = @"Opsi lainnya";
+    [menu addTarget:self action:@selector(queueRowMenu:) forControlEvents:UIControlEventTouchUpInside];
+    menu.translatesAutoresizingMaskIntoConstraints = NO;
     [row addSubview:num];
     [row addSubview:cover];
     [row addSubview:title];
     [row addSubview:artist];
     [row addSubview:line];
     [row addSubview:tap];
+    [row addSubview:menu];
     [NSLayoutConstraint activateConstraints:@[
         [num.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
         [num.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
@@ -2388,18 +2673,22 @@ static const uint64_t BWListSearch = 2;
         [cover.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
         [title.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:88],
         [title.topAnchor constraintEqualToAnchor:row.topAnchor constant:12],
-        [title.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-8],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:menu.leadingAnchor constant:-6],
         [artist.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
         [artist.topAnchor constraintEqualToAnchor:row.topAnchor constant:36],
-        [artist.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-8],
+        [artist.trailingAnchor constraintLessThanOrEqualToAnchor:menu.leadingAnchor constant:-6],
         [line.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:88],
         [line.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
         [line.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
         [line.heightAnchor constraintEqualToConstant:1],
         [tap.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
         [tap.topAnchor constraintEqualToAnchor:row.topAnchor],
-        [tap.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
-        [tap.bottomAnchor constraintEqualToAnchor:row.bottomAnchor]
+        [tap.trailingAnchor constraintEqualToAnchor:menu.leadingAnchor],
+        [tap.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+        [menu.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-8],
+        [menu.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [menu.widthAnchor constraintEqualToConstant:40],
+        [menu.heightAnchor constraintEqualToConstant:48]
     ]];
     return row;
 }
@@ -2407,6 +2696,8 @@ static const uint64_t BWListSearch = 2;
 - (void)rebuildQueueSheet {
     if (!_queueSheetStack) return;
     [self clearStack:_queueSheetStack];
+    [_queueSheetStack addArrangedSubview:[self queueToolbarView]];
+    [self addQueueSheetGap];
     if (!_songs.count) {
         UILabel *empty = [self makeLabel:@"Antrean kosong"
             font:[UIFont systemFontOfSize:17 weight:UIFontWeightMedium] color:BWHex(@"BDB9BC") lines:1];
@@ -2414,27 +2705,27 @@ static const uint64_t BWListSearch = 2;
         return;
     }
     NSInteger cur = [self queuePosition];
+    NSInteger count = (NSInteger)_songs.count;
     BOOL anyPrev = cur > 0;
-    BOOL anyNext = cur + 1 < (NSInteger)_songs.count;
-    if (!anyPrev && !anyNext) {
-        UILabel *empty = [self makeLabel:@"Tidak ada lagu lain di antrean."
-            font:[UIFont systemFontOfSize:15 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
-        [_queueSheetStack addArrangedSubview:empty];
-        return;
-    }
+    BOOL anyActive = cur >= 0 && cur < count;
+    NSInteger nextStart = anyActive ? cur + 1 : 0;
+    BOOL anyNext = nextStart < count;
+    BOOL added = NO;
     if (anyPrev) {
         [_queueSheetStack addArrangedSubview:[self queueHeadingView:@"Sebelumnya"]];
         for (NSInteger i = 0; i < cur; i++) [_queueSheetStack addArrangedSubview:[self queueRowViewForIndex:i]];
+        added = YES;
+    }
+    if (anyActive) {
+        if (added) [self addQueueSheetGap];
+        [_queueSheetStack addArrangedSubview:[self queueHeadingView:@"Sedang diputar"]];
+        [_queueSheetStack addArrangedSubview:[self queueRowViewForIndex:cur]];
+        added = YES;
     }
     if (anyNext) {
-        if (anyPrev) {
-            UIView *gap = [UIView new];
-            gap.translatesAutoresizingMaskIntoConstraints = NO;
-            [gap.heightAnchor constraintEqualToConstant:28].active = YES;
-            [_queueSheetStack addArrangedSubview:gap];
-        }
+        if (added) [self addQueueSheetGap];
         [_queueSheetStack addArrangedSubview:[self queueHeadingView:@"Berikutnya"]];
-        for (NSInteger i = cur + 1; i < (NSInteger)_songs.count; i++)
+        for (NSInteger i = nextStart; i < count; i++)
             [_queueSheetStack addArrangedSubview:[self queueRowViewForIndex:i]];
     }
 }
@@ -2551,6 +2842,41 @@ static const uint64_t BWListSearch = 2;
     id repeatMode = ApiCall(@"queue.repeat", @{@"mode": @"one"}, NULL);
     if (![repeatMode isKindOfClass:NSString.class] || ![repeatMode isEqualToString:@"off"]) abort();
 
+    NSDictionary *removed = ApiCall(@"queue.remove", @{@"ids": ids, @"current": @2, @"remove": @[@2]}, NULL);
+    if (![removed isKindOfClass:NSDictionary.class] ||
+        ![removed[@"ids"] isEqualToArray:@[@1, @3]] ||
+        [removed[@"current"] unsignedLongLongValue] != 3) abort();
+    removed = ApiCall(@"queue.remove", @{@"ids": ids, @"current": @3, @"remove": @[@3]}, NULL);
+    if (![removed isKindOfClass:NSDictionary.class] ||
+        ![removed[@"ids"] isEqualToArray:@[@1, @2]] ||
+        [removed[@"current"] unsignedLongLongValue] != 2) abort();
+    removed = ApiCall(@"queue.remove", @{@"ids": ids, @"current": @1, @"remove": @[@1, @2, @3]}, NULL);
+    if (![removed isKindOfClass:NSDictionary.class] ||
+        ![removed[@"ids"] isKindOfClass:NSArray.class] || [removed[@"ids"] count] != 0 ||
+        [removed[@"current"] unsignedLongLongValue] != 0) abort();
+    removed = ApiCall(@"queue.remove", @{@"ids": ids, @"current": @2, @"remove": @[@9]}, NULL);
+    if (![removed isKindOfClass:NSDictionary.class] ||
+        ![removed[@"ids"] isEqualToArray:ids] ||
+        [removed[@"current"] unsignedLongLongValue] != 2) abort();
+    if (ApiCall(@"queue.remove", @{@"ids": ids, @"current": @2}, NULL) != nil) abort();
+    NSDictionary *moved = ApiCall(@"queue.move", @{@"ids": ids, @"current": @2, @"entry": @1, @"to": @2}, NULL);
+    if (![moved isKindOfClass:NSDictionary.class] ||
+        ![moved[@"ids"] isEqualToArray:@[@2, @3, @1]] ||
+        [moved[@"current"] unsignedLongLongValue] != 2) abort();
+    moved = ApiCall(@"queue.move", @{@"ids": ids, @"current": @2, @"entry": @1, @"to": @9}, NULL);
+    if (![moved isKindOfClass:NSDictionary.class] ||
+        ![moved[@"ids"] isEqualToArray:@[@2, @3, @1]] ||
+        [moved[@"current"] unsignedLongLongValue] != 2) abort();
+    moved = ApiCall(@"queue.move", @{@"ids": ids, @"current": @2, @"entry": @9, @"to": @0}, NULL);
+    if (![moved isKindOfClass:NSDictionary.class] ||
+        ![moved[@"ids"] isEqualToArray:ids] ||
+        [moved[@"current"] unsignedLongLongValue] != 2) abort();
+    moved = ApiCall(@"queue.move", @{@"ids": ids, @"current": @2, @"entry": @2, @"to": @1}, NULL);
+    if (![moved isKindOfClass:NSDictionary.class] ||
+        ![moved[@"ids"] isEqualToArray:ids] ||
+        [moved[@"current"] unsignedLongLongValue] != 2) abort();
+    if (ApiCall(@"queue.move", @{@"ids": ids, @"current": @2, @"entry": @1}, NULL) != nil) abort();
+
     NSDictionary *song = @{@"file": fixture, @"title": @"Fixture"};
     [self replace:@[song, song, song]];
     if (_songs.count != 3 || [_songs[0][@"entry_id"] isEqual:_songs[1][@"entry_id"]]) abort();
@@ -2588,6 +2914,47 @@ static const uint64_t BWListSearch = 2;
     [_shuffleButton sendActionsForControlEvents:UIControlEventTouchUpInside];
     if (_shuffleButton.selected || _index != indexSnapshot || [self currentEntryId] != queueEntryId ||
         [self nextSongIndex] < 0) abort();
+
+    uint64_t editRevision = _queueRevision;
+    [self queueRemoveEntryId:1];
+    if (_songs.count != 3 || [self currentEntryId] != queueEntryId || _index != indexSnapshot - 1 ||
+        _queueRevision <= editRevision || !_undoValid) abort();
+    if (![[self entryIds] isEqualToArray:@[@2, @3, @4]]) abort();
+    [self queueUndo];
+    if (_undoValid || _songs.count != 4 || _index != indexSnapshot || [self currentEntryId] != queueEntryId) abort();
+    if (![[self entryIds] isEqualToArray:@[@1, @2, @3, @4]]) abort();
+
+    editRevision = _queueRevision;
+    [self queueMoveEntryId:4 direction:-1];
+    if (_songs.count != 4 || [self currentEntryId] != queueEntryId || _index != indexSnapshot + 1 ||
+        _queueRevision <= editRevision || !_undoValid) abort();
+    if (![[self entryIds] isEqualToArray:@[@1, @2, @4, @3]]) abort();
+    [self queueMoveEntryId:1 direction:-1];
+    if (!_undoValid || ![[self entryIds] isEqualToArray:@[@1, @2, @4, @3]]) abort();
+    [self queueUndo];
+    if (_undoValid || _songs.count != 4 || _index != indexSnapshot || [self currentEntryId] != queueEntryId) abort();
+    if (![[self entryIds] isEqualToArray:@[@1, @2, @3, @4]]) abort();
+
+    editRevision = _queueRevision;
+    [self queueClear];
+    if (_songs.count != 0 || _index != -1 || [self currentEntryId] != 0 ||
+        _queueRevision <= editRevision || !_undoValid || _player.currentItem != nil) abort();
+    [self queueUndo];
+    if (_undoValid || _songs.count != 4 || _index != indexSnapshot || [self currentEntryId] != queueEntryId) abort();
+    if (![[self entryIds] isEqualToArray:@[@1, @2, @3, @4]]) abort();
+
+    [self queueMoveEntryId:4 direction:-1];
+    [self queueMoveEntryId:4 direction:-1];
+    if (![[self entryIds] isEqualToArray:@[@1, @4, @2, @3]] || [self currentEntryId] != queueEntryId) abort();
+    editRevision = _queueRevision;
+    [self queueRemoveEntryId:3];
+    if (_songs.count != 3 || [self currentEntryId] != 2 || _index != 2 ||
+        _queueRevision <= editRevision || !_undoValid) abort();
+    if (![[self entryIds] isEqualToArray:@[@1, @4, @2]]) abort();
+    [self queueUndo];
+    if (_undoValid || _songs.count != 4 || [self currentEntryId] != queueEntryId || _index != 3) abort();
+    if (![[self entryIds] isEqualToArray:@[@1, @4, @2, @3]]) abort();
+
     [self replace:@[song]];
     [self selectSongAtIndex:0];
 }
@@ -2632,6 +2999,7 @@ static const uint64_t BWListSearch = 2;
 
 - (void)replace:(NSArray *)songs {
     [self clear];
+    [self invalidateQueueUndo];
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
     uint64_t next = 1;
     for (id song in songs) {
@@ -2717,6 +3085,7 @@ static const uint64_t BWListSearch = 2;
 - (void)insertNextItem:(id)item origin:(NSString *)origin {
     NSDictionary *entry = [self entryFromItem:item entryId:_nextEntryId origin:origin];
     if (!entry) return;
+    [self invalidateQueueUndo];
     _nextEntryId++;
     NSMutableArray<NSDictionary *> *updated = [_songs mutableCopy];
     NSInteger at = updated.count;
@@ -2741,6 +3110,7 @@ static const uint64_t BWListSearch = 2;
 - (void)appendQueueItem:(id)item origin:(NSString *)origin {
     NSDictionary *entry = [self entryFromItem:item entryId:_nextEntryId origin:origin];
     if (!entry) return;
+    [self invalidateQueueUndo];
     _nextEntryId++;
     NSMutableArray<NSDictionary *> *updated = [_songs mutableCopy];
     [updated addObject:entry];
@@ -2769,6 +3139,7 @@ static const uint64_t BWListSearch = 2;
         next++;
     }
     if (!entries.count) return;
+    [self invalidateQueueUndo];
     _songs = entries;
     _nextEntryId = next;
     _index = MIN(index, (NSInteger)_songs.count - 1);
@@ -2860,6 +3231,10 @@ static const uint64_t BWListSearch = 2;
 }
 
 - (void)selectEntryAtIndex:(NSInteger)index {
+    [self selectEntryAtIndex:index autoplay:_active];
+}
+
+- (void)selectEntryAtIndex:(NSInteger)index autoplay:(BOOL)autoplay {
     if (index < 0 || index >= (NSInteger)_songs.count) return;
     [self clear];
     _index = index;
@@ -2874,13 +3249,13 @@ static const uint64_t BWListSearch = 2;
     NSString *source = [media[@"source"] isKindOfClass:NSString.class] ? media[@"source"] : @"";
     if ([source isEqualToString:@"local"]) {
         NSString *path = [media[@"id"] isKindOfClass:NSString.class] ? media[@"id"] : @"";
-        [self prepare:path.length ? [NSURL fileURLWithPath:path] : nil];
+        [self prepare:path.length ? [NSURL fileURLWithPath:path] : nil autoplay:autoplay];
         return;
     }
     NSString *videoId = [media[@"id"] isKindOfClass:NSString.class] ? media[@"id"] : @"";
     if (!videoId.length && [track[@"video_id"] isKindOfClass:NSString.class]) videoId = track[@"video_id"];
     if (!videoId.length) {
-        [self prepare:nil];
+        [self prepare:nil autoplay:autoplay];
         return;
     }
     NSUInteger token = _generation;
@@ -2889,17 +3264,17 @@ static const uint64_t BWListSearch = 2;
         PlayerController *s = owner;
         if (!s || token != s->_generation) return;
         s->_task = nil;
-        [s prepare:result];
+        [s prepare:result autoplay:autoplay];
     });
 }
 
-- (void)prepare:(NSURL *)url {
+- (void)prepare:(NSURL *)url autoplay:(BOOL)autoplay {
     if (!url) {
         [self setPlaybackStatus:@"Lagu tidak tersedia. Pilih lagu lain."];
         return;
     }
     [_player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
-    if (_active) [self play];
+    if (autoplay && _active) [self play];
     else [self setPlaybackStatus:@"Siap"];
 }
 

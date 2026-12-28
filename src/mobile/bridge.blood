@@ -293,6 +293,35 @@ fn api_queue_repeat(payload: std.json.Value) -> Option<str> {
     return .Some(std.json.encode<str>(next))
 }
 
+fn api_req_ids_named(payload: std.json.Value, key: str) -> Option<Vec<u64>> {
+    match api_field(payload, key) {
+        .Some(v) => api_ids(v),
+        .None => .None,
+    }
+}
+
+fn api_queue_order_json(ids: Vec<u64>, current: u64) -> str {
+    let encoded = std.json.encode<Vec<u64>>(ids)
+    "{\"ids\":${encoded},\"current\":${current}}"
+}
+
+fn api_queue_remove(payload: std.json.Value) -> Option<str> {
+    let ids = api_req_ids(payload.clone())?
+    let current = api_req_u64(payload.clone(), "current")?
+    let remove = api_req_ids_named(payload, "remove")?
+    let (out_ids, out_current) = bloodwave.queue.remove_ids(ids, current, remove)
+    return .Some(api_queue_order_json(out_ids, out_current))
+}
+
+fn api_queue_move(payload: std.json.Value) -> Option<str> {
+    let ids = api_req_ids(payload.clone())?
+    let current = api_req_u64(payload.clone(), "current")?
+    let entry = api_req_u64(payload.clone(), "entry")?
+    let to = api_req_u64(payload, "to")?
+    let (out_ids, out_current) = bloodwave.queue.move_id(ids, current, entry, to)
+    return .Some(api_queue_order_json(out_ids, out_current))
+}
+
 fn api_ok(id: u64, result_json: str) -> str {
     "{\"v\":1,\"id\":${id},\"ok\":true,\"result\":${result_json}}"
 }
@@ -340,7 +369,7 @@ fn api_response(input: [u8]) -> str {
         },
         .None => return api_fail(id, "invalidData"),
     }
-    let known = op == "media.format_duration" || op == "catalog.search.parse" || op == "queue.shuffle" || op == "queue.next" || op == "queue.previous" || op == "queue.repeat"
+    let known = op == "media.format_duration" || op == "catalog.search.parse" || op == "queue.shuffle" || op == "queue.next" || op == "queue.previous" || op == "queue.repeat" || op == "queue.remove" || op == "queue.move"
     if !known {
         return api_fail(id, "unsupported")
     }
@@ -358,8 +387,12 @@ fn api_response(input: [u8]) -> str {
         api_queue_next(payload)
     } else if op == "queue.previous" {
         api_queue_previous(payload)
-    } else {
+    } else if op == "queue.repeat" {
         api_queue_repeat(payload)
+    } else if op == "queue.remove" {
+        api_queue_remove(payload)
+    } else {
+        api_queue_move(payload)
     }
     match result {
         .Some(r) => api_ok(id, r),

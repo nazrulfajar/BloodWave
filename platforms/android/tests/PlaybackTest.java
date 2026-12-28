@@ -80,6 +80,42 @@ public final class PlaybackTest extends Instrumentation {
         return (JSONObject)result;
     }
 
+    private static JSONObject queueRemove(long[] ids, long current, long[] remove) throws Exception {
+        JSONObject payload = new JSONObject();
+        JSONArray list = new JSONArray();
+        for (long id : ids) list.put(id);
+        JSONArray removeList = new JSONArray();
+        for (long id : remove) removeList.put(id);
+        payload.put("ids", list);
+        payload.put("current", current);
+        payload.put("remove", removeList);
+        Object result = Catalog.call("queue.remove", payload);
+        if (!(result instanceof JSONObject)) throw new AssertionError("queue.remove result");
+        return (JSONObject)result;
+    }
+
+    private static JSONObject queueMove(long[] ids, long current, long entry, long to) throws Exception {
+        JSONObject payload = new JSONObject();
+        JSONArray list = new JSONArray();
+        for (long id : ids) list.put(id);
+        payload.put("ids", list);
+        payload.put("current", current);
+        payload.put("entry", entry);
+        payload.put("to", to);
+        Object result = Catalog.call("queue.move", payload);
+        if (!(result instanceof JSONObject)) throw new AssertionError("queue.move result");
+        return (JSONObject)result;
+    }
+
+    private static void checkQueueEdit(JSONObject result, long[] ids, long current) {
+        JSONArray list = result.optJSONArray("ids");
+        if (list == null || list.length() != ids.length) throw new AssertionError("queue edit ids: " + result);
+        for (int i = 0; i < ids.length; i++) {
+            if (list.optLong(i) != ids[i]) throw new AssertionError("queue edit ids: " + result);
+        }
+        if (result.optLong("current", -1) != current) throw new AssertionError("queue edit current: " + result);
+    }
+
     private static void checkDecision(JSONObject decision, String action, long entryId, boolean wrap) {
         if (!action.equals(decision.optString("action"))
                 || decision.optLong("entry_id", -1) != entryId
@@ -116,7 +152,9 @@ public final class PlaybackTest extends Instrumentation {
         decision = queuePrevious(new long[]{10, 20}, 10, 5000, "off");
         checkDecision(decision, "replay", 10, false);
         decision = queuePrevious(new long[]{10, 20}, 20, 0, "all");
-        checkDecision(decision, "play", 10, true);
+        checkDecision(decision, "play", 10, false);
+        decision = queuePrevious(new long[]{10, 20}, 10, 0, "all");
+        checkDecision(decision, "play", 20, true);
         decision = queuePrevious(new long[]{10, 20}, 20, 1000, "off");
         checkDecision(decision, "play", 10, false);
         Object repeat = Catalog.call("queue.repeat", new JSONObject().put("mode", "off"));
@@ -137,6 +175,24 @@ public final class PlaybackTest extends Instrumentation {
         if (order == null || order.length() != 3 || order.optLong(0) != 2) {
             throw new AssertionError("queue.shuffle order");
         }
+        JSONObject removed = queueRemove(new long[]{10, 20, 30}, 20, new long[]{20});
+        checkQueueEdit(removed, new long[]{10, 30}, 30);
+        removed = queueRemove(new long[]{10, 20, 30}, 30, new long[]{30});
+        checkQueueEdit(removed, new long[]{10, 20}, 20);
+        removed = queueRemove(new long[]{10, 20, 30}, 20, new long[]{10});
+        checkQueueEdit(removed, new long[]{20, 30}, 20);
+        removed = queueRemove(new long[]{10, 20}, 10, new long[]{10, 20});
+        checkQueueEdit(removed, new long[]{}, 0);
+        removed = queueRemove(new long[]{10, 20, 10}, 20, new long[]{10});
+        checkQueueEdit(removed, new long[]{20}, 20);
+        JSONObject moved = queueMove(new long[]{1, 2, 3}, 2, 1, 2);
+        checkQueueEdit(moved, new long[]{2, 3, 1}, 2);
+        moved = queueMove(new long[]{1, 2, 3}, 2, 3, 0);
+        checkQueueEdit(moved, new long[]{3, 1, 2}, 2);
+        moved = queueMove(new long[]{1, 2, 3}, 2, 1, 99);
+        checkQueueEdit(moved, new long[]{2, 3, 1}, 2);
+        moved = queueMove(new long[]{1, 2, 3}, 2, 9, 0);
+        checkQueueEdit(moved, new long[]{1, 2, 3}, 2);
         String searchStub = "{\"contents\":[{\"musicResponsiveListItemRenderer\":{\"flexColumns\":["
             + "{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Song One\"}]}}},"
             + "{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artist One\"}]}}},"
