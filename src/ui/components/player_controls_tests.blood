@@ -1,0 +1,15 @@
+namespace bloodwave
+
+test "player play icon follows playing and loading state" {
+    assert bw_player_play_icon(false, true) == BwIcon.Stop
+    assert bw_player_play_icon(true, true) == BwIcon.Stop
+    assert bw_player_play_icon(true, false) == BwIcon.Pause
+    assert bw_player_play_icon(false, false) == BwIcon.Play
+}
+
+test "player play label follows playing and loading state" {
+    assert bw_player_play_label(false, true) == "Hentikan pemuatan"
+    assert bw_player_play_label(true, true) == "Hentikan pemuatan"
+    assert bw_player_play_label(true, false) == "Jeda"
+    assert bw_player_play_label(false, false) == "Putar"
+}

@@ -1,0 +1,38 @@
+namespace bloodwave
+
+fn bw_filter_chip<M>(mut v: ui.View<M>, key: str, label: str, width: f32, selected: bool, icon: Option<BwIcon>, st: DesignStyles, move msg: M) {
+    let w = if width < 48.0 { 48.0 } else { width }
+    let chip_st = if selected { st.chip_on } else { st.chip_off }
+    match icon {
+        .Some(ic) => {
+            v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(48.0), style: chip_st, gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                v.stack("mic", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center }) { mut v =>
+                    bw_icon(mut v, "g", ic, if selected { bw_text() } else { bw_accent() })
+                }
+                v.text_box("mt", label.clone(), .Fill, .Fixed(20.0), st.txt_white15)
+            }
+        }
+        .None => {
+            v.button_box(key, label, .Fixed(w), .Fixed(48.0), chip_st, move msg)
+            return
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+// describe_switch only applies to a Button in Blood 0.0.25.
+fn bw_switch_row<M>(mut v: ui.View<M>, st: DesignStyles, key: str, label: str, on: bool, move msg: M) {
+    let group = v.open_stack(key, ui.Box { h: .Fixed(56.0) })
+    v.row("content", ui.Box { h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fill, .Fixed(22.0), st.txt_white16)
+        v.row("track", ui.Box { style: if on { st.toggle_on } else { st.toggle_off }, w: .Fixed(48.0), h: .Fixed(26.0), gap: 0.0, align: .Center }) { mut v =>
+            v.spacer("inset", .Fixed(if on { 25.0 } else { 3.0 }), .Fixed(1.0))
+            v.col("knob", ui.Box { style: st.knob, w: .Fixed(20.0), h: .Fixed(20.0) }, |mut _v| {})
+        }
+    }
+    v.button_box("hit", "", .Fill, .Fill, ui.StyleId.none(), move msg)
+    v.describe_switch(on)
+    v.describe_click_label(label)
+    v.end(move group)
+}

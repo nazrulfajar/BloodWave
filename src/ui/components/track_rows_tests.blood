@@ -1,0 +1,54 @@
+namespace bloodwave
+
+test "quick row click labels name the song action and the menu action" {
+    assert bw_track_pick_label("Judul Lagu") == "Putar Judul Lagu"
+    assert bw_track_menu_label("Judul Lagu") == "Menu Judul Lagu"
+}
+
+test "quick row click labels stay distinct for the same song" {
+    assert bw_track_pick_label("Judul Lagu") != bw_track_menu_label("Judul Lagu")
+}
+
+@derive(Copy)
+struct RowProbe {
+    menus: u64 = 0
+    picks: u64 = 0
+}
+
+fn draw_probe_row(_s: RowProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let tr = bloodwave.track.Track { title: "Gelombang", artist: "Sore" }
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_quick_row(mut v, st, 7, tr, false)
+    }
+}
+
+fn row_probe_on(mut s: RowProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .TrackMenu(i) => {
+            assert i == 7
+            s.menus += 1
+        }
+        .TrackPicked(i) => {
+            assert i == 7
+            s.picks += 1
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "quick row menu never activates playback on narrow or wide rows" {
+    let widths: Vec<f32> = [288.0, 358.0, 430.0]
+    for i in 0..widths.len() {
+        let s = RowProbe {}
+        let scene = ui.Scene.open<Msg>(128, widths[i], 100.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_probe_row)
+        let row = ui.key("probe").index(7)
+        scene.input_with(mut s, .Activate { id: row.child("menuhit") }, draw_probe_row, row_probe_on)
+        assert s.menus == 1 && s.picks == 0
+        scene.input_with(mut s, .Activate { id: row.child("hit") }, draw_probe_row, row_probe_on)
+        assert s.menus == 1 && s.picks == 1
+    }
+}

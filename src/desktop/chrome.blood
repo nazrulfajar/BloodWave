@@ -56,7 +56,7 @@ fn bw_side_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, icon
 
 fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let lib = bw_is_library_page(s.page)
-    v.col("sidebar", ui.Box { w: .Fixed(247.0), h: .Fill, style: st.bar_bg, gap: 0.0 }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR_WIDTH - 1.0), h: .Fill, style: st.bar_bg, gap: 0.0 }) { mut v =>
         v.spacer("topspace", .Fill, .Fixed(71.0))
         v.row("brand", ui.Box { h: .Fixed(36.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
             bw_brand_logo(mut v, "logo")
@@ -138,7 +138,7 @@ fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let sw = if s.queue_open { 462.0 } else { 471.0 }
     v.col("header", ui.Box { h: .Fixed(88.0), gap: 0.0 }) { mut v =>
         v.spacer("hpad", .Fill, .Fixed(8.0))
-        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 0.0 } }) { mut v =>
+        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets { left: PAGE_MARGIN, top: 0.0, right: PAGE_MARGIN, bottom: 0.0 } }) { mut v =>
             if show_back {
                 v.col("back", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: st.btn_circle, align: .Center, justify: .Center }) { mut v =>
                     bw_icon(mut v, "bic", .ChevronLeft, bw_text())
@@ -159,28 +159,8 @@ fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
-fn bw_queue_row(mut v: ui.View<Msg>, st: DesignStyles, ix: u64, tr: bloodwave.track.Track) {
-    v.col_ix(ix, ui.Box { w: .Fixed(304.0), h: .Fixed(74.0), gap: 0.0 }) { mut v =>
-        v.row("hit", ui.Box { h: .Fixed(73.0), gap: 0.0, align: .Center }) { mut v =>
-            v.on_click(Msg.TrackPicked(ix))
-            v.text_box("num", bw_num2(ix + 1), .Fixed(28.0), .Fixed(16.0), st.txt_nav_muted)
-            v.col("coverbox", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                bw_cover(mut v, "cover", tr.title.clone(), 48.0, 26.0, st.cover_sm, st.letter_sm)
-            }
-            v.spacer("cgap", .Fixed(12.0), .Fixed(1.0))
-            v.col("meta", ui.Box { gap: 6.0 }) { mut v =>
-                v.text_box("title", tr.title.clone(), .Fill, .Fixed(18.0), st.txt_white15)
-                v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(17.0), st.txt_muted14)
-            }
-        }
-        v.row("sep", ui.Box { h: .Fixed(1.0), pad: ui.Insets { left: 88.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
-        }
-    }
-}
-
 fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    v.col("queuepanel", ui.Box { w: .Fixed(352.0), h: .Fill, style: st.queue_panel, gap: 0.0 }) { mut v =>
+    v.col("queuepanel", ui.Box { w: .Fixed(QUEUE_WIDTH), h: .Fill, style: st.queue_panel, gap: 0.0 }) { mut v =>
         v.scroll("queue-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("qcontent", ui.Box { w: .Fill, gap: 0.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 19.0, bottom: 24.0 } }) { mut v =>
                 v.spacer("qtop", .Fill, .Fixed(20.0))
@@ -289,44 +269,7 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 v.text_box("partist", cartist, .Fill, .Fixed(17.0), st.txt_muted14)
             }
             v.spacer("pg1", .Fixed(226.0), .Fixed(1.0))
-            v.row("controls", ui.Box { h: .Fixed(48.0), gap: 16.0, align: .Center }) { mut v =>
-                v.col("prev", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                    bw_icon(mut v, "pic", .Prev, bw_text())
-                }
-                v.on_click(Msg.Prev)
-                v.stack("back10", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
-                    v.col("bwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                        bw_icon(mut v, "bic", .Rewind, bw_text())
-                    }
-                    v.col("bnwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                        v.text_box("bn", "10", .Fixed(24.0), .Fixed(12.0), st.txt_seeknum)
-                    }
-                }
-                v.on_click(Msg.SeekBack)
-                v.col("play", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), style: st.btn_play, align: .Center, justify: .Center }) { mut v =>
-                    if s.phase != .Idle {
-                        bw_icon(mut v, "picon", .Stop, bw_text())
-                    } else if s.player.playing {
-                        bw_icon(mut v, "picon", .Pause, bw_text())
-                    } else {
-                        bw_icon(mut v, "picon", .Play, bw_text())
-                    }
-                }
-                v.on_click(Msg.PlayPause)
-                v.stack("fwd10", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
-                    v.col("fwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                        bw_icon(mut v, "fic", .Forward, bw_text())
-                    }
-                    v.col("fnwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                        v.text_box("fn", "10", .Fixed(24.0), .Fixed(12.0), st.txt_seeknum)
-                    }
-                }
-                v.on_click(Msg.SeekFwd)
-                v.col("next", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                    bw_icon(mut v, "nic", .Next, bw_text())
-                }
-                v.on_click(Msg.Next)
-            }
+            bw_player_controls(mut v, st, s.player.playing, s.phase != .Idle, false)
             v.spacer("pg2", .Fixed(278.0), .Fixed(1.0))
             v.col("rightwrap", ui.Box { w: .Fixed(258.0), h: .Fixed(70.0), gap: 0.0, pad: ui.Insets { left: 0.0, top: 13.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.row("pright", ui.Box { h: .Fixed(48.0), gap: 22.0, align: .Center }) { mut v =>
@@ -361,7 +304,11 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 
 fn bw_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     match s.page {
-        .Home => bw_home(s, mut v, st),
+        .Home => {
+            let queue_width = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
+            let width = v.width() - SIDEBAR_WIDTH - 2.0 * PAGE_MARGIN - queue_width
+            bw_home(mut v, st, s.player.tracks, s.player.index, s.mood, width)
+        },
         .SearchPage => bw_search(s, mut v, st),
         .Library => bw_library(s, mut v, st),
         .LocalSongs => bw_local(s, mut v, st),

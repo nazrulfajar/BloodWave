@@ -1,33 +1,6 @@
 namespace bloodwave
 
 @derive(Copy, Eq)
-enum Page { Home, SearchPage, Library, LocalSongs, Recent, Liked, Lyrics, Artist, Album, Playlist, Settings, Recap }
-
-enum Msg {
-    PlayPause,
-    Next,
-    Prev,
-    ToggleShuffle,
-    CycleRepeat,
-    Search,
-    OpenLocal,
-    PathChanged(str),
-    Tick(u64),
-    TrackPicked(u64),
-    QueryChanged(str),
-    Navigate(Page),
-    PageBack,
-    ToggleQueue,
-    ToggleLyrics,
-    MoodPicked(str),
-    SearchTabPicked(str),
-    TrackMenu(u64),
-    SwitchSetting(u64),
-    SeekBack,
-    SeekFwd,
-}
-
-@derive(Copy, Eq)
 enum Phase { Idle, Webm, Hls }
 
 struct State {
@@ -148,6 +121,11 @@ fn track_at(tracks: Vec<bloodwave.track.Track>, i: u64) -> bloodwave.track.Track
     }
 }
 
+// Logical widths include the sidebar divider. Use the same values for drawing and layout.
+const SIDEBAR_WIDTH: f32 = 248.0
+const QUEUE_WIDTH: f32 = 352.0
+const PAGE_MARGIN: f32 = 32.0
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = bw_styles(mut v)
     v.col("root", ui.Box { h: .Fill, style: st.canvas_bg }) { mut v =>
@@ -166,7 +144,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                             if s.phase != .Idle {
                                 v.text_box("status", s.status.clone(), .Fill, .Fixed(18.0), st.txt_muted13)
                             }
-                            v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 24.0 } }) { mut v =>
+                            v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: PAGE_MARGIN, top: 0.0, right: PAGE_MARGIN, bottom: 24.0 } }) { mut v =>
                                 bw_page(s, mut v, st)
                             }
                         }

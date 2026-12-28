@@ -1,0 +1,52 @@
+namespace bloodwave
+
+fn bw_player_play_icon(playing: bool, loading: bool) -> BwIcon {
+    if loading {
+        .Stop
+    } else if playing {
+        .Pause
+    } else {
+        .Play
+    }
+}
+
+fn bw_player_play_label(playing: bool, loading: bool) -> str {
+    if loading {
+        "Hentikan pemuatan"
+    } else if playing {
+        "Jeda"
+    } else {
+        "Putar"
+    }
+}
+
+fn bw_player_seek_button(mut v: ui.View<Msg>, st: DesignStyles, key: str, wrap_key: str, num_wrap_key: str, num_key: str, icon_key: str, icon: BwIcon, size: f32, move msg: Msg, label: str) {
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        v.col(wrap_key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
+            bw_icon(mut v, icon_key, icon, bw_text())
+        }
+        v.col(num_wrap_key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
+            v.text_box(num_key, "10", .Fixed(24.0), .Fixed(12.0), st.txt_seeknum)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn bw_player_controls(mut v: ui.View<Msg>, st: DesignStyles, playing: bool, loading: bool, compact: bool) {
+    let size = 48.0
+    let gap = if compact { 8.0 } else { 16.0 }
+    let icon = bw_player_play_icon(playing, loading)
+    let play_label = bw_player_play_label(playing, loading)
+    v.row("controls", ui.Box { h: .Fixed(48.0), gap: gap, align: .Center }) { mut v =>
+        bw_icon_button(mut v, "prev", "pic", .Prev, size, ui.StyleId.none(), Msg.Prev, "Lagu sebelumnya")
+        if !compact {
+            bw_player_seek_button(mut v, st, "back10", "bwrap", "bnwrap", "bn", "bic", .Rewind, size, Msg.SeekBack, "Mundur 10 detik")
+        }
+        bw_icon_button(mut v, "play", "picon", icon, size, st.btn_play, Msg.PlayPause, play_label)
+        if !compact {
+            bw_player_seek_button(mut v, st, "fwd10", "fwrap", "fnwrap", "fn", "fic", .Forward, size, Msg.SeekFwd, "Maju 10 detik")
+        }
+        bw_icon_button(mut v, "next", "nic", .Next, size, ui.StyleId.none(), Msg.Next, "Lagu berikutnya")
+    }
+}

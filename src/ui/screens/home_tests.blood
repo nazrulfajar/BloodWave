@@ -1,0 +1,38 @@
+namespace bloodwave
+
+test "home fits the design frames after safe areas, navigation and queue" {
+    assert bw_quick_grid(320.0 - 32.0).columns == 1
+    assert bw_quick_grid(412.0 - 40.0).columns == 1
+    assert bw_quick_grid(768.0 - 72.0 - 48.0).columns == 2
+    assert bw_quick_grid(1200.0 - 248.0 - 64.0).columns == 2
+    let wide = 1440.0 - 248.0 - 64.0
+    assert bw_quick_grid(wide).columns == 3
+    assert bw_quick_grid(wide - 352.0).columns == 2
+    assert bw_card_grid(wide).item_width == 208.0
+    assert bw_card_grid(wide - 352.0).item_width == 182.0
+    assert bw_card_grid(288.0).item_width == 136.0
+}
+
+test "cover placeholder takes one complete grapheme" {
+    assert bw_initial("") == "?"
+    assert bw_initial("Cahaya") == "C"
+    assert bw_initial("星空") == "星"
+    assert bw_initial("🎵 Music") == "🎵"
+}
+
+test "shared home and controls declare nodes with no desktop state" {
+    let widths: Vec<f32> = [288.0, 372.0, 648.0, 776.0, 1128.0]
+    let tracks: Vec<bloodwave.track.Track> = [
+        bloodwave.track.Track { title: "Langit", artist: "Malam" },
+        bloodwave.track.Track { title: "星空", artist: "夜" },
+    ]
+    for i in 0..widths.len() {
+        let v = ui.View.new<Msg>(256, widths[i], 832.0)
+        let st = bw_styles(mut v)
+        bw_home(mut v, st, tracks, 0, "Semua", widths[i])
+        let before_controls = v.node_count()
+        assert before_controls > 0
+        bw_player_controls(mut v, st, false, false, widths[i] < 480.0)
+        assert v.node_count() > before_controls
+    }
+}

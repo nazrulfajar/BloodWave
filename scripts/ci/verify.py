@@ -67,6 +67,19 @@ def build_desktop(target):
     return [exe]
 
 
+def check_waveui():
+    # Compile the shared screen without desktop State, audio, networking or host code.
+    root = Path(os.environ["RUNNER_TEMP"]) / "bw-ui"
+    source = root / "src"
+    source.mkdir(parents=True)
+    shutil.copy2("scripts/ci/waveui/package.blood", root)
+    for directory in ("waveui", "ui"):
+        shutil.copytree(Path("src") / directory, source / directory)
+    shutil.copy2("src/core/track.blood", source)
+    run("blood", "pkg", "lock", cwd=root)
+    run("blood", "test", cwd=root)
+
+
 def mobile_package():
     # Isolate the portable core: linking the desktop pkg/ui host into a
     # UIKit binary would require desktop window and renderer symbols.
@@ -79,6 +92,8 @@ def mobile_package():
     shutil.copy2(manifest, root)
     for directory in ("core", "mobile"):
         shutil.copytree(Path("src") / directory, source / directory)
+    # Test the sizing rules in the mobile package without linking a window host.
+    shutil.copytree(Path("src/waveui/layout"), source / "waveui/layout")
     for name in ("ytmusic.blood", "resolve.blood"):
         shutil.copy2(Path("src/stream") / name, source)
     run("blood", "pkg", "lock", cwd=root)
@@ -134,6 +149,8 @@ if __name__ == "__main__":
     target = sys.argv[1]
     DIST.mkdir(exist_ok=True)
     check_sources()
+    if target == "linux-x86_64":
+        check_waveui()
     if target == "android-arm64":
         package(target, build_mobile(target))
     else:
