@@ -36,69 +36,98 @@ fn bw_page_title(p: Page) -> str {
     }
 }
 
+fn bw_side_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, icon: BwIcon, active: bool, show_ind: bool, move msg: Msg) {
+    let row_st = if active { st.nav_on } else { st.nav_off }
+    let ink = if active { bw_accent() } else { bw_text() }
+    let txt = if active { st.txt_nav_on } else { st.txt_nav }
+    v.row(key, ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        if show_ind {
+            v.col("ind", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: st.nav_ind }, |mut _v| {})
+        } else {
+            v.spacer("ind", .Fixed(3.0), .Fixed(20.0))
+        }
+        v.spacer("g1", .Fixed(16.0), .Fixed(1.0))
+        bw_icon_center(mut v, "ic", icon, 20.0, 20.0, ink)
+        v.spacer("g2", .Fixed(14.0), .Fixed(1.0))
+        v.text_box("label", label, .Fill, .Fixed(20.0), txt)
+    }
+}
+
 fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let lib = bw_is_library_page(s.page)
     v.col("sidebar", ui.Box { w: .Fixed(247.0), h: .Fill, style: st.bar_bg, gap: 0.0 }) { mut v =>
         v.spacer("topspace", .Fill, .Fixed(71.0))
-        v.row("brand", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
-            v.text_box("mark", "|||", .Fixed(28.0), .Fixed(24.0), st.txt_mark)
-            v.text_box("name", "BloodWave", .Fill, .Fixed(28.0), st.txt_brand)
+        v.row("brand", ui.Box { h: .Fixed(36.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+            bw_brand_logo(mut v, "logo")
+            v.spacer("lgap", .Fixed(12.5), .Fixed(1.0))
+            v.text_box("name", "BloodWave", .Fixed(139.0), .Fixed(27.0), st.txt_brand)
         }
         v.spacer("gapbrand", .Fill, .Fixed(38.0))
-        v.col("navlist", ui.Box { gap: 3.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            bw_nav_row(mut v, st, "nav-home", "Beranda", Page.Home, s.page == Page.Home)
-            bw_nav_row(mut v, st, "nav-search", "Cari", Page.SearchPage, s.page == Page.SearchPage)
-            bw_nav_row(mut v, st, "nav-library", "Pustaka", Page.Library, s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked)
+        let padx = ui.Insets { left: 14.0, top: 0.0, right: 13.0, bottom: 0.0 }
+        v.col("navlist", ui.Box { gap: 3.0, pad: padx }) { mut v =>
+            bw_side_row(mut v, st, "nav-home", "Beranda", if s.page == Page.Home { .Home } else { .HomeOff }, s.page == Page.Home, s.page == Page.Home, Msg.Navigate(Page.Home))
+            bw_side_row(mut v, st, "nav-search", "Cari", .Search, s.page == Page.SearchPage, false, Msg.Navigate(Page.SearchPage))
+            let lib_on = s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked || s.page == Page.Artist || s.page == Page.Album || s.page == Page.Playlist || s.page == Page.Settings || s.page == Page.Recap
+            bw_side_row(mut v, st, "nav-library", "Pustaka", .Library, lib_on, false, Msg.Navigate(Page.Library))
         }
         if lib {
             v.spacer("gc", .Fill, .Fixed(24.0))
-            v.row("collabelrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(22.0) }) { mut v =>
-                v.text_box("collabel", "Koleksi", .Fill, .Fixed(18.0), st.txt_muted13)
+            v.row("collabelrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(18.0) }) { mut v =>
+                v.text_box("collabel", "Koleksi", .Fill, .Fixed(18.0), st.txt_nav_muted)
             }
-            v.col("navlist2", ui.Box { gap: 3.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-                bw_nav_row(mut v, st, "nav-artist", "Artis", Page.Artist, s.page == Page.Artist)
-                bw_nav_row(mut v, st, "nav-album", "Album", Page.Album, s.page == Page.Album)
-                bw_nav_row(mut v, st, "nav-playlist", "Playlist", Page.Playlist, s.page == Page.Playlist)
-                bw_nav_row(mut v, st, "nav-recap", "Rekap", Page.Recap, s.page == Page.Recap)
+            v.spacer("gapk", .Fill, .Fixed(10.0))
+            v.col("navlist2", ui.Box { gap: 3.0, pad: padx }) { mut v =>
+                bw_side_row(mut v, st, "nav-artist", "Artis", .Heart, s.page == Page.Artist, false, Msg.Navigate(Page.Artist))
+                bw_side_row(mut v, st, "nav-album", "Album", .Device, s.page == Page.Album, false, Msg.Navigate(Page.Album))
+                bw_side_row(mut v, st, "nav-playlist", "Playlist", .Playlist, s.page == Page.Playlist, false, Msg.Navigate(Page.Playlist))
+                bw_side_row(mut v, st, "nav-recap", "Rekap", .Recent, s.page == Page.Recap, false, Msg.Navigate(Page.Recap))
             }
-            v.spacer("gq", .Fill, .Fixed(16.0))
-            v.col("navsettings", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-                bw_nav_row(mut v, st, "nav-settings", "Pengaturan", Page.Settings, s.page == Page.Settings)
+            v.spacer("gq2", .Fill, .Fixed(16.0))
+            v.col("navsettings", ui.Box { pad: padx }) { mut v =>
+                bw_side_row(mut v, st, "nav-settings", "Pengaturan", .Settings, s.page == Page.Settings, false, Msg.Navigate(Page.Settings))
             }
             v.spacer("grow", .Fill, .Fill)
         } else {
             v.spacer("gses", .Fill, .Fixed(40.0))
-            v.row("sesrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(22.0) }) { mut v =>
-                v.text_box("seslabel", "Sesi ini", .Fill, .Fixed(18.0), st.txt_muted13)
+            v.row("sesrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(18.0) }) { mut v =>
+                v.text_box("seslabel", "Sesi ini", .Fill, .Fixed(18.0), st.txt_nav_muted)
             }
-            v.spacer("gq", .Fill, .Fixed(6.0))
-            v.col("queuewrap", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-                v.row("nav-queue", ui.Box { h: .Fixed(48.0), style: if s.queue_open { st.nav_on } else { st.nav_off }, align: .Center, gap: 14.0 }) { mut v =>
+            v.spacer("gq", .Fill, .Fixed(10.0))
+            v.col("queuewrap", ui.Box { pad: padx }) { mut v =>
+                v.row("nav-queue", ui.Box { h: .Fixed(48.0), style: if s.queue_open { st.nav_on } else { st.nav_off }, align: .Center, gap: 0.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
                     v.on_click(Msg.ToggleQueue)
-                    v.spacer("qind", .Fixed(3.0), .Fixed(20.0))
-                    v.spacer("lblpad", .Fixed(35.0), .Fixed(1.0))
-                    v.text_box("label", "Antrean", .Fill, .Fixed(22.0), if s.queue_open { st.txt_nav_on } else { st.txt_nav })
-                    v.col("badge", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: st.count_badge, align: .Center }) { mut v =>
-                        v.text_box("cnt", "${s.player.tracks.len()}", .Fixed(24.0), .Fixed(18.0), st.txt_badge)
+                    if s.queue_open {
+                        v.col("qind", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: st.nav_ind }, |mut _v| {})
+                    } else {
+                        v.spacer("qind", .Fixed(3.0), .Fixed(20.0))
                     }
-                    v.spacer("qr", .Fixed(14.0), .Fixed(1.0))
+                    v.spacer("qg1", .Fixed(16.0), .Fixed(1.0))
+                    bw_icon_center(mut v, "qic", .Queue, 20.0, 20.0, if s.queue_open { bw_accent() } else { bw_text() })
+                    v.spacer("qg2", .Fixed(14.0), .Fixed(1.0))
+                    v.text_box("label", "Antrean", .Fill, .Fixed(20.0), if s.queue_open { st.txt_nav_on } else { st.txt_nav })
+                    v.col("badge", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: st.count_badge, align: .Center, justify: .Center }) { mut v =>
+                        v.text_box("cnt", "${s.player.tracks.len()}", .Fixed(24.0), .Fixed(16.0), st.txt_badge)
+                    }
                 }
             }
-            v.spacer("grow", .Fill, .Fill)
             if bw_cur_title(s).is_empty() {
-                v.row("nowemptyrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(22.0) }) { mut v =>
+                v.spacer("grow", .Fill, .Fill)
+                v.row("nowemptyrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(20.0) }) { mut v =>
                     v.text_box("nowempty", "Belum ada lagu diputar", .Fill, .Fixed(20.0), st.txt_muted14)
                 }
-                v.spacer("bottome", .Fill, .Fixed(30.0))
+                v.spacer("bottome", .Fill, .Fixed(32.0))
             } else {
-                v.row("nowlabelrow", ui.Box { pad: ui.Insets.xy(29.0, 0.0), h: .Fixed(24.0) }) { mut v =>
-                    v.text_box("nowlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(20.0), st.txt_accent13)
+                v.spacer("gnow", .Fill, .Fixed(63.0))
+                v.row("nowlabelrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
+                    bw_waveform_icon(mut v, "nowwave", 18.5, 24.0, bw_red())
+                    v.text_box("nowlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(17.0), st.txt_accent14)
                 }
                 v.spacer("gcover", .Fill, .Fixed(11.0))
-                v.row("nowcoverrow", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                v.row("nowcoverrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 27.0, bottom: 0.0 } }) { mut v =>
                     bw_cover(mut v, "nowcover", bw_cur_title(s), 192.0, 56.0, st.cover_lg, st.letter_lg)
                 }
-                v.spacer("bottompad", .Fill, .Fixed(32.0))
+                v.spacer("bottompad", .Fill, .Fill)
             }
         }
     }
@@ -106,17 +135,23 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 
 fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let show_back = s.page != Page.Home && s.page != Page.SearchPage && s.page != Page.Library
+    let sw = if s.queue_open { 462.0 } else { 471.0 }
     v.col("header", ui.Box { h: .Fixed(88.0), gap: 0.0 }) { mut v =>
         v.spacer("hpad", .Fill, .Fixed(8.0))
-        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
+        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 0.0 } }) { mut v =>
             if show_back {
-                v.button_box("back", "<", .Fixed(40.0), .Fixed(40.0), st.btn_ghost, Msg.PageBack)
+                v.col("back", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: st.btn_circle, align: .Center, justify: .Center }) { mut v =>
+                    bw_icon(mut v, "bic", .ChevronLeft, bw_text())
+                }
+                v.on_click(Msg.PageBack)
                 v.spacer("bksp", .Fixed(12.0), .Fixed(1.0))
             }
-            v.text_box("pagetitle", bw_page_title(s.page), .Fixed(300.0), .Fixed(44.0), st.txt_page)
-            v.spacer("hsp", .Fill, .Fill)
-            v.col("searchcol", ui.Box { w: .Fixed(471.0) }) { mut v =>
-                v.field("headsearch", "Cari lagu, artis, atau album", s.query.clone(), ui.FieldSpec { style: st.field }, |move text| .QueryChanged(move text))
+            v.text_box("pagetitle", bw_page_title(s.page), .Fill, .Fixed(38.0), st.txt_page)
+            v.row("searchbox", ui.Box { w: .Fixed(sw), h: .Fixed(48.0), style: st.search_shell, gap: 14.0, align: .Center }) { mut v =>
+                bw_icon_sized(mut v, "sicon", .Search, 18.1, 17.9, bw_muted())
+                v.col("sfield", ui.Box { w: .Fill, h: .Fixed(24.0) }) { mut v =>
+                    v.field("headsearch", "Cari lagu, artis, atau album", s.query.clone(), ui.FieldSpec { style: st.field_inner }, |move text| .QueryChanged(move text))
+                }
             }
             v.spacer("hsb", .Fixed(8.0), .Fixed(1.0))
             v.button_box("searchbtn", "Cari", .Fixed(96.0), .Fixed(48.0), st.btn_red, Msg.Search)
@@ -124,55 +159,91 @@ fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
-fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    v.col("queuepanel", ui.Box { w: .Fixed(320.0), h: .Fill, style: st.queue_bg, gap: 12.0 }) { mut v =>
-        v.scroll("queue-scroll", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-            v.row("qhead", ui.Box { align: .Center }) { mut v =>
-                v.text_box("qtitle", "Antrean", .Fill, .Fixed(30.0), st.txt_section24)
-                v.button_box("qclose", "Tutup", .Fixed(76.0), .Fixed(38.0), st.btn_ghost, Msg.ToggleQueue)
+fn bw_queue_row(mut v: ui.View<Msg>, st: DesignStyles, ix: u64, tr: bloodwave.track.Track) {
+    v.col_ix(ix, ui.Box { w: .Fixed(304.0), h: .Fixed(74.0), gap: 0.0 }) { mut v =>
+        v.row("hit", ui.Box { h: .Fixed(73.0), gap: 0.0, align: .Center }) { mut v =>
+            v.on_click(Msg.TrackPicked(ix))
+            v.text_box("num", bw_num2(ix + 1), .Fixed(28.0), .Fixed(16.0), st.txt_nav_muted)
+            v.col("coverbox", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                bw_cover(mut v, "cover", tr.title.clone(), 48.0, 26.0, st.cover_sm, st.letter_sm)
             }
-            if s.player.tracks.is_empty() {
-                v.text_box("qempty", "Antrean kosong", .Fill, .Fixed(22.0), st.txt_muted16)
-                v.text_box("qempty2", "Cari lagu atau buka file untuk mengisinya.", .Fill, .Fixed(20.0), st.txt_muted14)
-            } else {
-                v.text_box("qlabel", "Diputar", .Fill, .Fixed(18.0), st.txt_accent13)
-                let cur = track_at(s.player.tracks, s.player.index)
-                v.row("qnow", ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
-                    v.on_click(Msg.TrackPicked(s.player.index))
-                    bw_cover(mut v, "cover", cur.title.clone(), 52.0, 30.0, st.cover_sm, st.letter_sm)
-                    v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text_box("title", cur.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
-                        v.text_box("artist", cur.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+            v.spacer("cgap", .Fixed(12.0), .Fixed(1.0))
+            v.col("meta", ui.Box { gap: 6.0 }) { mut v =>
+                v.text_box("title", tr.title.clone(), .Fill, .Fixed(18.0), st.txt_white15)
+                v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(17.0), st.txt_muted14)
+            }
+        }
+        v.row("sep", ui.Box { h: .Fixed(1.0), pad: ui.Insets { left: 88.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
+        }
+    }
+}
+
+fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("queuepanel", ui.Box { w: .Fixed(352.0), h: .Fill, style: st.queue_panel, gap: 0.0 }) { mut v =>
+        v.scroll("queue-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("qcontent", ui.Box { w: .Fill, gap: 0.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 19.0, bottom: 24.0 } }) { mut v =>
+                v.spacer("qtop", .Fill, .Fixed(20.0))
+                v.row("qhead", ui.Box { h: .Fixed(48.0), align: .Center, gap: 0.0 }) { mut v =>
+                    v.text_box("qtitle", "Antrean", .Fill, .Fixed(27.0), st.txt_queue_title)
+                    v.col("qclose", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), style: st.btn_circle, align: .Center, justify: .Center }) { mut v =>
+                        bw_icon(mut v, "cic", .Close, bw_muted())
                     }
+                    v.on_click(Msg.ToggleQueue)
                 }
-                v.text_box("qprev", "Sebelumnya", .Fill, .Fixed(24.0), st.txt_section24)
-                for i in 0..s.player.tracks.len() {
-                    if i < s.player.index {
-                        let tr = track_at(s.player.tracks, i)
-                        v.row_ix(i, ui.Box { h: .Fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
-                            v.on_click(Msg.TrackPicked(i))
-                            v.text_box("num", bw_num2(i + 1), .Fixed(28.0), .Fixed(18.0), st.txt_muted13)
-                            bw_cover(mut v, "cover", tr.title.clone(), 38.0, 22.0, st.cover_sm, st.letter_sm)
-                            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                                v.text_box("title", tr.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
-                                v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
-                            }
+                if s.player.tracks.is_empty() {
+                    v.spacer("qemptygap", .Fill, .Fixed(36.0))
+                    v.text_box("qempty", "Antrean kosong", .Fill, .Fixed(24.0), st.txt_card)
+                    v.spacer("qemptyg2", .Fill, .Fixed(8.0))
+                    v.text_box("qempty2", "Cari lagu atau buka file untuk mengisinya.", .Fill, .Fixed(20.0), st.txt_muted14)
+                } else {
+                    let cur = track_at(s.player.tracks, s.player.index)
+                    v.spacer("qsgap", .Fill, .Fixed(32.0))
+                    v.row("qstatus", ui.Box { h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
+                        bw_waveform_icon(mut v, "qwave", 18.5, 24.0, bw_red())
+                        v.text_box("qlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(17.0), st.txt_accent14)
+                    }
+                    v.spacer("qcgap", .Fill, .Fixed(16.0))
+                    v.row("qnow", ui.Box { h: .Fixed(72.0), gap: 16.0, align: .Start }) { mut v =>
+                        v.col("qcoverbox", ui.Box { w: .Fixed(72.0), h: .Fixed(72.0), align: .Center, justify: .Center }) { mut v =>
+                            bw_cover(mut v, "qcover", cur.title.clone(), 72.0, 32.0, st.cover_lg, st.letter_md)
+                        }
+                        v.col("qnowmeta", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: 0.0, top: 11.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.text_box("qnowtitle", cur.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                            v.text_box("qnowartist", cur.artist.clone(), .Fill, .Fixed(17.0), st.txt_muted14)
                         }
                     }
-                }
-                v.text_box("qnext", "Berikutnya", .Fill, .Fixed(24.0), st.txt_section24)
-                for i in 0..s.player.tracks.len() {
-                    if i > s.player.index {
-                        let tr = track_at(s.player.tracks, i)
-                        v.row_ix(i, ui.Box { h: .Fixed(52.0), gap: 10.0, align: .Center }) { mut v =>
-                            v.on_click(Msg.TrackPicked(i))
-                            v.text_box("num", bw_num2(i + 1), .Fixed(28.0), .Fixed(18.0), st.txt_muted13)
-                            bw_cover(mut v, "cover", tr.title.clone(), 38.0, 22.0, st.cover_sm, st.letter_sm)
-                            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                                v.text_box("title", tr.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
-                                v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+                    let has_prev = s.player.index > 0
+                    let has_next = s.player.index + 1 < s.player.tracks.len()
+                    if has_prev {
+                        v.spacer("qpgap", .Fill, .Fixed(47.0))
+                        v.row("qprevhead", ui.Box { h: .Fixed(22.0) }) { mut v =>
+                            v.text_box("qprev", "Sebelumnya", .Fill, .Fixed(22.0), st.txt_section18)
+                        }
+                        v.spacer("qpgap2", .Fill, .Fixed(15.0))
+                        for i in 0..s.player.tracks.len() {
+                            if i < s.player.index {
+                                let tr = track_at(s.player.tracks, i)
+                                bw_queue_row(mut v, st, i, tr)
                             }
                         }
+                        v.spacer("qnextgap", .Fill, .Fixed(38.0))
+                    } else {
+                        v.spacer("qnextgap0", .Fill, .Fixed(47.0))
+                    }
+                    v.row("qnexthead", ui.Box { h: .Fixed(22.0) }) { mut v =>
+                        v.text_box("qnext", "Berikutnya", .Fill, .Fixed(22.0), st.txt_section18)
+                    }
+                    v.spacer("qngap2", .Fill, .Fixed(15.0))
+                    if has_next {
+                        for i in 0..s.player.tracks.len() {
+                            if i > s.player.index {
+                                let tr = track_at(s.player.tracks, i)
+                                bw_queue_row(mut v, st, i, tr)
+                            }
+                        }
+                    } else {
+                        v.text_box("qnope", "Tidak ada lagu berikutnya.", .Fill, .Fixed(20.0), st.txt_muted14)
                     }
                 }
             }
@@ -181,10 +252,12 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 }
 
 fn bw_paint_progress(mut c: ui.canvas.Ctx, fill_end: f32) {
-    let track = ui.canvas.StrokeStyle { width: 4.0, ink: bw_track(), ..ui.canvas.StrokeStyle.plain(bw_track()) }
-    let fill = ui.canvas.StrokeStyle { width: 4.0, ink: bw_red(), ..ui.canvas.StrokeStyle.plain(bw_red()) }
+    let track = ui.canvas.StrokeStyle { width: 4.0, ink: bw_track(), caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(bw_track()) }
+    let fill = ui.canvas.StrokeStyle { width: 4.0, ink: bw_red(), caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(bw_red()) }
     c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(454.0, 4.0), track)
-    c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(fill_end, 4.0), fill)
+    if fill_end > 2.0 {
+        c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(fill_end, 4.0), fill)
+    }
 }
 
 fn bw_player_shell(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
@@ -201,37 +274,86 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let pos = s.player.position_ms
     let ratio = if dur > 0 { pos.to_f32() / dur.to_f32() } else { 0.0 }
     let clamped = if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio }
-    let fill_end = 456.0 * clamped
+    let fill_end = 2.0 + 452.0 * clamped
     let source = if s.local_file { "" } else if bw_cur_artist(s).is_empty() { "" } else { "  ·  YouTube Music" }
-    let play_label = if s.phase != .Idle { "Stop" } else if s.player.playing { "Pause" } else { "Play" }
-    v.col("player", ui.Box { h: .Fill, style: st.player_bg, gap: 6.0 }) { mut v =>
-        v.row("prow", ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Center }) { mut v =>
-            v.col("pnow", ui.Box { w: .Fixed(258.0), gap: 2.0 }) { mut v =>
-                v.text_box("ptitle", if bw_cur_title(s).is_empty() { "Belum ada lagu" } else { bw_cur_title(s) }, .Fill, .Fixed(24.0), st.txt_bar_title)
-                v.text_box("partist", "${bw_cur_artist(s)}$source", .Fill, .Fixed(18.0), st.txt_muted14)
+    let ptitle = if bw_cur_title(s).is_empty() { "Belum ada lagu" } else { bw_cur_title(s) }
+    let cartist = if bw_cur_artist(s).is_empty() { "Pilih lagu untuk mulai" } else { "${bw_cur_artist(s)}${source}" }
+    let lyrics_on = s.page == Page.Lyrics
+    let q_ink = if s.queue_open { bw_accent() } else { bw_text() }
+    let l_ink = if lyrics_on { bw_accent() } else { bw_text() }
+    v.col("player", ui.Box { h: .Fill, style: st.player_bg, gap: 0.0 }) { mut v =>
+        v.spacer("ptop", .Fill, .Fixed(7.0))
+        v.row("prow", ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Start }) { mut v =>
+            v.col("pnow", ui.Box { w: .Fixed(310.0), h: .Fixed(70.0), gap: 6.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text_box("ptitle", ptitle, .Fill, .Fixed(24.0), st.txt_bar_title)
+                v.text_box("partist", cartist, .Fill, .Fixed(17.0), st.txt_muted14)
             }
-            v.spacer("psp1", .Fill, .Fill)
-            v.row("controls", ui.Box { gap: 16.0, align: .Center }) { mut v =>
-                v.button_box("prev", "Prev", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.Prev)
-                v.button_box("back10", "-10", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.SeekBack)
-                v.button_box("play", play_label, .Fixed(48.0), .Fixed(48.0), st.btn_red, Msg.PlayPause)
-                v.button_box("fwd10", "+10", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.SeekFwd)
-                v.button_box("next", "Next", .Fixed(48.0), .Fixed(48.0), st.btn_flat, Msg.Next)
+            v.spacer("pg1", .Fixed(226.0), .Fixed(1.0))
+            v.row("controls", ui.Box { h: .Fixed(48.0), gap: 16.0, align: .Center }) { mut v =>
+                v.col("prev", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                    bw_icon(mut v, "pic", .Prev, bw_text())
+                }
+                v.on_click(Msg.Prev)
+                v.stack("back10", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
+                    v.col("bwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                        bw_icon(mut v, "bic", .Rewind, bw_text())
+                    }
+                    v.col("bnwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                        v.text_box("bn", "10", .Fixed(24.0), .Fixed(12.0), st.txt_seeknum)
+                    }
+                }
+                v.on_click(Msg.SeekBack)
+                v.col("play", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), style: st.btn_play, align: .Center, justify: .Center }) { mut v =>
+                    if s.phase != .Idle {
+                        bw_icon(mut v, "picon", .Stop, bw_text())
+                    } else if s.player.playing {
+                        bw_icon(mut v, "picon", .Pause, bw_text())
+                    } else {
+                        bw_icon(mut v, "picon", .Play, bw_text())
+                    }
+                }
+                v.on_click(Msg.PlayPause)
+                v.stack("fwd10", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
+                    v.col("fwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                        bw_icon(mut v, "fic", .Forward, bw_text())
+                    }
+                    v.col("fnwrap", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                        v.text_box("fn", "10", .Fixed(24.0), .Fixed(12.0), st.txt_seeknum)
+                    }
+                }
+                v.on_click(Msg.SeekFwd)
+                v.col("next", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                    bw_icon(mut v, "nic", .Next, bw_text())
+                }
+                v.on_click(Msg.Next)
             }
-            v.spacer("psp2", .Fill, .Fill)
-            v.row("pright", ui.Box { gap: 0.0, align: .Center }) { mut v =>
-                v.button_box("lyricsbtn", "Lirik", .Fixed(96.0), .Fixed(48.0), if s.page == Page.Lyrics { st.btn_bar_on } else { st.btn_bar }, Msg.ToggleLyrics)
-                v.spacer("rs", .Fixed(22.0), .Fixed(1.0))
-                v.button_box("queuebtn", "Antrean ^", .Fixed(140.0), .Fixed(48.0), if s.queue_open { st.btn_bar_on } else { st.btn_bar }, Msg.ToggleQueue)
+            v.spacer("pg2", .Fixed(278.0), .Fixed(1.0))
+            v.col("rightwrap", ui.Box { w: .Fixed(258.0), h: .Fixed(70.0), gap: 0.0, pad: ui.Insets { left: 0.0, top: 13.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.row("pright", ui.Box { h: .Fixed(48.0), gap: 22.0, align: .Center }) { mut v =>
+                    v.row("lyricsbtn", ui.Box { w: .Fixed(96.0), h: .Fixed(48.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        bw_icon(mut v, "lic", .Lyrics, l_ink)
+                        v.text_box("lt", "Lirik", .Fill, .Fixed(20.0), if lyrics_on { st.txt_white_accent16 } else { st.txt_white16m })
+                    }
+                    v.on_click(Msg.ToggleLyrics)
+                    v.row("queuebtn", ui.Box { w: .Fixed(140.0), h: .Fixed(48.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 } }) { mut v =>
+                        bw_icon(mut v, "qic", .Queue, q_ink)
+                        v.text_box("qt", "Antrean", .Fill, .Fixed(20.0), if s.queue_open { st.txt_white_accent16 } else { st.txt_white16m })
+                        v.col("qchev", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                            bw_icon(mut v, "qcic", if s.queue_open { .ChevronDown } else { .ChevronUp }, q_ink)
+                        }
+                    }
+                    v.on_click(Msg.ToggleQueue)
+                }
             }
         }
+        v.spacer("pgap", .Fill, .Fixed(6.0))
         v.row("progressrow", ui.Box { h: .Fixed(16.0), gap: 0.0, align: .Center }) { mut v =>
             v.spacer("prl", .Fill, .Fill)
-            v.text_box("pos", bloodwave.track.fmt_ms(pos), .Fixed(40.0), .Fixed(16.0), st.txt_time)
+            v.text_box("pos", bloodwave.track.fmt_ms(pos), .Fixed(40.0), .Fixed(16.0), st.txt_time_r)
             v.spacer("prg1", .Fixed(12.0), .Fixed(1.0))
             v.canvas("progress", ui.Size { w: 456.0, h: 8.0 }, |mut c, _| { bw_paint_progress(mut c, fill_end) })
             v.spacer("prg2", .Fixed(12.0), .Fixed(1.0))
-            v.text_box("dur", bloodwave.track.fmt_ms(dur), .Fixed(40.0), .Fixed(16.0), st.txt_time)
+            v.text_box("dur", bloodwave.track.fmt_ms(dur), .Fixed(40.0), .Fixed(16.0), st.txt_time_l)
             v.spacer("prr", .Fill, .Fill)
         }
     }

@@ -1,0 +1,474 @@
+namespace bloodwave
+
+// Ikon vektor untuk UI desktop. Koordinat mengikuti ekspor SVG FigCraft
+// (garis 1.9 px, ujung bulat) agar tampilan sama dengan acuan.
+
+fn bw_col(hex_r: u8, hex_g: u8, hex_b: u8, a: f32) -> ui.Color {
+    ui.Color.srgb(hex_r, hex_g, hex_b, a)
+}
+
+fn ic_st(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+}
+
+fn ic_line(mut c: ui.canvas.Ctx, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, ink: ui.Color) {
+    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x2, y2), ic_st(ink, width))
+}
+
+fn ic_poly(mut c: ui.canvas.Ctx, pts: Vec<ui.canvas.Pt>, width: f32, ink: ui.Color) {
+    if pts.len() < 2 { return }
+    let st = ic_st(ink, width)
+    for i in 0..pts.len() - 1 {
+        c.line(pts[i], pts[i + 1], st)
+    }
+}
+
+fn ic_closed(mut c: ui.canvas.Ctx, pts: Vec<ui.canvas.Pt>, width: f32, ink: ui.Color) {
+    if pts.len() < 2 { return }
+    let st = ic_st(ink, width)
+    for i in 0..pts.len() - 1 {
+        c.line(pts[i], pts[i + 1], st)
+    }
+    c.line(pts[pts.len() - 1], pts[0], st)
+}
+
+fn ic_circle_fill(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let center = ui.canvas.Pt.new(cx, cy)
+    let n = 24u64
+    let prev = ui.canvas.Pt.new(cx + r, cy)
+    for i in 1..n + 1 {
+        let a = i.to_f32() * 6.2831853 / n.to_f32()
+        let cur = ui.canvas.Pt.new(cx + std.f32.cos(a) * r, cy + std.f32.sin(a) * r)
+        c.tri_solid(center, prev, cur, ink, 0u32)
+        prev = cur
+    }
+}
+
+fn ic_circle_stroke(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, width: f32, ink: ui.Color) {
+    let center = ui.canvas.Pt.new(cx, cy)
+    let st = ic_st(ink, width)
+    // Empat busur seperempat agar tidak bergantung pada satu busur 2π.
+    c.arc(center, r, 0.0, 1.5707963, st)
+    c.arc(center, r, 1.5707963, 3.1415927, st)
+    c.arc(center, r, 3.1415927, 4.7123890, st)
+    c.arc(center, r, 4.7123890, 6.2831853, st)
+}
+
+fn ic_arc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, width: f32, ink: ui.Color) {
+    c.arc(ui.canvas.Pt.new(cx, cy), r, a0, a1, ic_st(ink, width))
+}
+
+fn ic_rect_fill(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let d = ui.canvas.Pt.new(x + w, y + h)
+    let e = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(a, b, d, ink, 0u32)
+    c.tri_solid(a, d, e, ink, 0u32)
+}
+
+fn ic_round_rect_fill(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, ink: ui.Color) {
+    // Persegi panjang dengan sudut membulat: isi inti lalu dua sumbu membulat.
+    let rr = if r > w * 0.5 { w * 0.5 } else { r }
+    let ry = if r > h * 0.5 { h * 0.5 } else { r }
+    ic_rect_fill(mut c, x, y + ry, w, h - 2.0 * ry, ink)
+    ic_rect_fill(mut c, x + rr, y, w - 2.0 * rr, h, ink)
+    if rr > 0.0 {
+        ic_circle_fill(mut c, x + rr, y + ry, rr, ink)
+        ic_circle_fill(mut c, x + w - rr, y + ry, rr, ink)
+        ic_circle_fill(mut c, x + rr, y + h - ry, rr, ink)
+        ic_circle_fill(mut c, x + w - rr, y + h - ry, rr, ink)
+    }
+}
+
+fn ic_rect_stroke(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, ink: ui.Color) {
+    let rr = if r > w * 0.5 { w * 0.5 } else { r }
+    let ry = if r > h * 0.5 { h * 0.5 } else { r }
+    let p0 = ui.canvas.Pt.new(x + rr, y)
+    let p1 = ui.canvas.Pt.new(x + w - rr, y)
+    let p2 = ui.canvas.Pt.new(x + w, y + ry)
+    let p3 = ui.canvas.Pt.new(x + w, y + h - ry)
+    let p4 = ui.canvas.Pt.new(x + w - rr, y + h)
+    let p5 = ui.canvas.Pt.new(x + rr, y + h)
+    let p6 = ui.canvas.Pt.new(x, y + h - ry)
+    let p7 = ui.canvas.Pt.new(x, y + ry)
+    let st = ic_st(ink, width)
+    c.line(p0, p1, st)
+    c.line(p2, p3, st)
+    c.line(p4, p5, st)
+    c.line(p6, p7, st)
+    if rr > 0.0 {
+        let r1 = if ry < rr { ry } else { rr }
+        c.quad_bezier(p1, ui.canvas.Pt.new(x + w - r1 * 0.3, y), p2, st)
+        c.quad_bezier(p3, ui.canvas.Pt.new(x + w, y + h - r1 * 0.3), p4, st)
+        c.quad_bezier(p5, ui.canvas.Pt.new(x + r1 * 0.3, y + h), p6, st)
+        c.quad_bezier(p7, ui.canvas.Pt.new(x, y + r1 * 0.3), p0, st)
+    }
+}
+
+fn ic_paint(mut c: ui.canvas.Ctx, kind: BwIcon, w: f32, h: f32, ink: ui.Color) {
+    let sw = 1.9
+    match kind {
+        .Search => {
+            ic_circle_stroke(mut c, 8.35, 8.35, 7.4, sw, ink)
+            ic_line(mut c, 14.05, 13.85, 19.05, 18.85, sw, ink)
+        }
+        .Home => {
+            // Rumah terisi dengan celah pintu di bagian bawah.
+            let a = ui.canvas.Pt.new(w * 0.5, h * 0.02)
+            let b = ui.canvas.Pt.new(w, h * 0.42)
+            let cc = ui.canvas.Pt.new(0.0, h * 0.42)
+            c.tri_solid(a, b, cc, ink, 0u32)
+            ic_rect_fill(mut c, w * 0.02, h * 0.42, w * 0.34, h * 0.56, ink)
+            ic_rect_fill(mut c, w * 0.64, h * 0.42, w * 0.34, h * 0.56, ink)
+            ic_rect_fill(mut c, w * 0.36, h * 0.42, w * 0.28, h * 0.22, ink)
+        }
+        .HomeOff => {
+            ic_poly(mut c, [ui.canvas.Pt.new(w * 0.1, h * 0.45), ui.canvas.Pt.new(w * 0.5, h * 0.08), ui.canvas.Pt.new(w * 0.9, h * 0.45)], sw, ink)
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(w * 0.12, h * 0.45),
+                ui.canvas.Pt.new(w * 0.12, h * 0.92),
+                ui.canvas.Pt.new(w * 0.38, h * 0.92),
+                ui.canvas.Pt.new(w * 0.38, h * 0.62),
+                ui.canvas.Pt.new(w * 0.62, h * 0.62),
+                ui.canvas.Pt.new(w * 0.62, h * 0.92),
+                ui.canvas.Pt.new(w * 0.88, h * 0.92),
+                ui.canvas.Pt.new(w * 0.88, h * 0.45),
+            ], sw, ink)
+        }
+        .Library => {
+            // Buku/album dengan tutup atas dan not.
+            let sx = w / 17.9
+            let sy = h / 20.9
+            let st = ic_st(ink, sw)
+            c.line(ui.canvas.Pt.new(1.5 * sx, 3.0 * sy), ui.canvas.Pt.new(13.0 * sx, 3.0 * sy), st)
+            c.line(ui.canvas.Pt.new(3.5 * sx, 0.95 * sy), ui.canvas.Pt.new(11.5 * sx, 0.95 * sy), st)
+            ic_round_rect_stroke_raw(mut c, 0.95 * sx, 6.95 * sy, 16.0 * sx, 13.0 * sy, 2.0 * sx, sw, ink)
+            c.quad_bezier(ui.canvas.Pt.new(10.45 * sx, 9.95 * sy), ui.canvas.Pt.new(10.45 * sx, 14.35 * sy), ui.canvas.Pt.new(8.95 * sx, 14.95 * sy), st)
+            c.quad_bezier(ui.canvas.Pt.new(8.95 * sx, 14.95 * sy), ui.canvas.Pt.new(8.35 * sx, 15.6 * sy), ui.canvas.Pt.new(7.0 * sx, 15.4 * sy), st)
+            c.line(ui.canvas.Pt.new(10.45 * sx, 9.95 * sy), ui.canvas.Pt.new(13.0 * sx, 9.35 * sy), st)
+        }
+        .Queue => {
+            let sx = w / 21.4
+            let sy = h / 15.9
+            let st = ic_st(ink, sw)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 0.95 * sy), ui.canvas.Pt.new(19.45 * sx, 0.95 * sy), st)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 7.95 * sy), ui.canvas.Pt.new(10.45 * sx, 7.95 * sy), st)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 14.95 * sy), ui.canvas.Pt.new(10.45 * sx, 14.95 * sy), st)
+            ic_closed(mut c, [
+                ui.canvas.Pt.new(15.45 * sx, 5.95 * sy),
+                ui.canvas.Pt.new(20.45 * sx, 10.45 * sy),
+                ui.canvas.Pt.new(15.45 * sx, 14.95 * sy),
+            ], sw, ink)
+        }
+        .Sunset => {
+            let sx = w / 21.9
+            let sy = h / 18.9
+            let st = ic_st(ink, sw)
+            c.arc(ui.canvas.Pt.new(10.95 * sx, 13.95 * sy), 6.0 * sx, 3.1415927, 6.2831853, st)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 13.95 * sy), ui.canvas.Pt.new(20.95 * sx, 13.95 * sy), st)
+            c.line(ui.canvas.Pt.new(3.95 * sx, 17.95 * sy), ui.canvas.Pt.new(17.95 * sx, 17.95 * sy), st)
+            c.line(ui.canvas.Pt.new(10.95 * sx, 0.95 * sy), ui.canvas.Pt.new(10.95 * sx, 3.95 * sy), st)
+            c.line(ui.canvas.Pt.new(1.95 * sx, 4.95 * sy), ui.canvas.Pt.new(3.95 * sx, 6.95 * sy), st)
+            c.line(ui.canvas.Pt.new(19.95 * sx, 4.95 * sy), ui.canvas.Pt.new(17.95 * sx, 6.95 * sy), st)
+        }
+        .Headphones => {
+            let sx = w / 19.9
+            let sy = h / 19.9
+            let st = ic_st(ink, sw)
+            c.arc(ui.canvas.Pt.new(9.95 * sx, 9.95 * sy), 9.0 * sx, 3.1415927, 6.2831853, st)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 9.95 * sy), ui.canvas.Pt.new(0.95 * sx, 13.45 * sy), st)
+            c.line(ui.canvas.Pt.new(18.95 * sx, 9.95 * sy), ui.canvas.Pt.new(18.95 * sx, 13.45 * sy), st)
+            ic_round_rect_stroke_raw(mut c, 0.95 * sx, 10.95 * sy, 4.0 * sx, 8.0 * sy, 1.0 * sx, sw, ink)
+            ic_round_rect_stroke_raw(mut c, 14.95 * sx, 10.95 * sy, 4.0 * sx, 8.0 * sy, 1.0 * sx, sw, ink)
+        }
+        .Moon => {
+            let sx = w / 18.84
+            let sy = h / 19.66
+            let st = ic_st(ink, sw)
+            // Bulan sabit: dua lintasan kubik seperti di FigCraft.
+            c.cubic_bezier(ui.canvas.Pt.new(17.85 * sx, 13.95 * sy), ui.canvas.Pt.new(15.3 * sx, 16.3 * sy), ui.canvas.Pt.new(11.6 * sx, 17.6 * sy), ui.canvas.Pt.new(8.2 * sx, 16.9 * sy), st)
+            c.cubic_bezier(ui.canvas.Pt.new(8.2 * sx, 16.9 * sy), ui.canvas.Pt.new(4.3 * sx, 16.1 * sy), ui.canvas.Pt.new(1.2 * sx, 12.7 * sy), ui.canvas.Pt.new(1.4 * sx, 8.9 * sy), st)
+            c.cubic_bezier(ui.canvas.Pt.new(1.4 * sx, 8.9 * sy), ui.canvas.Pt.new(1.6 * sx, 5.1 * sy), ui.canvas.Pt.new(4.4 * sx, 2.0 * sy), ui.canvas.Pt.new(8.4 * sx, 1.2 * sy), st)
+            c.quad_bezier(ui.canvas.Pt.new(8.4 * sx, 1.2 * sy), ui.canvas.Pt.new(5.4 * sx, 5.6 * sy), ui.canvas.Pt.new(7.7 * sx, 9.3 * sy), st)
+            c.quad_bezier(ui.canvas.Pt.new(7.7 * sx, 9.3 * sy), ui.canvas.Pt.new(9.8 * sx, 12.6 * sy), ui.canvas.Pt.new(17.85 * sx, 13.0 * sy), st)
+            c.line(ui.canvas.Pt.new(14.889 * sx, 0.95 * sy), ui.canvas.Pt.new(14.889 * sx, 6.95 * sy), st)
+            c.line(ui.canvas.Pt.new(11.889 * sx, 3.95 * sy), ui.canvas.Pt.new(17.889 * sx, 3.95 * sy), st)
+        }
+        .Mic => {
+            let sx = w / 15.9
+            let sy = h / 20.9
+            let st = ic_st(ink, sw)
+            // Kapsul mikrofon.
+            ic_round_rect_stroke_raw(mut c, 4.95 * sx, 0.95 * sy, 6.0 * sx, 12.0 * sy, 3.0 * sx, sw, ink)
+            c.arc(ui.canvas.Pt.new(7.95 * sx, 8.95 * sy), 7.0 * sx, 0.0, 3.1415927, st)
+            c.line(ui.canvas.Pt.new(7.95 * sx, 15.95 * sy), ui.canvas.Pt.new(7.95 * sx, 19.95 * sy), st)
+            c.line(ui.canvas.Pt.new(3.95 * sx, 19.95 * sy), ui.canvas.Pt.new(11.95 * sx, 19.95 * sy), st)
+        }
+        .Prev => {
+            let sx = w / 16.0
+            let sy = h / 16.0
+            ic_rect_fill(mut c, 0.0, 0.0, 2.8 * sx, 16.0 * sy, ink)
+            let a = ui.canvas.Pt.new(16.0 * sx, 0.0)
+            let b = ui.canvas.Pt.new(4.0 * sx, 8.0 * sy)
+            let d = ui.canvas.Pt.new(16.0 * sx, 16.0 * sy)
+            c.tri_solid(a, b, d, ink, 0u32)
+        }
+        .Next => {
+            let sx = w / 16.0
+            let sy = h / 16.0
+            ic_rect_fill(mut c, 13.2 * sx, 0.0, 2.8 * sx, 16.0 * sy, ink)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(12.0 * sx, 8.0 * sy), ui.canvas.Pt.new(0.0, 16.0 * sy), ink, 0u32)
+        }
+        .Play => {
+            let sx = w / 15.0
+            let sy = h / 19.0
+            c.tri_solid(ui.canvas.Pt.new(1.0 * sx, 1.0 * sy), ui.canvas.Pt.new(14.0 * sx, 9.5 * sy), ui.canvas.Pt.new(1.0 * sx, 18.0 * sy), ink, 0u32)
+        }
+        .Pause => {
+            ic_round_rect_fill(mut c, w * 0.08, h * 0.04, w * 0.32, h * 0.92, w * 0.08, ink)
+            ic_round_rect_fill(mut c, w * 0.60, h * 0.04, w * 0.32, h * 0.92, w * 0.08, ink)
+        }
+        .Stop => {
+            ic_round_rect_fill(mut c, w * 0.16, h * 0.16, w * 0.68, h * 0.68, w * 0.08, ink)
+        }
+        .Rewind => {
+            let sx = w / 20.359
+            let sy = h / 20.99
+            let st = ic_st(ink, sw)
+            // Busur hampir penuh dengan celah di kiri atas.
+            c.arc(ui.canvas.Pt.new(10.2 * sx, 10.9 * sy), 9.1 * sx, 3.6, 6.75, st)
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(1.75 * sx, 6.15 * sy),
+                ui.canvas.Pt.new(1.75 * sx, 1.0 * sy),
+            ], sw, ink)
+            ic_line(mut c, 1.75 * sx, 6.15 * sy, 6.9 * sx, 6.15 * sy, sw, ink)
+        }
+        .Forward => {
+            let sx = w / 20.359
+            let sy = h / 20.99
+            let st = ic_st(ink, sw)
+            c.arc(ui.canvas.Pt.new(10.16 * sx, 10.9 * sy), 9.1 * sx, -0.45, 2.65, st)
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(18.6 * sx, 6.15 * sy),
+                ui.canvas.Pt.new(18.6 * sx, 1.0 * sy),
+            ], sw, ink)
+            ic_line(mut c, 18.6 * sx, 6.15 * sy, 13.45 * sx, 6.15 * sy, sw, ink)
+        }
+        .Lyrics => {
+            let sx = w / 21.9
+            let sy = h / 20.9
+            let st = ic_st(ink, sw)
+            c.line(ui.canvas.Pt.new(5.95 * sx, 5.95 * sy), ui.canvas.Pt.new(15.95 * sx, 5.95 * sy), st)
+            c.line(ui.canvas.Pt.new(5.95 * sx, 10.95 * sy), ui.canvas.Pt.new(11.95 * sx, 10.95 * sy), st)
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(3.95 * sx, 0.95 * sy),
+                ui.canvas.Pt.new(17.95 * sx, 0.95 * sy),
+                ui.canvas.Pt.new(20.95 * sx, 3.95 * sy),
+                ui.canvas.Pt.new(20.95 * sx, 12.95 * sy),
+                ui.canvas.Pt.new(17.95 * sx, 15.95 * sy),
+                ui.canvas.Pt.new(9.95 * sx, 15.95 * sy),
+                ui.canvas.Pt.new(3.95 * sx, 19.95 * sy),
+                ui.canvas.Pt.new(3.95 * sx, 15.95 * sy),
+                ui.canvas.Pt.new(0.95 * sx, 12.95 * sy),
+                ui.canvas.Pt.new(0.95 * sx, 3.95 * sy),
+            ], sw, ink)
+            c.line(ui.canvas.Pt.new(3.95 * sx, 0.95 * sy), ui.canvas.Pt.new(17.95 * sx, 0.95 * sy), st)
+        }
+        .ChevronUp => {
+            let sx = w / 15.9
+            let sy = h / 8.9
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(0.95 * sx, 7.95 * sy),
+                ui.canvas.Pt.new(7.95 * sx, 0.95 * sy),
+                ui.canvas.Pt.new(14.95 * sx, 7.95 * sy),
+            ], sw, ink)
+        }
+        .ChevronDown => {
+            let sx = w / 15.9
+            let sy = h / 8.9
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(0.95 * sx, 0.95 * sy),
+                ui.canvas.Pt.new(7.95 * sx, 7.95 * sy),
+                ui.canvas.Pt.new(14.95 * sx, 0.95 * sy),
+            ], sw, ink)
+        }
+        .ChevronRight => {
+            let sx = w / 8.9
+            let sy = h / 15.9
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(0.95 * sx, 0.95 * sy),
+                ui.canvas.Pt.new(7.95 * sx, 7.95 * sy),
+                ui.canvas.Pt.new(0.95 * sx, 14.95 * sy),
+            ], sw, ink)
+        }
+        .ChevronLeft => {
+            let sx = w / 8.9
+            let sy = h / 15.9
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(7.95 * sx, 0.95 * sy),
+                ui.canvas.Pt.new(0.95 * sx, 7.95 * sy),
+                ui.canvas.Pt.new(7.95 * sx, 14.95 * sy),
+            ], sw, ink)
+        }
+        .Close => {
+            let sx = w / 15.9
+            let sy = h / 15.9
+            ic_line(mut c, 0.95 * sx, 0.95 * sy, 14.95 * sx, 14.95 * sy, sw, ink)
+            ic_line(mut c, 14.95 * sx, 0.95 * sy, 0.95 * sx, 14.95 * sy, sw, ink)
+        }
+        .Dots => {
+            let cx = w * 0.5
+            ic_circle_fill(mut c, cx, h * 0.18, 1.75, ink)
+            ic_circle_fill(mut c, cx, h * 0.5, 1.75, ink)
+            ic_circle_fill(mut c, cx, h * 0.82, 1.75, ink)
+        }
+        .Heart => {
+            ic_circle_fill(mut c, w * 0.30, h * 0.34, w * 0.28, ink)
+            ic_circle_fill(mut c, w * 0.70, h * 0.34, w * 0.28, ink)
+            c.tri_solid(ui.canvas.Pt.new(w * 0.04, h * 0.42), ui.canvas.Pt.new(w * 0.96, h * 0.42), ui.canvas.Pt.new(w * 0.5, h * 0.96), ink, 0u32)
+        }
+        .Device => {
+            let sx = w / 15.9
+            let sy = h / 21.9
+            let st = ic_st(ink, sw)
+            ic_round_rect_stroke_raw(mut c, 0.95 * sx, 0.95 * sy, 14.0 * sx, 20.0 * sy, 2.0 * sx, sw, ink)
+            c.line(ui.canvas.Pt.new(5.95 * sx, 17.75 * sy), ui.canvas.Pt.new(9.95 * sx, 17.75 * sy), st)
+            c.line(ui.canvas.Pt.new(5.95 * sx, 3.95 * sy), ui.canvas.Pt.new(9.95 * sx, 3.95 * sy), st)
+        }
+        .Playlist => {
+            let sx = w / 19.9
+            let sy = h / 18.9
+            let st = ic_st(ink, sw)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 1.95 * sy), ui.canvas.Pt.new(10.95 * sx, 1.95 * sy), st)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 6.95 * sy), ui.canvas.Pt.new(8.95 * sx, 6.95 * sy), st)
+            c.line(ui.canvas.Pt.new(0.95 * sx, 11.95 * sy), ui.canvas.Pt.new(6.95 * sx, 11.95 * sy), st)
+            c.line(ui.canvas.Pt.new(13.95 * sx, 13.95 * sy), ui.canvas.Pt.new(13.95 * sx, 1.95 * sy), st)
+            c.line(ui.canvas.Pt.new(13.95 * sx, 1.95 * sy), ui.canvas.Pt.new(18.95 * sx, 0.95 * sy), st)
+            c.line(ui.canvas.Pt.new(18.95 * sx, 0.95 * sy), ui.canvas.Pt.new(18.95 * sx, 3.95 * sy), st)
+            c.line(ui.canvas.Pt.new(18.95 * sx, 3.95 * sy), ui.canvas.Pt.new(13.95 * sx, 4.95 * sy), st)
+            c.arc(ui.canvas.Pt.new(9.95 * sx, 13.95 * sy), 4.0 * sx, 0.0, 6.2831853, st)
+        }
+        .Recent => {
+            let sx = w / 19.896
+            let sy = h / 19.901
+            let st = ic_st(ink, sw)
+            c.arc(ui.canvas.Pt.new(9.95 * sx, 9.95 * sy), 8.95 * sx, 3.6, 6.5, st)
+            ic_poly(mut c, [
+                ui.canvas.Pt.new(3.95 * sx, 1.2 * sy),
+                ui.canvas.Pt.new(3.95 * sx, 6.2 * sy),
+                ui.canvas.Pt.new(8.95 * sx, 6.2 * sy),
+            ], sw, ink)
+            c.line(ui.canvas.Pt.new(9.95 * sx, 5.25 * sy), ui.canvas.Pt.new(9.95 * sx, 10.25 * sy), st)
+            c.line(ui.canvas.Pt.new(9.95 * sx, 10.25 * sy), ui.canvas.Pt.new(13.95 * sx, 12.25 * sy), st)
+        }
+        .Settings => {
+            let st = ic_st(ink, sw)
+            ic_circle_stroke(mut c, w * 0.5, h * 0.5, w * 0.27, sw, ink)
+            // Gigi luar disederhanakan menjadi delapan jari-jari pendek.
+            for i in 0..8u64 {
+                let a = i.to_f32() * 0.7853982
+                let r0 = w * 0.34
+                let r1 = w * 0.46
+                c.line(
+                    ui.canvas.Pt.new(w * 0.5 + std.f32.cos(a) * r0, h * 0.5 + std.f32.sin(a) * r0),
+                    ui.canvas.Pt.new(w * 0.5 + std.f32.cos(a) * r1, h * 0.5 + std.f32.sin(a) * r1),
+                    st,
+                )
+            }
+        }
+    }
+}
+
+fn ic_round_rect_stroke_raw(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, ink: ui.Color) {
+    let rr = if r > w * 0.5 { w * 0.5 } else { r }
+    let ry = if r > h * 0.5 { h * 0.5 } else { r }
+    let st = ic_st(ink, width)
+    c.line(ui.canvas.Pt.new(x + rr, y), ui.canvas.Pt.new(x + w - rr, y), st)
+    c.line(ui.canvas.Pt.new(x + w, y + ry), ui.canvas.Pt.new(x + w, y + h - ry), st)
+    c.line(ui.canvas.Pt.new(x + w - rr, y + h), ui.canvas.Pt.new(x + rr, y + h), st)
+    c.line(ui.canvas.Pt.new(x, y + h - ry), ui.canvas.Pt.new(x, y + ry), st)
+    let r1 = if ry < rr { ry } else { rr }
+    c.quad_bezier(ui.canvas.Pt.new(x + w - rr, y), ui.canvas.Pt.new(x + w - r1 * 0.3, y), ui.canvas.Pt.new(x + w, y + r1), st)
+    c.quad_bezier(ui.canvas.Pt.new(x + w, y + h - r1), ui.canvas.Pt.new(x + w, y + h - r1 * 0.3), ui.canvas.Pt.new(x + w - r1, y + h), st)
+    c.quad_bezier(ui.canvas.Pt.new(x + r1, y + h), ui.canvas.Pt.new(x + r1 * 0.3, y + h), ui.canvas.Pt.new(x, y + h - r1), st)
+    c.quad_bezier(ui.canvas.Pt.new(x, y + r1), ui.canvas.Pt.new(x, y + r1 * 0.3), ui.canvas.Pt.new(x + r1, y), st)
+}
+
+fn bw_icon_w(k: BwIcon) -> f32 {
+    match k {
+        .Search => 20.0,
+        .Home => 18.0,
+        .HomeOff => 18.0,
+        .Library => 17.9,
+        .Queue => 21.4,
+        .Sunset => 21.9,
+        .Headphones => 19.9,
+        .Moon => 18.84,
+        .Mic => 15.9,
+        .Prev => 16.0,
+        .Next => 16.0,
+        .Play => 15.0,
+        .Pause => 14.0,
+        .Stop => 14.0,
+        .Rewind => 20.36,
+        .Forward => 20.36,
+        .Lyrics => 21.9,
+        .ChevronUp => 15.9,
+        .ChevronDown => 15.9,
+        .ChevronRight => 8.9,
+        .ChevronLeft => 8.9,
+        .Close => 15.9,
+        .Dots => 4.0,
+        .Heart => 21.0,
+        .Device => 15.9,
+        .Playlist => 19.9,
+        .Recent => 19.9,
+        .Settings => 20.7,
+    }
+}
+
+fn bw_icon_h(k: BwIcon) -> f32 {
+    match k {
+        .Search => 19.8,
+        .Home => 18.5,
+        .HomeOff => 18.5,
+        .Library => 20.9,
+        .Queue => 15.9,
+        .Sunset => 18.9,
+        .Headphones => 19.9,
+        .Moon => 19.66,
+        .Mic => 20.9,
+        .Prev => 16.0,
+        .Next => 16.0,
+        .Play => 19.0,
+        .Pause => 18.0,
+        .Stop => 14.0,
+        .Rewind => 20.99,
+        .Forward => 20.99,
+        .Lyrics => 20.9,
+        .ChevronUp => 8.9,
+        .ChevronDown => 8.9,
+        .ChevronRight => 15.9,
+        .ChevronLeft => 15.9,
+        .Close => 15.9,
+        .Dots => 18.0,
+        .Heart => 18.74,
+        .Device => 21.9,
+        .Playlist => 18.9,
+        .Recent => 19.9,
+        .Settings => 22.3,
+    }
+}
+
+fn bw_icon_sized(mut v: ui.View<Msg>, key: str, kind: BwIcon, w: f32, h: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c| {
+        ic_paint(mut c, kind, w, h, ink)
+    })
+}
+
+fn bw_icon(mut v: ui.View<Msg>, key: str, kind: BwIcon, ink: ui.Color) {
+    let w = bw_icon_w(kind)
+    let h = bw_icon_h(kind)
+    bw_icon_sized(mut v, key, kind, w, h, ink)
+}

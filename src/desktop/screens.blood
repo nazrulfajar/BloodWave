@@ -5,12 +5,24 @@ namespace bloodwave
 fn bw_home(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let moods: Vec<str> = ["Semua", "Senja akustik", "Fokus", "Jazz malam", "Indie lokal"]
     let widths: Vec<f32> = [86.0, 152.0, 102.0, 136.0, 132.0]
+    let mood_icons: Vec<BwIcon> = [BwIcon.Sunset, BwIcon.Headphones, BwIcon.Moon, BwIcon.Mic, BwIcon.Search]
     v.col("home", ui.Box { gap: 0.0 }) { mut v =>
         v.spacer("chippad", .Fill, .Fixed(4.0))
         v.row("moods", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center }) { mut v =>
             for j in 0..moods.len() {
                 let label = moods[j].clone()
-                v.button_box("mood${j}", label.clone(), .Fixed(widths[j]), .Fixed(40.0), if s.mood == label { st.chip_on } else { st.chip_off }, Msg.MoodPicked(label.clone()))
+                let on = s.mood == label
+                if j == 0 {
+                    v.button_box("mood${j}", label.clone(), .Fixed(widths[j]), .Fixed(40.0), if on { st.chip_on } else { st.chip_off }, Msg.MoodPicked(label.clone()))
+                } else {
+                    v.row("mood${j}", ui.Box { w: .Fixed(widths[j]), h: .Fixed(40.0), style: if on { st.chip_on } else { st.chip_off }, gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                        v.on_click(Msg.MoodPicked(label.clone()))
+                        v.stack("mic", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center }) { mut v =>
+                            bw_icon(mut v, "g", mood_icons[j], if on { bw_text() } else { bw_accent() })
+                        }
+                        v.text_box("mt", label.clone(), .Fill, .Fixed(20.0), st.txt_white15)
+                    }
+                }
             }
         }
         v.spacer("gap1", .Fill, .Fixed(22.0))
@@ -19,36 +31,45 @@ fn bw_home(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         } else {
             v.row("listenhead", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
                 v.text_box("lt", "Dengarkan lagi", .Fill, .Fixed(30.0), st.txt_section)
-                v.button_box("lqueue", "Antrean  >", .Fixed(122.0), .Fixed(48.0), st.btn_bar, Msg.ToggleQueue)
+                bw_link_action(mut v, "lqueue", "Antrean", 122.0, st, Msg.ToggleQueue)
             }
             v.spacer("gap2", .Fill, .Fixed(14.0))
             let lim = if s.queue_open { 4u64 } else { 5u64 }
             let ncards = std.num.min(lim, s.player.tracks.len())
-            let cw = if s.queue_open { 186.0 } else { 207.0 }
-            let cgap = if s.queue_open { 21.0 } else { 23.0 }
+            let cw = if s.queue_open { 182.0 } else { 208.0 }
+            let cgap = if s.queue_open { 16.0 } else { 22.0 }
             v.row("cards", ui.Box { gap: cgap }) { mut v =>
                 for i in 0..ncards {
                     let tr = track_at(s.player.tracks, i)
                     let current = i == s.player.index
-                    v.col_ix(i, ui.Box { w: .Fixed(cw), gap: 8.0 }) { mut v =>
+                    v.col_ix(i, ui.Box { w: .Fixed(cw), gap: 0.0 }) { mut v =>
                         v.on_click(Msg.TrackPicked(i))
-                        bw_cover(mut v, "cover", tr.title.clone(), cw, cw * 0.27, st.cover_lg, st.letter_lg)
-                        v.text_box("title", tr.title.clone(), .Fill, .Fixed(22.0), if current { st.txt_card_on } else { st.txt_card })
-                        v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+                        bw_cover(mut v, "cover", tr.title.clone(), cw, cw * 0.27, if s.queue_open { st.cover_card } else { st.cover_lg }, st.letter_lg)
+                        v.spacer("ctgap", .Fill, .Fixed(9.0))
+                        if s.queue_open {
+                            v.text_box("title", tr.title.clone(), .Fill, .Fixed(17.0), if current { st.txt_card14_on } else { st.txt_card14 })
+                            v.spacer("cagap", .Fill, .Fixed(7.0))
+                        } else {
+                            v.text_box("title", tr.title.clone(), .Fill, .Fixed(20.0), if current { st.txt_card_on } else { st.txt_card })
+                            v.spacer("cagap", .Fill, .Fixed(4.0))
+                        }
+                        v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(17.0), st.txt_muted14)
                     }
                 }
             }
-            v.spacer("gap3", .Fill, .Fixed(25.0))
+            v.spacer("gap3", .Fill, .Fixed(if s.queue_open { 32.0 } else { 30.0 }))
             v.row("quickhead", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
                 v.text_box("qt", "Pilihan cepat", .Fill, .Fixed(30.0), st.txt_section)
-                v.button_box("qsearch", "Cari lagu  >", .Fixed(122.0), .Fixed(48.0), st.btn_bar, Msg.Navigate(Page.SearchPage))
+                bw_link_action(mut v, "qsearch", "Cari lagu", 122.0, st, Msg.Navigate(Page.SearchPage))
             }
-            v.spacer("gap4", .Fill, .Fixed(12.0))
+            v.spacer("gap4", .Fill, .Fixed(if s.queue_open { 16.0 } else { 12.0 }))
             let cols = if s.queue_open { 2u64 } else { 3u64 }
-            let colw = if s.queue_open { 390.0 } else { 358.0 }
-            v.row("quickgrid", ui.Box { gap: 27.0 }) { mut v =>
+            let colw = if s.queue_open { 376.0 } else { 358.0 }
+            let colgap = if s.queue_open { 24.0 } else { 27.0 }
+            let rowgap = if s.queue_open { 10.0 } else { 4.0 }
+            v.row("quickgrid", ui.Box { gap: colgap }) { mut v =>
                 for c in 0..cols {
-                    v.col_ix(c, ui.Box { w: .Fixed(colw), gap: 4.0 }) { mut v =>
+                    v.col_ix(c, ui.Box { w: .Fixed(colw), gap: rowgap }) { mut v =>
                         for k in 0..3u64 {
                             let ix = c * 3 + k
                             if ix < s.player.tracks.len() {
@@ -62,7 +83,6 @@ fn bw_home(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         }
     }
 }
-
 fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let tabs: Vec<str> = ["Semua", "Lagu", "Album", "Playlist", "Artis", "Pengguna"]
     v.col("searchpage", ui.Box { gap: 18.0 }) { mut v =>
