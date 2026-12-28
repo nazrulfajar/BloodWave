@@ -3,35 +3,145 @@ namespace bloodwave.queue
 @derive(Copy, Eq)
 pub enum RepeatMode { Off, All, One }
 
-/// Playback queue state: the part of a music player that decides what
-/// plays next. The desktop event handler owns audio resources.
 pub struct Player {
-    pub tracks: Vec<bloodwave.track.Track>,
+    pub entries: Vec<bloodwave.media.QueueEntry>,
     pub index: u64 = 0,
     pub playing: bool = false,
     pub shuffle: bool = false,
     pub repeat: RepeatMode = .Off,
     pub position_ms: u64 = 0,
+    pub revision: u64 = 0,
+    pub next_entry_id: u64 = 1,
+    original: Vec<u64> = [],
     seed: u64 = 22222,
+    undo_entries: Vec<bloodwave.media.QueueEntry> = [],
+    undo_index: u64 = 0,
+    undo_original: Vec<u64> = [],
+    undo_shuffle: bool = false,
+    undo_valid: bool = false,
 }
 
-pub fn Player.new(move tracks: Vec<bloodwave.track.Track>) -> Player {
-    Player {
-        tracks: tracks,
-        index: 0,
-        playing: false,
-        shuffle: false,
-        repeat: .Off,
-        position_ms: 0,
-        seed: 22222,
+pub fn repeat_from_label(label: str) -> RepeatMode {
+    if label == "all" {
+        .All
+    } else if label == "one" {
+        .One
+    } else {
+        .Off
     }
+}
+
+pub fn repeat_label(mode: RepeatMode) -> str {
+    match mode {
+        .Off => "off",
+        .All => "all",
+        .One => "one",
+    }
+}
+
+fn ids_of(entries: Vec<bloodwave.media.QueueEntry>) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..entries.len() {
+        match entries.get_cloned(i) {
+            .Some(e) => ids.push(e.entry_id),
+            .None => {}
+        }
+    }
+    ids
+}
+
+fn max_entry_id(entries: Vec<bloodwave.media.QueueEntry>) -> u64 {
+    let best = 0u64
+    for i in 0..entries.len() {
+        match entries.get_cloned(i) {
+            .Some(e) => {
+                if e.entry_id > best {
+                    best = e.entry_id
+                }
+            }
+            .None => {}
+        }
+    }
+    best
+}
+
+pub fn Player.new(tracks: Vec<bloodwave.track.Track>) -> Player {
+    let entries: Vec<bloodwave.media.QueueEntry> = []
+    let original: Vec<u64> = []
+    let id = 1u64
+    for track in tracks {
+        entries.push(bloodwave.media.entry_from_track(id, "queue", track))
+        original.push(id)
+        id += 1
+    }
+    Player {
+        entries: entries,
+        index: 0,
+        original: original,
+        next_entry_id: id,
+    }
+}
+
+pub fn Player.from_entries(entries: Vec<bloodwave.media.QueueEntry>) -> Player {
+    let original = ids_of(entries.clone())
+    let next = max_entry_id(entries.clone()) + 1
+    Player {
+        entries: entries.clone(),
+        index: 0,
+        original: original,
+        next_entry_id: next,
+    }
+}
+
+pub fn Player.len(s: Player) -> u64 {
+    s.entries.len()
+}
+
+fn entry_at(s: Player, i: u64) -> Option<bloodwave.media.QueueEntry> {
+    s.entries.get_cloned(i)
+}
+
+pub fn Player.current_entry(s: Player) -> Option<bloodwave.media.QueueEntry> {
+    if s.entries.is_empty() || s.index >= s.entries.len() {
+        return .None
+    }
+    s.entries.get_cloned(s.index)
 }
 
 pub fn Player.current(s: Player) -> Option<bloodwave.track.Track> {
-    match s.tracks.get_cloned(s.index) {
-        .Some(tr) => .Some(tr),
+    match s.current_entry() {
+        .Some(entry) => .Some(entry.track),
         .None => .None,
     }
+}
+
+pub fn Player.current_id(s: Player) -> u64 {
+    match s.current_entry() {
+        .Some(entry) => entry.entry_id,
+        .None => 0,
+    }
+}
+
+pub fn Player.current_source(s: Player) -> str {
+    match s.current_entry() {
+        .Some(entry) => entry.media.source,
+        .None => "",
+    }
+}
+
+pub fn Player.find_entry(s: Player, entry_id: u64) -> u64 {
+    let found = std.u64.MAX
+    for i in 0..s.entries.len() {
+        match s.entries.get_cloned(i) {
+            .Some(entry) => {
+                if found == std.u64.MAX && entry.entry_id == entry_id {
+                    found = i
+                }
+            }
+            .None => {}
+        }
+    }
+    found
 }
 
 pub fn Player.cycle_repeat(mut s: Player) {
@@ -42,33 +152,405 @@ pub fn Player.cycle_repeat(mut s: Player) {
     }
 }
 
-/// Manual "next". Returns false when the queue is exhausted.
-pub fn Player.advance(mut s: Player) -> bool {
-    s.position_ms = 0
-    let n = s.tracks.len()
-    if n == 0 {
+fn lcg(seed: u64) -> u64 {
+    (seed * 1103515245 + 12345) % 2147483648
+}
+
+pub fn shuffle_order(ids: Vec<u64>, current: u64, seed: u64) -> (Vec<u64>, u64) {
+    let out: Vec<u64> = []
+    let pool: Vec<u64> = []
+    let has_current = false
+    for i in 0..ids.len() {
+        match ids.get_cloned(i) {
+            .Some(id) => {
+                if id == current && !has_current {
+                    out.push(id)
+                    has_current = true
+                } else {
+                    pool.push(id)
+                }
+            }
+            .None => {}
+        }
+    }
+    let next_seed = seed
+    while pool.len() > 1 {
+        let mixed = lcg(next_seed)
+        let pick = mixed % pool.len()
+        next_seed = mixed
+        match pool.get_cloned(pick) {
+            .Some(chosen) => out.push(chosen),
+            .None => {}
+        }
+        let rest: Vec<u64> = []
+        for j in 0..pool.len() {
+            if j != pick {
+                match pool.get_cloned(j) {
+                    .Some(id) => rest.push(id),
+                    .None => {}
+                }
+            }
+        }
+        pool = rest
+    }
+    if pool.len() == 1 {
+        match pool.get_cloned(0) {
+            .Some(id) => out.push(id),
+            .None => {}
+        }
+    }
+    (out, next_seed)
+}
+
+pub fn reorder_entries(entries: Vec<bloodwave.media.QueueEntry>, order: Vec<u64>) -> Vec<bloodwave.media.QueueEntry> {
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    for i in 0..order.len() {
+        let wanted = match order.get_cloned(i) {
+            .Some(id) => id,
+            .None => 0,
+        }
+        let done = false
+        for j in 0..entries.len() {
+            if !done {
+                match entries.get_cloned(j) {
+                    .Some(entry) => {
+                        if entry.entry_id == wanted {
+                            out.push(entry)
+                            done = true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_undo(mut s: Player) {
+    s.undo_entries = s.entries.clone()
+    s.undo_index = s.index
+    s.undo_original = s.original.clone()
+    s.undo_shuffle = s.shuffle
+    s.undo_valid = true
+}
+
+pub fn Player.restore_order(mut s: Player) -> bool {
+    if s.entries.is_empty() {
+        s.shuffle = false
         return false
     }
-    if n == 1 {
-        return s.repeat == .All
-    }
-    if s.shuffle {
-        // Small LCG keeps shuffle deterministic for a given seed:
-        // no Random service needed, tests stay reproducible.
-        s.seed = (s.seed * 1103515245 + 12345) % 2147483648
-        let pick = s.seed % n
-        s.index = if pick == s.index { (pick + 1) % n } else { pick }
-        return true
-    }
-    let next = next_index(s.index, n, s.repeat == .All)
-    if next == std.u64.MAX {
+    let current = s.current_id()
+    let restored = reorder_entries(s.entries.clone(), s.original.clone())
+    if restored.len() != s.entries.len() {
         return false
     }
-    s.index = next
+    s.entries = restored
+    s.original = ids_of(s.entries)
+    s.index = s.find_entry(current)
+    if s.index == std.u64.MAX {
+        s.index = 0
+    }
+    s.shuffle = false
+    s.revision += 1
     true
 }
 
-/// std.u64.MAX denotes an exhausted or invalid queue across the C ABI.
+pub fn Player.toggle_shuffle(mut s: Player) -> bool {
+    if s.shuffle {
+        s.restore_order()
+        true
+    } else if s.entries.is_empty() {
+        s.shuffle = true
+        false
+    } else {
+        let current = s.current_id()
+        let (order, next_seed) = shuffle_order(ids_of(s.entries.clone()), current, s.seed)
+        s.entries = reorder_entries(s.entries.clone(), order)
+        s.seed = next_seed
+        s.index = s.find_entry(current)
+        if s.index == std.u64.MAX {
+            s.index = 0
+        }
+        s.shuffle = true
+        s.revision += 1
+        true
+    }
+}
+
+pub fn Player.select(mut s: Player, entry_id: u64) -> bool {
+    let found = s.find_entry(entry_id)
+    if found == std.u64.MAX {
+        return false
+    }
+    s.index = found
+    s.position_ms = 0
+    true
+}
+
+pub fn Player.play_context(mut s: Player, tracks: Vec<bloodwave.track.Track>, start: u64, origin: str) -> bool {
+    if tracks.is_empty() {
+        return false
+    }
+    let entries: Vec<bloodwave.media.QueueEntry> = []
+    let id = 1u64
+    for track in tracks {
+        entries.push(bloodwave.media.entry_from_track(id, origin, track))
+        id += 1
+    }
+    s.entries = entries
+    s.original = ids_of(s.entries.clone())
+    s.next_entry_id = id
+    s.index = if start < s.entries.len() { start } else { 0 }
+    s.position_ms = 0
+    s.shuffle = false
+    s.undo_valid = false
+    s.revision += 1
+    true
+}
+
+pub fn Player.play_entries(mut s: Player, entries: Vec<bloodwave.media.QueueEntry>, start: u64) -> bool {
+    if entries.is_empty() {
+        return false
+    }
+    s.entries = entries.clone()
+    s.original = ids_of(s.entries.clone())
+    s.next_entry_id = max_entry_id(s.entries.clone()) + 1
+    s.index = if start < s.entries.len() { start } else { 0 }
+    s.position_ms = 0
+    s.shuffle = false
+    s.undo_valid = false
+    s.revision += 1
+    true
+}
+
+pub fn Player.play_next(mut s: Player, track: bloodwave.track.Track, origin: str) -> u64 {
+    let id = s.next_entry_id
+    s.next_entry_id += 1
+    let entry = bloodwave.media.entry_from_track(id, origin, track)
+    let current_id = s.current_id()
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    let at = if s.entries.is_empty() { 0 } else { s.index + 1 }
+    for i in 0..s.entries.len() + 1 {
+        if i == at {
+            out.push(entry.clone())
+        }
+        if i < s.entries.len() {
+            match s.entries.get_cloned(i) {
+                .Some(e) => out.push(e),
+                .None => {}
+            }
+        }
+    }
+    s.entries = out
+    if s.entries.len() == 1 {
+        s.index = 0
+    }
+    let original = s.original.clone()
+    let next_original: Vec<u64> = []
+    let inserted = false
+    for i in 0..original.len() {
+        match original.get_cloned(i) {
+            .Some(x) => {
+                next_original.push(x)
+                if x == current_id && !inserted {
+                    next_original.push(id)
+                    inserted = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if inserted {
+        s.original = next_original
+    } else {
+        let appended = s.original.clone()
+        appended.push(id)
+        s.original = appended
+    }
+    s.revision += 1
+    id
+}
+
+pub fn Player.add_to_queue(mut s: Player, track: bloodwave.track.Track, origin: str) -> u64 {
+    let id = s.next_entry_id
+    s.next_entry_id += 1
+    let entry = bloodwave.media.entry_from_track(id, origin, track)
+    s.entries.push(entry)
+    let original = s.original.clone()
+    original.push(id)
+    s.original = original
+    if s.entries.len() == 1 {
+        s.index = 0
+    }
+    s.revision += 1
+    id
+}
+
+pub fn Player.remove_entry(mut s: Player, entry_id: u64) -> bool {
+    let idx = s.find_entry(entry_id)
+    if idx == std.u64.MAX {
+        return false
+    }
+    save_undo(mut s)
+    let old_current = s.current_id()
+    let removed_active = s.current_id() == entry_id
+    let out_entries: Vec<bloodwave.media.QueueEntry> = []
+    for i in 0..s.entries.len() {
+        if i != idx {
+            match s.entries.get_cloned(i) {
+                .Some(e) => out_entries.push(e),
+                .None => {}
+            }
+        }
+    }
+    let out_original: Vec<u64> = []
+    for i in 0..s.original.len() {
+        match s.original.get_cloned(i) {
+            .Some(id) => {
+                if id != entry_id {
+                    out_original.push(id)
+                }
+            }
+            .None => {}
+        }
+    }
+    s.entries = out_entries
+    s.original = out_original
+    if s.entries.is_empty() {
+        s.index = 0
+        s.position_ms = 0
+        s.shuffle = false
+    } else if removed_active {
+        s.index = if idx < s.entries.len() { idx } else { s.entries.len() - 1 }
+        s.position_ms = 0
+    } else if idx < s.index {
+        s.index -= 1
+    } else if old_current != s.current_id() {
+        s.index = s.find_entry(old_current)
+        if s.index == std.u64.MAX {
+            s.index = 0
+        }
+    }
+    s.revision += 1
+    true
+}
+
+pub fn Player.move_entry(mut s: Player, entry_id: u64, new_index: u64) -> bool {
+    let idx = s.find_entry(entry_id)
+    if idx == std.u64.MAX || s.entries.len() < 2 {
+        return false
+    }
+    let max_pos = s.entries.len() - 1
+    let target = if new_index > max_pos { max_pos } else { new_index }
+    if target == idx {
+        return false
+    }
+    save_undo(mut s)
+    let current = s.current_id()
+    let moving = match s.entries.get_cloned(idx) {
+        .Some(e) => e,
+        .None => return false,
+    }
+    let rest: Vec<bloodwave.media.QueueEntry> = []
+    for i in 0..s.entries.len() {
+        if i != idx {
+            match s.entries.get_cloned(i) {
+                .Some(e) => rest.push(e),
+                .None => {}
+            }
+        }
+    }
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    let k = 0u64
+    for i in 0..s.entries.len() {
+        if i == target {
+            out.push(moving.clone())
+        } else {
+            match rest.get_cloned(k) {
+                .Some(e) => out.push(e),
+                .None => {}
+            }
+            k += 1
+        }
+    }
+    s.entries = out
+    s.index = s.find_entry(current)
+    if s.index == std.u64.MAX {
+        s.index = 0
+    }
+    if !s.shuffle {
+        s.original = ids_of(s.entries.clone())
+    }
+    s.revision += 1
+    true
+}
+
+pub fn Player.clear_queue(mut s: Player) {
+    if s.entries.is_empty() {
+        return
+    }
+    save_undo(mut s)
+    s.entries = []
+    s.original = []
+    s.index = 0
+    s.position_ms = 0
+    s.shuffle = false
+    s.playing = false
+    s.revision += 1
+}
+
+pub fn Player.undo(mut s: Player) -> bool {
+    if !s.undo_valid {
+        return false
+    }
+    s.entries = s.undo_entries.clone()
+    s.index = s.undo_index
+    s.original = s.undo_original.clone()
+    s.shuffle = s.undo_shuffle
+    s.undo_valid = false
+    s.revision += 1
+    true
+}
+
+pub fn Player.preview_next(s: Player, natural: bool) -> Option<bloodwave.media.QueueEntry> {
+    let n = s.entries.len()
+    if n == 0 {
+        return .None
+    }
+    if natural && s.repeat == .One {
+        return entry_at(s, s.index)
+    }
+    if n == 1 {
+        if s.repeat == .All {
+            return entry_at(s, 0)
+        }
+        return .None
+    }
+    if s.index + 1 < n {
+        return entry_at(s, s.index + 1)
+    }
+    if s.repeat == .All {
+        return entry_at(s, 0)
+    }
+    .None
+}
+
+pub fn Player.advance(mut s: Player) -> bool {
+    s.position_ms = 0
+    match s.preview_next(false) {
+        .Some(entry) => {
+            let found = s.find_entry(entry.entry_id)
+            if found == std.u64.MAX {
+                return false
+            }
+            s.index = found
+            true
+        }
+        .None => false,
+    }
+}
+
 pub fn next_index(index: u64, count: u64, repeat_all: bool) -> u64 {
     if index >= count {
         return std.u64.MAX
@@ -82,9 +564,10 @@ pub fn next_index(index: u64, count: u64, repeat_all: bool) -> u64 {
     }
 }
 
-/// Manual "previous": restarts the song when well past its start,
-/// otherwise steps back (or wraps to the last track under repeat-all).
 pub fn Player.back(mut s: Player) -> bool {
+    if s.entries.is_empty() {
+        return false
+    }
     if s.position_ms > 3000 {
         s.position_ms = 0
         return true
@@ -94,18 +577,20 @@ pub fn Player.back(mut s: Player) -> bool {
         s.index -= 1
         return true
     }
-    if s.repeat == .All && !s.tracks.is_empty() {
-        s.index = s.tracks.len() - 1
+    if s.repeat == .All && s.entries.len() > 1 {
+        s.index = s.entries.len() - 1
         return true
     }
-    false
+    true
 }
 
-/// The current song ended on its own: honour repeat-one, else advance.
 pub fn Player.finish_natural(mut s: Player) -> bool {
+    if s.entries.is_empty() {
+        return false
+    }
     if s.repeat == .One {
         s.position_ms = 0
-        return !s.tracks.is_empty()
+        return true
     }
     s.advance()
 }

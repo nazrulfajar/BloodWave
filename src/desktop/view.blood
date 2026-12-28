@@ -6,7 +6,10 @@ enum Phase { Idle, Webm, Hls }
 struct State {
     query: str = ""
     path: str = ""
-    local_file: bool = false
+    search_results: Vec<bloodwave.track.Track> = [],
+    search_status: str = "",
+    search_revision: u64 = 0,
+    menu_target: Option<RowTarget> = .None,
     player: bloodwave.queue.Player,
     status: str = ""
     lines: Vec<bloodwave.lrc.LrcLine>,
@@ -51,6 +54,10 @@ fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.t
 fn initial_state() -> State {
     State {
         query: "",
+        search_results: [],
+        search_status: "",
+        search_revision: 0,
+        menu_target: .None,
         pcm: bloodwave.audiofile.PcmSource { data: [] },
         dl_buf: [],
         hls_segments: [],
@@ -126,6 +133,65 @@ const SIDEBAR_WIDTH: f32 = 248.0
 const QUEUE_WIDTH: f32 = 352.0
 const PAGE_MARGIN: f32 = 32.0
 
+const SEARCH_LIST_ID: u64 = 1
+const QUEUE_LIST_ID: u64 = 2
+const HOME_LIST_ID: u64 = 3
+const LIBRARY_LIST_ID: u64 = 4
+const LOCAL_LIST_ID: u64 = 5
+const RECENT_LIST_ID: u64 = 6
+const ARTIST_LIST_ID: u64 = 7
+const ALBUM_LIST_ID: u64 = 8
+const PLAYLIST_LIST_ID: u64 = 9
+const RECAP_LIST_ID: u64 = 10
+
+fn state_tracks(s: State) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    for i in 0..s.player.entries.len() {
+        match s.player.entries.get_cloned(i) {
+            .Some(entry) => out.push(entry.track),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn queue_row_target(s: State, list_id: u64, i: u64) -> RowTarget {
+    let entry_id = match s.player.entries.get_cloned(i) {
+        .Some(entry) => entry.entry_id,
+        .None => 0,
+    }
+    RowTarget { list_id: list_id, revision: s.player.revision, entry_id: entry_id, index: i }
+}
+
+fn search_row_target(s: State, i: u64) -> RowTarget {
+    RowTarget { list_id: SEARCH_LIST_ID, revision: s.search_revision, entry_id: 0, index: i }
+}
+
+fn entry_is_local(entry: bloodwave.media.QueueEntry) -> bool {
+    entry.media.source == "local"
+}
+
+fn current_local_path(s: State) -> str {
+    match s.player.current_entry() {
+        .Some(entry) => if entry.media.source == "local" { entry.media.id.clone() } else { "" },
+        .None => "",
+    }
+}
+
+fn current_video_id(s: State) -> str {
+    match s.player.current_entry() {
+        .Some(entry) => if entry.media.source == "local" { "" } else { entry.media.id.clone() },
+        .None => "",
+    }
+}
+
+fn current_media_source(s: State) -> str {
+    match s.player.current_entry() {
+        .Some(entry) => entry.media.source.clone(),
+        .None => "",
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = bw_styles(mut v)
     v.col("root", ui.Box { h: .Fill, style: st.canvas_bg }) { mut v =>
@@ -151,6 +217,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         if s.queue_open {
                             bw_queue_panel(s, mut v, st)
                         }
+                    }
+                    if s.menu_target.is_some() {
+                        bw_context_menu(s, mut v, st)
                     }
                 }
             }

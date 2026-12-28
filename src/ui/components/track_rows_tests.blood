@@ -13,25 +13,32 @@ test "quick row click labels stay distinct for the same song" {
 struct RowProbe {
     menus: u64 = 0
     picks: u64 = 0
+    target: RowTarget = RowTarget {}
+}
+
+fn row_probe_target() -> RowTarget {
+    RowTarget { list_id: 3, revision: 5, entry_id: 0, index: 7 }
 }
 
 fn draw_probe_row(_s: RowProbe, mut v: ui.View<Msg>) {
     let st = bw_styles(mut v)
     let tr = bloodwave.track.Track { title: "Gelombang", artist: "Sore" }
     v.col("probe", ui.Box { h: .Fill }) { mut v =>
-        bw_quick_row(mut v, st, 7, tr, false)
+        bw_quick_row(mut v, st, row_probe_target(), tr, false)
     }
 }
 
 fn row_probe_on(mut s: RowProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .TrackMenu(i) => {
-            assert i == 7
+        .TrackMenu(t) => {
+            assert t == row_probe_target()
             s.menus += 1
+            s.target = t
         }
-        .TrackPicked(i) => {
-            assert i == 7
+        .TrackPicked(t) => {
+            assert t == row_probe_target()
             s.picks += 1
+            s.target = t
         }
         _ => { assert false }
     }
@@ -48,7 +55,113 @@ test "quick row menu never activates playback on narrow or wide rows" {
         let row = ui.key("probe").index(7)
         scene.input_with(mut s, .Activate { id: row.child("menuhit") }, draw_probe_row, row_probe_on)
         assert s.menus == 1 && s.picks == 0
+        assert s.target == row_probe_target()
         scene.input_with(mut s, .Activate { id: row.child("hit") }, draw_probe_row, row_probe_on)
         assert s.menus == 1 && s.picks == 1
+        assert s.target == row_probe_target()
     }
+}
+
+fn row_entry_target() -> RowTarget {
+    RowTarget { list_id: 11, revision: 9, entry_id: 42, index: 9 }
+}
+
+fn draw_probe_entry_row(_s: RowProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let tr = bloodwave.track.Track { title: "星空", artist: "夜" }
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_quick_row(mut v, st, row_entry_target(), tr, false)
+    }
+}
+
+fn entry_probe_on(mut s: RowProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .TrackMenu(t) => {
+            assert t == row_entry_target()
+            s.menus += 1
+            s.target = t
+        }
+        .TrackPicked(t) => {
+            assert t == row_entry_target()
+            s.picks += 1
+            s.target = t
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "row widget key follows entry id when present and emits full target" {
+    let s = RowProbe {}
+    let scene = ui.Scene.open<Msg>(128, 430.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_probe_entry_row)
+    let row = ui.key("probe").index(42)
+    scene.input_with(mut s, .Activate { id: row.child("menuhit") }, draw_probe_entry_row, entry_probe_on)
+    assert s.menus == 1 && s.picks == 0
+    assert s.target == row_entry_target()
+    scene.input_with(mut s, .Activate { id: row.child("hit") }, draw_probe_entry_row, entry_probe_on)
+    assert s.menus == 1 && s.picks == 1
+    assert s.target == row_entry_target()
+}
+
+fn track_menu_target() -> RowTarget {
+    RowTarget { list_id: 2, revision: 4, entry_id: 55, index: 1 }
+}
+
+fn draw_probe_track_row(_s: RowProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let tr = bloodwave.track.Track { title: "Gelombang", artist: "Sore", duration_ms: 185000 }
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_track_row(mut v, st, track_menu_target(), tr, false, true)
+    }
+}
+
+fn draw_probe_track_row_no_menu(_s: RowProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let tr = bloodwave.track.Track { title: "Gelombang", artist: "Sore", duration_ms: 185000 }
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_track_row(mut v, st, track_menu_target(), tr, false, false)
+    }
+}
+
+fn track_row_probe_on(mut s: RowProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .TrackMenu(t) => {
+            assert t == track_menu_target()
+            s.menus += 1
+            s.target = t
+        }
+        .TrackPicked(t) => {
+            assert t == track_menu_target()
+            s.picks += 1
+            s.target = t
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "track row menu flag renders a separate dots target and row still picks" {
+    let s = RowProbe {}
+    let scene = ui.Scene.open<Msg>(128, 430.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_probe_track_row)
+    let row = ui.key("probe").index(55)
+    scene.input_with(mut s, .Activate { id: row.child("menuhit") }, draw_probe_track_row, track_row_probe_on)
+    assert s.menus == 1 && s.picks == 0
+    assert s.target == track_menu_target()
+    scene.input_with(mut s, .Activate { id: row }, draw_probe_track_row, track_row_probe_on)
+    assert s.menus == 1 && s.picks == 1
+    assert s.target == track_menu_target()
+}
+
+test "track row without menu flag has no menu target" {
+    let s = RowProbe {}
+    let scene = ui.Scene.open<Msg>(128, 430.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_probe_track_row_no_menu)
+    let row = ui.key("probe").index(55)
+    scene.input_with(mut s, .Activate { id: row.child("menuhit") }, draw_probe_track_row_no_menu, track_row_probe_on)
+    assert s.menus == 0 && s.picks == 0
 }

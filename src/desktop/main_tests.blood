@@ -1,5 +1,38 @@
 namespace bloodwave
 
+fn test_title(p: bloodwave.queue.Player) -> str {
+    match p.current() {
+        .Some(tr) => tr.title,
+        .None => "",
+    }
+}
+
+fn test_entry_ids(entries: Vec<bloodwave.media.QueueEntry>) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..entries.len() {
+        match entries.get_cloned(i) {
+            .Some(entry) => ids.push(entry.entry_id),
+            .None => {}
+        }
+    }
+    ids
+}
+
+fn test_has_unique_ids(ids: Vec<u64>) -> bool {
+    for i in 0..ids.len() {
+        for j in 0..ids.len() {
+            if i != j {
+                let a = match ids.get_cloned(i) { .Some(x) => x, .None => 0 }
+                let b = match ids.get_cloned(j) { .Some(x) => x, .None => 0 }
+                if a == b {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
 test "arg_pair keeps spaced paths intact" {
     let (a, b) = arg_pair(["--decode-check", "C:\\Users\\VIVOBOOK PRO\\f.webm", "C:\\Users\\VIVOBOOK PRO\\f.wav"], "--decode-check")
     assert a == "C:\\Users\\VIVOBOOK PRO\\f.webm"
@@ -31,9 +64,274 @@ test "cancelling loading invalidates pending ticks and clears stream state" {
 
 test "desktop starts empty and derives local track duration from PCM" {
     let s = initial_state()
-    assert s.player.tracks.is_empty()
+    assert s.player.entries.is_empty()
+    assert s.search_results.is_empty() && s.search_revision == 0
+    assert s.menu_target.is_none()
     let pcm = bloodwave.audiofile.PcmSource { data: [0, 0, 0, 0], sample_rate: 2, channels: 1, bits: 16 }
     let track = local_track("Audio Files/test.wav", pcm)
     assert track.duration_ms == 1000
     assert track.video_id.is_empty()
+}
+
+test "duration formats 185000 as 3:05 and keeps unknown distinct" {
+    assert bloodwave.track.fmt_duration_ms(185000) == "3:05"
+    assert bloodwave.track.fmt_duration_ms(0) == ""
+    assert bloodwave.track.duration_known(185000)
+    assert !bloodwave.track.duration_known(0)
+    let remote = demo_track("vid", "Remote", "Artist", 185000)
+    assert bloodwave.track.fmt_duration_ms(remote.duration_ms) == "3:05"
+}
+
+test "row targets validate list id and revision and keep duplicate entries distinct" {
+    let a = demo_track("a", "A", "Artist", 1000)
+    let s = initial_state()
+    s.player = bloodwave.queue.Player.new([a.clone(), a.clone()])
+    let first = match s.player.entries.get_cloned(0) { .Some(e) => e.entry_id, .None => 0 }
+    let second = match s.player.entries.get_cloned(1) { .Some(e) => e.entry_id, .None => 0 }
+    assert first != 0 && second != 0 && first != second
+    let r1 = RowTarget { list_id: RECENT_LIST_ID, revision: s.player.revision, entry_id: first, index: 0 }
+    let r2 = RowTarget { list_id: RECENT_LIST_ID, revision: s.player.revision, entry_id: second, index: 1 }
+    assert validate_row_target(s, r1)
+    assert validate_row_target(s, r2)
+    assert select_queue_row(mut s, r2)
+    assert s.player.index == 1 && s.player.current_id() == second
+    let stale = RowTarget { list_id: RECENT_LIST_ID, revision: s.player.revision + 1, entry_id: first, index: 0 }
+    let missing = RowTarget { list_id: RECENT_LIST_ID, revision: s.player.revision, entry_id: 99, index: 0 }
+    let wrong_list = RowTarget { list_id: 999, revision: s.player.revision, entry_id: first, index: 0 }
+    let zero_id = RowTarget { list_id: RECENT_LIST_ID, revision: s.player.revision, entry_id: 0, index: 0 }
+    assert !validate_row_target(s, stale)
+    assert !validate_row_target(s, missing)
+    assert !validate_row_target(s, wrong_list)
+    assert !validate_row_target(s, zero_id)
+    assert !select_queue_row(mut s, stale)
+    assert s.player.current_id() == second
+}
+
+test "search row targets require current revision and valid index" {
+    let s = initial_state()
+    s.search_results = [demo_track("b", "B", "Artist", 185000)]
+    s.search_revision = 4
+    let ok = RowTarget { list_id: SEARCH_LIST_ID, revision: 4, entry_id: 0, index: 0 }
+    let stale = RowTarget { list_id: SEARCH_LIST_ID, revision: 3, entry_id: 0, index: 0 }
+    let bad_index = RowTarget { list_id: SEARCH_LIST_ID, revision: 4, entry_id: 0, index: 5 }
+    let bad_entry = RowTarget { list_id: SEARCH_LIST_ID, revision: 4, entry_id: 7, index: 0 }
+    let queue_list = RowTarget { list_id: QUEUE_LIST_ID, revision: 4, entry_id: 0, index: 0 }
+    assert validate_row_target(s, ok)
+    assert !validate_row_target(s, stale)
+    assert !validate_row_target(s, bad_index)
+    assert !validate_row_target(s, bad_entry)
+    assert !validate_row_target(s, queue_list)
+}
+
+test "searching B leaves A playing with queue, PCM, lines and status untouched" {
+    let s = initial_state()
+    let a = demo_track("a", "A", "Artist", 1000)
+    let b = demo_track("b", "B", "Artist", 185000)
+    s.player = bloodwave.queue.Player.new([a.clone()])
+    s.player.playing = true
+    s.player.position_ms = 42000
+    s.pcm = bloodwave.audiofile.PcmSource { data: [1, 2, 3, 4], sample_rate: 2, channels: 1, bits: 16 }
+    s.lines = bloodwave.lrc.parse_lrc("[00:01.00]satu\n", 1000)
+    s.status = "Playing"
+    let rev_before = s.player.revision
+    apply_search_results(mut s, [b.clone()])
+    assert s.search_results.len() == 1 && s.search_revision == 1
+    assert s.search_status == "1 hasil"
+    assert s.player.entries.len() == 1 && s.player.current_id() == 1
+    assert s.player.playing && s.player.position_ms == 42000
+    assert s.player.revision == rev_before
+    assert s.status == "Playing"
+    assert !s.pcm.data.is_empty()
+    assert !s.lines.is_empty()
+    let row_b = RowTarget { list_id: SEARCH_LIST_ID, revision: 1, entry_id: 0, index: 0 }
+    assert validate_row_target(s, row_b)
+    apply_search_results(mut s, bloodwave.ytmusic.empty_tracks())
+    assert s.search_results.is_empty() && s.search_revision == 2
+    assert !s.search_status.is_empty()
+    assert s.player.entries.len() == 1 && s.player.current_id() == 1
+    assert s.player.playing && s.player.position_ms == 42000
+    assert s.status == "Playing"
+    assert !s.pcm.data.is_empty() && !s.lines.is_empty()
+    assert !validate_row_target(s, row_b)
+}
+
+test "search menu play next inserts B after A while A keeps playing" {
+    let s = initial_state()
+    let a = demo_track("a", "A", "Artist", 1000)
+    let c = demo_track("c", "C", "Artist", 1000)
+    let b = demo_track("b", "B", "Artist", 185000)
+    s.player = bloodwave.queue.Player.new([a.clone(), c.clone()])
+    s.player.playing = true
+    s.player.position_ms = 12345
+    s.pcm = bloodwave.audiofile.PcmSource { data: [1, 2], sample_rate: 2, channels: 1, bits: 16 }
+    let rev = s.player.revision
+    s.search_results = [b.clone()]
+    s.search_revision = 1
+    let row = RowTarget { list_id: SEARCH_LIST_ID, revision: 1, entry_id: 0, index: 0 }
+    assert open_track_menu(mut s, row)
+    assert s.menu_target.is_some() && menu_target_valid(s)
+    assert menu_play_next(mut s)
+    assert s.menu_target.is_none()
+    assert s.player.entries.len() == 3 && s.player.revision > rev
+    assert s.player.current_id() == 1 && s.player.index == 0
+    assert s.player.playing && s.player.position_ms == 12345
+    assert !s.pcm.data.is_empty()
+    match s.player.entries.get_cloned(1) {
+        .Some(e) => {
+            assert e.track.title == "B" && e.origin == "search"
+            assert e.media.source == "youtube_music" && e.media.id == "b"
+            assert e.entry_id != 1 && e.entry_id != 2
+        }
+        .None => assert false
+    }
+    assert open_track_menu(mut s, row)
+    assert menu_add_queue(mut s)
+    assert s.player.entries.len() == 4
+    assert s.player.current_id() == 1 && s.player.position_ms == 12345 && s.player.playing
+    match s.player.entries.get_cloned(3) {
+        .Some(e) => assert e.track.title == "B" && e.origin == "search",
+        .None => assert false
+    }
+    let stale = RowTarget { list_id: SEARCH_LIST_ID, revision: 0, entry_id: 0, index: 0 }
+    assert !open_track_menu(mut s, stale)
+    assert s.menu_target.is_none()
+}
+
+test "search menu play now replaces context and queue menu select keeps context" {
+    let s = initial_state()
+    s.player = bloodwave.queue.Player.new([demo_track("a", "A", "Artist", 1000)])
+    s.player.playing = true
+    s.player.position_ms = 5000
+    s.search_results = [demo_track("b", "B", "Artist", 1000), demo_track("c", "C", "Artist", 185000)]
+    s.search_revision = 3
+    let row = RowTarget { list_id: SEARCH_LIST_ID, revision: 3, entry_id: 0, index: 1 }
+    assert open_track_menu(mut s, row)
+    assert menu_play_now(mut s)
+    assert s.menu_target.is_none()
+    assert s.player.entries.len() == 2 && s.player.position_ms == 0
+    assert test_title(s.player) == "C"
+    assert s.player.current_source() == "youtube_music"
+    match s.player.entries.get_cloned(1) {
+        .Some(e) => assert e.origin == "search" && e.media.id == "c",
+        .None => assert false
+    }
+    let q = initial_state()
+    q.player = bloodwave.queue.Player.new([demo_track("a", "A", "Artist", 1000), demo_track("b", "B", "Artist", 1000)])
+    let qrow = RowTarget { list_id: QUEUE_LIST_ID, revision: q.player.revision, entry_id: 2, index: 1 }
+    assert open_track_menu(mut q, qrow)
+    assert menu_play_now(mut q)
+    assert q.player.entries.len() == 2 && q.player.index == 1 && q.player.current_id() == 2
+    assert q.menu_target.is_none()
+}
+
+test "mixed local and remote entries keep per-entry source metadata" {
+    let s = initial_state()
+    let local_tr = demo_track("", "C:\\Musik\\Sore.wav", "Local file", 1000)
+    let local_e = bloodwave.media.local_entry(1, "local", "C:\\Musik\\Sore.wav", local_tr)
+    let remote_e = bloodwave.media.entry_from_track(2, "search", demo_track("vid-9", "Remote", "Artist", 185000))
+    s.player = bloodwave.queue.Player.from_entries([local_e, remote_e])
+    match s.player.entries.get_cloned(0) {
+        .Some(e) => assert entry_is_local(e),
+        .None => assert false
+    }
+    assert current_media_source(s) == "local"
+    assert current_local_path(s) == "C:\\Musik\\Sore.wav"
+    assert current_video_id(s).is_empty()
+    assert test_title(s.player) == "C:\\Musik\\Sore.wav"
+    assert s.player.select(2)
+    assert current_media_source(s) == "youtube_music"
+    assert current_local_path(s).is_empty()
+    assert current_video_id(s) == "vid-9"
+    let current_tr = match s.player.current() { .Some(tr) => tr, .None => demo_track("", "", "", 0) }
+    assert current_tr.duration_ms == 185000
+    assert bloodwave.track.fmt_duration_ms(current_tr.duration_ms) == "3:05"
+    match s.player.entries.get_cloned(0) {
+        .Some(e) => assert e.media.source == "local" && e.media.kind == "file" && e.media.id == "C:\\Musik\\Sore.wav",
+        .None => assert false
+    }
+    match s.player.entries.get_cloned(1) {
+        .Some(e) => assert e.media.source == "youtube_music" && e.media.kind == "track" && e.media.id == "vid-9" && e.origin == "search",
+        .None => assert false
+    }
+}
+
+test "duplicate entries remove active safely and undo restores them" {
+    let p = bloodwave.queue.Player.new([
+        demo_track("a", "A", "Artist", 1000),
+        demo_track("a", "A", "Artist", 1000),
+        demo_track("c", "C", "Artist", 1000),
+    ])
+    let ids = test_entry_ids(p.entries)
+    assert ids.len() == 3 && test_has_unique_ids(ids)
+    let second = match ids.get_cloned(1) { .Some(id) => id, .None => 0 }
+    assert p.select(second) && p.current_id() == second
+    assert p.remove_entry(second)
+    assert p.len() == 2 && p.current_id() == 3 && test_title(p) == "C"
+    assert p.undo()
+    assert p.len() == 3 && p.current_id() == second && test_title(p) == "A"
+}
+
+test "manual next ignores repeat one while natural end replays" {
+    let p = bloodwave.queue.Player.new([
+        demo_track("a", "A", "Artist", 1000),
+        demo_track("b", "B", "Artist", 1000),
+    ])
+    p.repeat = .One
+    p.position_ms = 900
+    assert p.finish_natural()
+    assert test_title(p) == "A" && p.position_ms == 0
+    assert p.advance()
+    assert test_title(p) == "B" && p.position_ms == 0
+    p.repeat = .Off
+    assert !p.finish_natural()
+    p.repeat = .All
+    assert p.finish_natural()
+    assert test_title(p) == "A"
+}
+
+test "shuffle keeps current entry first and restore or undo recovers order" {
+    let p = bloodwave.queue.Player.new([
+        demo_track("a", "A", "Artist", 1000),
+        demo_track("b", "B", "Artist", 1000),
+        demo_track("c", "C", "Artist", 1000),
+        demo_track("d", "D", "Artist", 1000),
+    ])
+    let original = test_entry_ids(p.entries)
+    assert p.select(2)
+    let current = p.current_id()
+    p.playing = true
+    p.position_ms = 500
+    assert p.toggle_shuffle()
+    let shuffled = test_entry_ids(p.entries)
+    assert p.shuffle && shuffled.len() == 4 && test_has_unique_ids(shuffled)
+    assert shuffled[0] == current && p.current_id() == current
+    assert p.playing && p.position_ms == 500
+    let victim = match shuffled.get_cloned(3) { .Some(id) => id, .None => 0 }
+    assert p.remove_entry(victim)
+    assert p.undo() && p.shuffle
+    let restored_shuffle = test_entry_ids(p.entries)
+    assert restored_shuffle.len() == 4 && test_has_unique_ids(restored_shuffle)
+    assert restored_shuffle[0] == current
+    assert p.restore_order()
+    assert !p.shuffle
+    assert test_entry_ids(p.entries) == original
+    assert p.current_id() == current
+    p.clear_queue()
+    assert p.len() == 0
+    assert p.undo() && p.len() == 4
+}
+
+test "stale menu action is ignored and closed" {
+    let s = initial_state()
+    let a = demo_track("a", "A", "Artist", 1000)
+    s.player = bloodwave.queue.Player.new([a.clone()])
+    s.search_results = [demo_track("b", "B", "Artist", 1000)]
+    s.search_revision = 2
+    let live = RowTarget { list_id: SEARCH_LIST_ID, revision: 2, entry_id: 0, index: 0 }
+    assert open_track_menu(mut s, live)
+    s.search_revision = 3
+    assert !menu_target_valid(s)
+    assert !menu_play_next(mut s)
+    assert s.menu_target.is_none()
+    assert s.player.entries.len() == 1 && s.player.current_id() == 1
 }

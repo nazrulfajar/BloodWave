@@ -76,7 +76,8 @@ def check_waveui():
     shutil.copy2("scripts/ci/waveui/package.blood", root)
     for directory in ("waveui", "ui"):
         shutil.copytree(Path("src") / directory, source / directory)
-    shutil.copy2("src/core/track.blood", source)
+    for name in ("track.blood", "media.blood"):
+        shutil.copy2(Path("src/core") / name, source / name)
     run("blood", "pkg", "lock", cwd=root)
     run("blood", "test", cwd=root)
 
@@ -163,7 +164,7 @@ def build_mobile(target):
         nm = ["nm", "-D", "--defined-only"]
     symbols = run(*nm, library, stdout=subprocess.PIPE, text=True).stdout
     declarations = header.read_text(encoding="utf-8")
-    exports = ["bw_version_code", "bw_active_line", "bw_mobile", "bw_next"]
+    exports = ["bw_version_code", "bw_active_line", "bw_mobile", "bw_next", "bw_api"]
     exports.extend(f"blood_{platform}_{fn}" for fn in ("open", "close", "event", "snapshot"))
     if not ios:
         exports.append("bw_register_view")

@@ -3,6 +3,14 @@ namespace bloodwave
 @derive(Copy, Eq)
 enum Page { Home, SearchPage, Library, LocalSongs, Recent, Liked, Lyrics, Artist, Album, Playlist, Settings, Recap }
 
+@derive(Copy, Eq)
+struct RowTarget {
+    list_id: u64 = 0
+    revision: u64 = 0
+    entry_id: u64 = 0
+    index: u64 = 0
+}
+
 enum Msg {
     PlayPause,
     Next,
@@ -13,7 +21,7 @@ enum Msg {
     OpenLocal,
     PathChanged(str),
     Tick(u64),
-    TrackPicked(u64),
+    TrackPicked(RowTarget),
     QueryChanged(str),
     Navigate(Page),
     PageBack,
@@ -21,8 +29,16 @@ enum Msg {
     ToggleLyrics,
     MoodPicked(str),
     SearchTabPicked(str),
-    TrackMenu(u64),
+    TrackMenu(RowTarget),
     SwitchSetting(u64),
     SeekBack,
     SeekFwd,
+    MenuPlayNow,
+    MenuPlayNext,
+    MenuAddQueue,
+    MenuClose,
+    QueueRemove(u64),
+    QueueUndo,
+    QueueClear,
+    RestoreOrder,
 }

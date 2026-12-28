@@ -1,0 +1,378 @@
+namespace bloodwave.mobile
+
+fn call_raw(text: str) -> str {
+    let out = Vec.filled<u8>(16384, 0)
+    let n = api_invoke(text, mut out)
+    let take = if n < 16384 { n } else { 16384 }
+    let decoded = try { std.text.from_utf8(out.slice(0, take))? } catch { e => return "" }
+    decoded
+}
+
+fn call_bytes(input: Vec<u8>) -> str {
+    let out = Vec.filled<u8>(16384, 0)
+    let n = api_invoke(input, mut out)
+    let take = if n < 16384 { n } else { 16384 }
+    let decoded = try { std.text.from_utf8(out.slice(0, take))? } catch { e => return "" }
+    decoded
+}
+
+fn envelope(id: u64, op: str, payload: str) -> str {
+    "{\"v\":1,\"id\":${id},\"op\":\"${op}\",\"payload\":${payload}}"
+}
+
+fn text_field(v: std.json.Value, key: str) -> str {
+    match api_field(v, key) {
+        .Some(x) => match api_as_text(x) {
+            .Some(s) => s,
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+fn num_field(v: std.json.Value, key: str) -> u64 {
+    match api_field(v, key) {
+        .Some(x) => match api_as_u64(x) {
+            .Some(n) => n,
+            .None => 0,
+        },
+        .None => 0,
+    }
+}
+
+fn bool_field(v: std.json.Value, key: str) -> bool {
+    match api_field(v, key) {
+        .Some(x) => match x {
+            .Bool { value } => value,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+fn value_field(v: std.json.Value, key: str) -> std.json.Value {
+    match api_field(v, key) {
+        .Some(x) => x,
+        .None => .Null,
+    }
+}
+
+fn num_value(v: std.json.Value) -> u64 {
+    match v {
+        .Number { value } => bloodwave.track.parse_u64_or(value.text, 0),
+        _ => 0,
+    }
+}
+
+fn list_len(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => items.len(),
+        _ => 0,
+    }
+}
+
+fn list_at(v: std.json.Value, i: u64) -> std.json.Value {
+    match v {
+        .List { items } => if i < items.len() {
+            items.get(i).clone()
+        } else {
+            .Null
+        },
+        _ => .Null,
+    }
+}
+
+fn call_result(text: str) -> Option<std.json.Value> {
+    let raw = call_raw(text)
+    let root = try { std.json.Value.parse(raw)? } catch { e => return .None }
+    api_field(root, "result")
+}
+
+fn result_or_empty(text: str) -> std.json.Value {
+    match call_result(text) {
+        .Some(v) => v,
+        .None => .Null,
+    }
+}
+
+fn result_text(text: str) -> str {
+    match call_result(text) {
+        .Some(v) => match api_as_text(v) {
+            .Some(s) => s,
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+fn search_fixture() -> str {
+    "{\"contents\":[{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Judul ✓\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artis\"},{\"text\":\" • \"},{\"text\":\"Album\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"3:05\"}]}}}],\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"dup✓\"}}}},{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Second\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artis 2\"},{\"text\":\" • \"},{\"text\":\"Album 2\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"4:00\"}]}}}],\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"dup✓\"}}}}]}"
+}
+
+fn next_payload(ids: str, current: u64, repeat: str, natural: u64) -> str {
+    "{\"ids\":${ids},\"current\":${current},\"repeat\":\"${repeat}\",\"natural\":${natural}}"
+}
+
+fn previous_payload(ids: str, current: u64, position_ms: u64, repeat: str) -> str {
+    "{\"ids\":${ids},\"current\":${current},\"position_ms\":${position_ms},\"repeat\":\"${repeat}\"}"
+}
+
+test "bw_api export forwards to the versioned api" {
+    let req = envelope(9, "media.format_duration", "{\"ms\":185000}")
+    let out = Vec.filled<u8>(256, 0)
+    let n = bw_api(req, mut out)
+    assert n > 0
+    let decoded = try { std.text.from_utf8(out.slice(0, n))? } catch { e => "" }
+    assert decoded == "{\"v\":1,\"id\":9,\"ok\":true,\"result\":\"3:05\"}"
+    let small = Vec.filled<u8>(3, 200)
+    let n2 = bw_api(req, mut small)
+    assert n2 == n
+    assert small[0] == 200 && small[1] == 200 && small[2] == 200
+}
+
+test "legacy bw_mobile and bw_next keep working" {
+    assert bw_version_code() == 1
+    assert bw_active_line(0) == 0
+    assert bw_active_line(2500) == 1
+    let req = std.json.Value.parse(transform(1, "A \"B\"\tC"))?
+    let body = req.encode()
+    assert body.contains("ANDROID_MUSIC")
+    assert transform(2, "{\"musicResponsiveListItemRenderer\":{\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"v123\"}}}}").contains("v123")
+    assert transform(2, "{}") == "[]"
+    assert transform(2, "not JSON").is_empty()
+    assert transform(4, "{\"adaptiveFormats\":[{\"itag\":140,\"url\":\"https://cdn.test/a\"}]}") == "https://cdn.test/a"
+    assert transform(4, "{\"hlsManifestUrl\":\"file:///private\"}").is_empty()
+    assert transform(9, "{}").is_empty()
+    let out = Vec.filled<u8>(256, 0)
+    let n = bw_mobile(1, "hello", mut out)
+    assert n > 0
+    assert bw_mobile(9, "{}", mut out) == 0
+    assert bw_next(0, 2, false) == 1
+    assert bw_next(1, 2, false) == std.u64.MAX
+    assert bw_next(1, 2, true) == 0
+    assert bw_next(0, 0, true) == std.u64.MAX
+}
+
+test "bw_api validates envelopes and echoes parsed id" {
+    let fail0 = "{\"v\":1,\"id\":0,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw("") == fail0
+    assert call_raw("{") == fail0
+    assert call_raw("[]") == fail0
+    assert call_raw("42") == fail0
+    assert call_raw("{\"v\":1,\"id\":5}") == "{\"v\":1,\"id\":5,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw("{\"v\":1,\"id\":5,\"op\":\"queue.repeat\"}") == "{\"v\":1,\"id\":5,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw("{\"id\":6,\"op\":\"queue.repeat\",\"payload\":{\"mode\":\"off\"}}") == "{\"v\":1,\"id\":6,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw("{\"v\":\"1\",\"id\":6,\"op\":\"queue.repeat\",\"payload\":{\"mode\":\"off\"}}") == "{\"v\":1,\"id\":6,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw("{\"v\":2,\"id\":6,\"op\":\"queue.repeat\",\"payload\":{\"mode\":\"off\"}}") == "{\"v\":1,\"id\":6,\"ok\":false,\"error\":\"unsupported\"}"
+    assert call_raw("{\"v\":3,\"id\":6}") == "{\"v\":1,\"id\":6,\"ok\":false,\"error\":\"unsupported\"}"
+    assert call_raw("{\"v\":2,\"op\":\"queue.repeat\",\"payload\":{\"mode\":\"off\"}}") == "{\"v\":1,\"id\":0,\"ok\":false,\"error\":\"unsupported\"}"
+    assert call_raw("{\"v\":0,\"id\":7}") == "{\"v\":1,\"id\":7,\"ok\":false,\"error\":\"unsupported\"}"
+    assert call_raw(envelope(8, "no.such.op", "{}")) == "{\"v\":1,\"id\":8,\"ok\":false,\"error\":\"unsupported\"}"
+    assert call_raw(envelope(8, "1", "{}")) == "{\"v\":1,\"id\":8,\"ok\":false,\"error\":\"unsupported\"}"
+    assert call_raw("{\"v\":1,\"id\":\"8\",\"op\":\"queue.repeat\",\"payload\":{\"mode\":\"off\"}}") == fail0
+    assert call_raw("{\"v\":1,\"op\":\"queue.repeat\",\"payload\":{\"mode\":\"off\"}}") == fail0
+    assert call_raw("{\"v\":1,\"id\":8,\"op\":9,\"payload\":{}}") == "{\"v\":1,\"id\":8,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw("[1,2]") == fail0
+    let bad: Vec<u8> = []
+    bad.push(123)
+    bad.push(0xFF)
+    bad.push(125)
+    assert call_bytes(bad) == fail0
+}
+
+test "bw_api enforces input and output buffer bounds" {
+    assert API_MAX_BYTES == 8388608
+    let big = Vec.filled<u8>(API_MAX_BYTES + 1, 32)
+    assert call_bytes(big) == "{\"v\":1,\"id\":0,\"ok\":false,\"error\":\"invalidData\"}"
+    let req = envelope(3, "media.format_duration", "{\"ms\":185000}")
+    let full = call_raw(req)
+    assert full == "{\"v\":1,\"id\":3,\"ok\":true,\"result\":\"3:05\"}"
+    let small = Vec.filled<u8>(8, 170)
+    let n = bw_api(req, mut small)
+    assert n == full.len()
+    for i in 0..8 {
+        assert small[i] == 170
+    }
+    let exact = Vec.filled<u8>(full.len(), 0)
+    let n2 = bw_api(req, mut exact)
+    assert n2 == full.len()
+    for i in 0..full.len() {
+        assert exact[i] == full.byte(i)
+    }
+    let zero: Vec<u8> = []
+    let n3 = api_invoke(req, mut zero)
+    assert n3 == full.len()
+}
+
+test "media.format_duration formats and rejects bad payloads" {
+    assert call_raw(envelope(7, "media.format_duration", "{\"ms\":0}")) == "{\"v\":1,\"id\":7,\"ok\":true,\"result\":\"\"}"
+    assert call_raw(envelope(7, "media.format_duration", "{\"ms\":185000}")) == "{\"v\":1,\"id\":7,\"ok\":true,\"result\":\"3:05\"}"
+    assert result_text(envelope(1, "media.format_duration", "{\"ms\":65000}")) == "1:05"
+    assert result_text(envelope(1, "media.format_duration", "{\"ms\":3600000}")) == "1:00:00"
+    assert result_text(envelope(1, "media.format_duration", "{\"ms\":3723000}")) == "1:02:03"
+    let bad = "{\"v\":1,\"id\":7,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(7, "media.format_duration", "{}")) == bad
+    assert call_raw(envelope(7, "media.format_duration", "{\"ms\":\"185000\"}")) == bad
+    assert call_raw(envelope(7, "media.format_duration", "{\"ms\":-1}")) == bad
+    assert call_raw(envelope(7, "media.format_duration", "{\"ms\":1.5}")) == bad
+    assert call_raw(envelope(7, "media.format_duration", "{\"ms\":18446744073709551616}")) == bad
+    assert call_raw(envelope(7, "media.format_duration", "[]")) == bad
+    assert call_raw(envelope(7, "media.format_duration", "null")) == bad
+}
+
+test "catalog.search.parse emits catalog pages with unicode and duplicates" {
+    let raw = call_raw(envelope(11, "catalog.search.parse", search_fixture()))
+    assert raw.contains("Judul ✓")
+    let root = std.json.Value.parse(raw)?
+    assert num_field(root.clone(), "id") == 11
+    assert bool_field(root, "ok")
+    let result = result_or_empty(envelope(11, "catalog.search.parse", search_fixture()))
+    assert text_field(result.clone(), "source") == "youtube_music"
+    assert text_field(result.clone(), "cursor").is_empty()
+    assert num_field(result.clone(), "fetched_at") == 0
+    let items = value_field(result.clone(), "items")
+    assert list_len(items.clone()) == 2
+    let row0 = list_at(items.clone(), 0)
+    let row1 = list_at(items, 1)
+    let media0 = value_field(row0.clone(), "media")
+    let media1 = value_field(row1.clone(), "media")
+    assert text_field(media0.clone(), "source") == "youtube_music"
+    assert text_field(media0.clone(), "kind") == "track"
+    assert text_field(media0.clone(), "id") == "dup✓"
+    assert text_field(media1.clone(), "id") == "dup✓"
+    let track0 = value_field(row0, "track")
+    let track1 = value_field(row1, "track")
+    assert text_field(track0.clone(), "video_id") == "dup✓"
+    assert text_field(track0.clone(), "title") == "Judul ✓"
+    assert text_field(track0.clone(), "artist") == "Artis"
+    assert text_field(track0.clone(), "album") == "Artis Album"
+    assert num_field(track0, "duration_ms") == 185000
+    assert text_field(track1.clone(), "title") == "Second"
+    assert num_field(track1, "duration_ms") == 240000
+    let empty = result_or_empty(envelope(12, "catalog.search.parse", "{}"))
+    assert text_field(empty.clone(), "source") == "youtube_music"
+    assert list_len(value_field(empty, "items")) == 0
+    let bad = "{\"v\":1,\"id\":12,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(12, "catalog.search.parse", "[]")) == bad
+    assert call_raw(envelope(12, "catalog.search.parse", "\"text\"")) == bad
+    assert call_raw(envelope(12, "catalog.search.parse", "5")) == bad
+    assert call_raw("{\"v\":1,\"id\":12,\"op\":\"catalog.search.parse\"}") == bad
+}
+
+test "queue.shuffle matches core and validates payloads" {
+    let req = envelope(21, "queue.shuffle", "{\"ids\":[1,2,3,4],\"current\":2,\"seed\":22222}")
+    let result = result_or_empty(req)
+    let (expected_order, expected_seed) = bloodwave.queue.shuffle_order([1, 2, 3, 4], 2, 22222)
+    let order = value_field(result.clone(), "order")
+    assert list_len(order.clone()) == expected_order.len()
+    for i in 0..expected_order.len() {
+        let want = match expected_order.get_cloned(i) {
+            .Some(x) => x,
+            .None => 0,
+        }
+        assert num_value(list_at(order.clone(), i)) == want
+    }
+    assert num_value(list_at(order, 0)) == 2
+    assert num_field(result, "seed") == expected_seed
+    let same = result_or_empty(envelope(21, "queue.shuffle", "{\"ids\":[1,2,3,4],\"current\":2,\"seed\":22222}"))
+    assert num_field(same, "seed") == expected_seed
+    let empty = result_or_empty(envelope(21, "queue.shuffle", "{\"ids\":[],\"current\":1,\"seed\":7}"))
+    assert num_field(empty.clone(), "seed") == 7
+    assert list_len(value_field(empty, "order")) == 0
+    let bad = "{\"v\":1,\"id\":21,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(21, "queue.shuffle", "{\"ids\":[1],\"current\":1}")) == bad
+    assert call_raw(envelope(21, "queue.shuffle", "{\"ids\":[1],\"seed\":1}")) == bad
+    assert call_raw(envelope(21, "queue.shuffle", "{\"current\":1,\"seed\":1}")) == bad
+    assert call_raw(envelope(21, "queue.shuffle", "{\"ids\":[1,\"2\"],\"current\":1,\"seed\":1}")) == bad
+    assert call_raw(envelope(21, "queue.shuffle", "{\"ids\":\"1\",\"current\":1,\"seed\":1}")) == bad
+    assert call_raw(envelope(21, "queue.shuffle", "{\"ids\":[1],\"current\":-1,\"seed\":1}")) == bad
+}
+
+test "queue.next covers manual and natural rules" {
+    let stop = "stop"
+    let play = "play"
+    let replay = "replay"
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[]", 1, "off", 0)))
+    assert text_field(r.clone(), "action") == stop && num_field(r.clone(), "entry_id") == 0 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2]", 9, "all", 0)))
+    assert text_field(r, "action") == stop
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2,3]", 1, "off", 0)))
+    assert text_field(r.clone(), "action") == play && num_field(r.clone(), "entry_id") == 2 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2,3]", 2, "off", 1)))
+    assert text_field(r.clone(), "action") == play && num_field(r.clone(), "entry_id") == 3 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2,3]", 3, "off", 1)))
+    assert text_field(r.clone(), "action") == stop && num_field(r.clone(), "entry_id") == 0 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2,3]", 3, "all", 0)))
+    assert text_field(r.clone(), "action") == play && num_field(r.clone(), "entry_id") == 1 && bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2,3]", 2, "one", 0)))
+    assert text_field(r.clone(), "action") == play && num_field(r.clone(), "entry_id") == 3 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2,3]", 3, "one", 0)))
+    assert text_field(r, "action") == stop
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[1,2,3]", 2, "one", 1)))
+    assert text_field(r.clone(), "action") == replay && num_field(r.clone(), "entry_id") == 2 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[7]", 7, "all", 0)))
+    assert text_field(r.clone(), "action") == play && num_field(r.clone(), "entry_id") == 7 && bool_field(r, "wrap")
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[7]", 7, "off", 0)))
+    assert text_field(r, "action") == stop
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[7]", 7, "one", 1)))
+    assert text_field(r.clone(), "action") == replay && num_field(r, "entry_id") == 7
+    let r = result_or_empty(envelope(31, "queue.next", next_payload("[7]", 7, "one", 0)))
+    assert text_field(r, "action") == stop
+    let bad = "{\"v\":1,\"id\":31,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(31, "queue.next", next_payload("[1]", 1, "loop", 0))) == bad
+    assert call_raw(envelope(31, "queue.next", next_payload("[1]", 1, "off", 2))) == bad
+    assert call_raw(envelope(31, "queue.next", "{\"ids\":[1],\"current\":1,\"natural\":0}")) == bad
+    assert call_raw(envelope(31, "queue.next", "{\"ids\":[1],\"current\":1,\"repeat\":\"off\"}")) == bad
+    assert call_raw(envelope(31, "queue.next", "{\"ids\":[1],\"repeat\":\"off\",\"natural\":0}")) == bad
+    assert call_raw(envelope(31, "queue.next", "{\"current\":1,\"repeat\":\"off\",\"natural\":0}")) == bad
+    assert call_raw(envelope(31, "queue.next", "{\"ids\":[1,\"2\"],\"current\":1,\"repeat\":\"off\",\"natural\":0}")) == bad
+    assert call_raw(envelope(31, "queue.next", "{\"ids\":[1],\"current\":1,\"repeat\":\"off\",\"natural\":\"1\"}")) == bad
+}
+
+test "queue.previous follows three-second and wrap rules" {
+    let play = "play"
+    let replay = "replay"
+    let stop = "stop"
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[]", 1, 0, "all")))
+    assert text_field(r, "action") == stop
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2]", 9, 0, "all")))
+    assert text_field(r, "action") == stop
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 2, 0, "off")))
+    assert text_field(r.clone(), "action") == play && num_field(r.clone(), "entry_id") == 1 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 2, 3000, "off")))
+    assert text_field(r.clone(), "action") == play && num_field(r, "entry_id") == 1
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 2, 3001, "off")))
+    assert text_field(r.clone(), "action") == replay && num_field(r.clone(), "entry_id") == 2 && !bool_field(r, "wrap")
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 1, 0, "off")))
+    assert text_field(r.clone(), "action") == replay && num_field(r, "entry_id") == 1
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 1, 0, "all")))
+    assert text_field(r.clone(), "action") == play && num_field(r.clone(), "entry_id") == 3 && bool_field(r, "wrap")
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[7]", 7, 0, "all")))
+    assert text_field(r.clone(), "action") == replay && num_field(r, "entry_id") == 7
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 1, 0, "one")))
+    assert text_field(r, "action") == replay
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 3, 0, "all")))
+    assert text_field(r.clone(), "action") == play && num_field(r, "entry_id") == 2
+    let r = result_or_empty(envelope(41, "queue.previous", previous_payload("[1,2,3]", 2, 5000, "all")))
+    assert text_field(r.clone(), "action") == replay && num_field(r, "entry_id") == 2
+    let bad = "{\"v\":1,\"id\":41,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(41, "queue.previous", previous_payload("[1]", 1, 0, "bad"))) == bad
+    assert call_raw(envelope(41, "queue.previous", "{\"ids\":[1],\"current\":1,\"repeat\":\"off\"}")) == bad
+    assert call_raw(envelope(41, "queue.previous", "{\"ids\":[1],\"position_ms\":0,\"repeat\":\"off\"}")) == bad
+    assert call_raw(envelope(41, "queue.previous", "{\"current\":1,\"position_ms\":0,\"repeat\":\"off\"}")) == bad
+    assert call_raw(envelope(41, "queue.previous", "{\"ids\":[1],\"current\":1,\"position_ms\":-1,\"repeat\":\"off\"}")) == bad
+    assert call_raw(envelope(41, "queue.previous", "{\"ids\":[1],\"current\":1,\"position_ms\":\"0\",\"repeat\":\"off\"}")) == bad
+}
+
+test "queue.repeat cycles and validates mode" {
+    assert call_raw(envelope(51, "queue.repeat", "{\"mode\":\"off\"}")) == "{\"v\":1,\"id\":51,\"ok\":true,\"result\":\"all\"}"
+    assert call_raw(envelope(51, "queue.repeat", "{\"mode\":\"all\"}")) == "{\"v\":1,\"id\":51,\"ok\":true,\"result\":\"one\"}"
+    assert call_raw(envelope(51, "queue.repeat", "{\"mode\":\"one\"}")) == "{\"v\":1,\"id\":51,\"ok\":true,\"result\":\"off\"}"
+    let bad = "{\"v\":1,\"id\":51,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(51, "queue.repeat", "{\"mode\":\"Off\"}")) == bad
+    assert call_raw(envelope(51, "queue.repeat", "{\"mode\":\"none\"}")) == bad
+    assert call_raw(envelope(51, "queue.repeat", "{\"mode\":\"\"}")) == bad
+    assert call_raw(envelope(51, "queue.repeat", "{\"mode\":1}")) == bad
+    assert call_raw(envelope(51, "queue.repeat", "{}")) == bad
+    assert call_raw(envelope(51, "queue.repeat", "[]")) == bad
+}

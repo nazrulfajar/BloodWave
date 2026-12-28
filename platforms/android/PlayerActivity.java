@@ -18,6 +18,7 @@ import android.view.*;
 import android.view.inputmethod.*;
 import android.widget.*;
 import org.json.*;
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -60,27 +61,29 @@ public final class PlayerActivity extends Activity {
 
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final ArrayList<Song> queue = new ArrayList<>();
-    private int index = -1, generation;
-    private boolean ready, repeat, foreground;
+    private final ArrayList<Song> searchResults = new ArrayList<>();
+    private static final long QUEUE_LIST_ID = 2, SEARCH_LIST_ID = 1;
+    private int index = -1, generation, searchGeneration, searchRevision;
+    private long queueRevision, nextEntryId = 1, shuffleSeed, nextSongEntry = -1;
+    private int repeatMode;
+    private boolean ready, foreground;
     private MediaPlayer player;
     private AudioManager audio;
     private AudioFocusRequest focus;
-    private TextView status, title;
+    private TextView searchStatus, title;
     private EditText query;
     private GlyphView toggleGlyph, miniToggleGlyph, playerStateWave;
     private Button toggle, miniToggle;
     private SeekBar position;
-    private ArrayAdapter<Song> rows;
+    private ArrayAdapter<Song> searchRows;
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    private ArrayAdapter<Song> queueRows;
     private Button shuffleButton, repeatButton, playlistShuffle;
     private TextView miniArtist, miniCover, curTime, durationLabel, playerTitle, playerArtist;
     private TextView playerState, playerCover, searchHeading, queueCount, queueTitle, queueArtist;
     private TextView queueState, queueCover, lyricsTitle, lyricsArtist, lyricsCover, recapCardSub;
     private TextView libLikedRight, libPlaylistRight, libDeviceRight, libRecentRight;
     private TextView nextTitle, nextArtist, nextCover, nextNumber, nextDuration;
-    private int nextSongIndex = -1;
     private View miniPlayer, tabBar, lyricsWave;
     private LinearLayout nextCard;
     private View miniProgressFill;
@@ -98,23 +101,32 @@ public final class PlayerActivity extends Activity {
     private SeekBar queueSeek;
     private LinearLayout homeDyn, deviceDyn, recentDyn, likedDyn, artistDyn, albumDyn, playlistDyn, recapDyn;
     private int section = S_HOME, lastTab = S_HOME, moodSelected, searchFilterSelected;
-    // Playback positions map to source rows; never reorder the search adapter.
-    private ArrayList<Integer> shuffledOrder;
+    private ArrayList<Long> shuffledOrder;
     private String artistDetail, albumDetail;
+
+    private static final class RowTarget {
+        final long listId, revision, entryId, index;
+        RowTarget(long listId, long revision, long entryId, long index) {
+            this.listId = listId;
+            this.revision = revision;
+            this.entryId = entryId;
+            this.index = index;
+        }
+    }
 
     private static final class Song {
         final String name, artist, album, duration, id;
+        final long durationMs, entryId;
         final Uri file;
-        Song(String name, String id, Uri file) {
-            this(name, "", "", "", id, file);
-        }
-        Song(String name, String artist, String album, String duration, String id, Uri file) {
-            this.name = name;
+        Song(String name, String artist, String album, long durationMs, String id, Uri file, long entryId) {
+            this.name = name == null ? "" : name;
             this.artist = artist == null ? "" : artist;
             this.album = album == null ? "" : album;
-            this.duration = duration == null ? "" : duration;
-            this.id = id;
+            this.durationMs = Math.max(0, durationMs);
+            this.duration = Catalog.formatDuration(this.durationMs);
+            this.id = id == null ? "" : id;
             this.file = file;
+            this.entryId = entryId;
         }
         @Override public String toString() { return name; }
     }
@@ -227,45 +239,253 @@ public final class PlayerActivity extends Activity {
     }
 
     private void togglePlay() {
-        if (!ready) select(index >= 0 ? index : songAt(0));
-        else if (player.isPlaying()) pause();
+        if (queue.isEmpty()) return;
+        if (!ready) {
+            if (index >= 0 && index < queue.size()) selectIndex(index);
+            else {
+                Song first = songAt(0);
+                if (first != null) selectEntry(first.entryId);
+            }
+        } else if (player.isPlaying()) pause();
         else start();
     }
 
-    private int queuePosition() {
-        return shuffledOrder == null ? index : shuffledOrder.indexOf(index);
+    private Song queueCopy(Song source) {
+        return new Song(source.name, source.artist, source.album, source.durationMs,
+            source.id, source.file, nextEntryId++);
     }
 
-    private int songAt(int pos) {
-        if (pos < 0 || pos >= queue.size()) return -1;
-        return shuffledOrder == null ? pos : shuffledOrder.get(pos);
+    private Song currentSong() {
+        return index >= 0 && index < queue.size() ? queue.get(index) : null;
     }
 
-    private int nextPosition() {
-        if (index < 0) return queue.isEmpty() ? -1 : 0;
-        return Catalog.next(queuePosition(), queue.size(), repeat);
+    private long currentEntryId() {
+        Song song = currentSong();
+        return song == null ? 0 : song.entryId;
     }
 
-    private void shuffleQueue() {
-        shuffledOrder = new ArrayList<>(queue.size());
+    private int findEntry(long entryId) {
         for (int i = 0; i < queue.size(); i++) {
-            if (i != index) shuffledOrder.add(i);
+            if (queue.get(i).entryId == entryId) return i;
         }
-        Collections.shuffle(shuffledOrder);
-        if (index >= 0) shuffledOrder.add(0, index);
+        return -1;
+    }
+
+    private Song entryById(long entryId) {
+        int i = findEntry(entryId);
+        return i >= 0 ? queue.get(i) : null;
+    }
+
+    private ArrayList<Long> playbackOrder() {
+        ArrayList<Long> ids = new ArrayList<>();
+        if (shuffledOrder != null) {
+            for (Long id : shuffledOrder) {
+                if (entryById(id) != null && !ids.contains(id)) ids.add(id);
+            }
+        }
+        for (Song song : queue) {
+            Long id = song.entryId;
+            if (!ids.contains(id)) ids.add(id);
+        }
+        return ids;
+    }
+
+    private int queuePosition() {
+        long current = currentEntryId();
+        if (current == 0) return -1;
+        return playbackOrder().indexOf(Long.valueOf(current));
+    }
+
+    private Song songAt(int pos) {
+        ArrayList<Long> order = playbackOrder();
+        if (pos < 0 || pos >= order.size()) return null;
+        return entryById(order.get(pos));
+    }
+
+    private String repeatModeName() {
+        return repeatMode == 1 ? "all" : (repeatMode == 2 ? "one" : "off");
+    }
+
+    private int repeatModeFromName(String value) {
+        if ("all".equals(value)) return 1;
+        if ("one".equals(value)) return 2;
+        return 0;
+    }
+
+    private JSONObject queueDecision(String op, boolean natural, long positionMs) throws Exception {
+        JSONObject payload = new JSONObject();
+        JSONArray ids = new JSONArray();
+        for (Long id : playbackOrder()) ids.put(id.longValue());
+        payload.put("ids", ids);
+        payload.put("current", currentEntryId());
+        payload.put("repeat", repeatModeName());
+        if ("queue.next".equals(op)) payload.put("natural", natural ? 1 : 0);
+        else payload.put("position_ms", Math.max(0, positionMs));
+        Object result = Catalog.call(op, payload);
+        if (!(result instanceof JSONObject)) throw new IOException("Invalid queue decision");
+        return (JSONObject)result;
+    }
+
+    private long previewNextEntryId() {
+        try {
+            JSONObject decision = queueDecision("queue.next", false, 0);
+            if ("play".equals(decision.optString("action", "stop"))) {
+                return decision.optLong("entry_id", 0);
+            }
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.next preview failed", failure);
+        }
+        return 0;
+    }
+
+    private void shuffleQueueOrder() {
+        ArrayList<Long> ids = new ArrayList<>();
+        for (Song song : queue) ids.add(song.entryId);
+        ArrayList<Long> order = new ArrayList<>();
+        try {
+            JSONObject payload = new JSONObject();
+            JSONArray array = new JSONArray();
+            for (Long id : ids) array.put(id.longValue());
+            payload.put("ids", array);
+            payload.put("current", currentEntryId());
+            payload.put("seed", shuffleSeed);
+            Object result = Catalog.call("queue.shuffle", payload);
+            if (result instanceof JSONObject) {
+                JSONObject page = (JSONObject)result;
+                JSONArray output = page.optJSONArray("order");
+                if (output != null) {
+                    for (int i = 0; i < output.length(); i++) order.add(output.optLong(i));
+                }
+                shuffleSeed = page.optLong("seed", shuffleSeed);
+            }
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.shuffle failed", failure);
+        }
+        if (order.isEmpty()) order.addAll(ids);
+        shuffledOrder = order;
     }
 
     private void toggleShuffle() {
-        if (shuffledOrder == null) shuffleQueue();
+        if (shuffledOrder == null) shuffleQueueOrder();
         else shuffledOrder = null;
         syncNow();
     }
 
+    private void cycleRepeat() {
+        String next = null;
+        try {
+            Object result = Catalog.call("queue.repeat", new JSONObject().put("mode", repeatModeName()));
+            if (result instanceof String) next = (String)result;
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.repeat failed", failure);
+        }
+        if (next == null) next = repeatMode == 0 ? "all" : (repeatMode == 1 ? "one" : "off");
+        repeatMode = repeatModeFromName(next);
+        syncNow();
+    }
+
+    private void restartCurrent(boolean resume) {
+        if (index < 0 || index >= queue.size()) return;
+        if (ready && player != null) {
+            player.seekTo(0);
+            if (position != null) position.setProgress(0);
+            if (curTime != null) curTime.setText("0:00");
+            if (resume && !player.isPlaying()) start();
+            else syncNow();
+        } else {
+            selectIndex(index);
+        }
+    }
+
+    private void applyQueueDecision(JSONObject decision) {
+        String action = decision.optString("action", "stop");
+        long entryId = decision.optLong("entry_id", 0);
+        if ("play".equals(action)) {
+            selectEntry(entryId);
+        } else if ("replay".equals(action)) {
+            restartCurrent(true);
+        } else if (index >= 0) {
+            clear();
+            syncNow();
+            if (playerState != null) playerState.setText("Antrean selesai");
+        }
+    }
+
     private void prevTrack() {
-        int pos = queuePosition();
-        if (ready && player != null && player.getCurrentPosition() > 3000) player.seekTo(0);
-        else if (pos > 0) select(songAt(pos - 1));
-        else if (pos == 0) select(songAt(repeat ? queue.size() - 1 : 0));
+        if (queue.isEmpty()) return;
+        long positionMs = ready && player != null ? Math.max(0, player.getCurrentPosition()) : 0;
+        try {
+            JSONObject decision = queueDecision("queue.previous", false, positionMs);
+            String action = decision.optString("action", "stop");
+            long entryId = decision.optLong("entry_id", 0);
+            if ("play".equals(action)) {
+                selectEntry(entryId);
+            } else if ("replay".equals(action)) {
+                if (positionMs > 3000 && ready && player != null) {
+                    player.seekTo(0);
+                    if (position != null && !position.isPressed()) position.setProgress(0);
+                    if (curTime != null) curTime.setText("0:00");
+                    syncNow();
+                } else {
+                    restartCurrent(true);
+                }
+            } else if (ready || player != null) {
+                clear();
+                syncNow();
+            }
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.previous failed", failure);
+        }
+    }
+
+    private long insertAfterCurrent(Song source) {
+        Song entry = queueCopy(source);
+        long current = currentEntryId();
+        int at;
+        if (queue.isEmpty()) at = 0;
+        else if (index >= 0 && index < queue.size()) at = index + 1;
+        else at = queue.size();
+        queue.add(at, entry);
+        if (queue.size() == 1) index = 0;
+        if (shuffledOrder != null) {
+            int pos = current == 0 ? -1 : shuffledOrder.indexOf(Long.valueOf(current));
+            if (pos >= 0) shuffledOrder.add(pos + 1, entry.entryId);
+            else shuffledOrder.add(entry.entryId);
+        }
+        queueRevision++;
+        rebuildLists();
+        syncNow();
+        return entry.entryId;
+    }
+
+    private long addToQueue(Song source) {
+        Song entry = queueCopy(source);
+        queue.add(entry);
+        if (queue.size() == 1) index = 0;
+        if (shuffledOrder != null) shuffledOrder.add(entry.entryId);
+        queueRevision++;
+        rebuildLists();
+        syncNow();
+        return entry.entryId;
+    }
+
+    private void playContext(List<Song> tracks, int start) {
+        if (start < 0 || start >= tracks.size()) return;
+        ArrayList<Song> entries = new ArrayList<>();
+        for (Song track : tracks) entries.add(queueCopy(track));
+        clear();
+        queue.clear();
+        queue.addAll(entries);
+        shuffledOrder = null;
+        queueRevision++;
+        artistDetail = null;
+        albumDetail = null;
+        index = start;
+        Song song = queue.get(index);
+        if (title != null) title.setText(song.name);
+        rebuildLists();
+        syncNow();
+        loadCurrent(song);
     }
 
     private void seekBy(int delta) {
@@ -457,6 +677,7 @@ public final class PlayerActivity extends Activity {
     private void songRow(LinearLayout parent, int queueIndex, int number, boolean menu, boolean durationInArtist) {
         final int pos = queueIndex;
         Song song = queue.get(pos);
+        final RowTarget target = new RowTarget(QUEUE_LIST_ID, queueRevision, song.entryId, pos);
         boolean active = pos == index;
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
@@ -483,7 +704,7 @@ public final class PlayerActivity extends Activity {
             r.addView(d, new LinearLayout.LayoutParams(-2, -2));
         }
         if (menu) addSongMenuButton(r, song);
-        r.setOnClickListener(v -> select(pos));
+        r.setOnClickListener(v -> selectTarget(target));
         parent.addView(r, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -517,14 +738,12 @@ public final class PlayerActivity extends Activity {
 
     private final class Holder {
         TextView number, cover, name, artist, duration;
-        View wave;
+        View wave, menu;
     }
 
     private final class SongRows extends ArrayAdapter<Song> {
-        private final boolean numbered;
-        SongRows(boolean numbered) {
-            super(PlayerActivity.this, 0, queue);
-            this.numbered = numbered;
+        SongRows() {
+            super(PlayerActivity.this, 0, searchResults);
         }
         @Override public View getView(int pos, View convertView, ViewGroup parent) {
             View r = convertView;
@@ -535,8 +754,10 @@ public final class PlayerActivity extends Activity {
             } else {
                 h = (Holder) r.getTag();
             }
-            Song song = queue.get(pos);
-            boolean active = pos == index;
+            Song song = searchResults.get(pos);
+            Song cur = currentSong();
+            boolean active = cur != null && cur.file == null && !song.id.isEmpty() && song.id.equals(cur.id);
+            RowTarget target = new RowTarget(SEARCH_LIST_ID, searchRevision, 0, pos);
             h.name.setText(song.name);
             h.name.setTextColor(active ? ACCENT : TEXT);
             h.artist.setText(artistLine(song));
@@ -554,8 +775,14 @@ public final class PlayerActivity extends Activity {
                 h.duration.setVisibility(song.duration.isEmpty() ? View.GONE : View.VISIBLE);
                 h.duration.setTextColor(active ? ACCENT : SECONDARY);
             }
-            r.setBackground(active ? UiKit.rounded(PlayerActivity.this, 0xff2b2126, 14) : null);
-            return r;
+            if (h.menu != null) {
+                h.menu.setContentDescription("Menu hasil untuk " + song.name);
+                h.menu.setOnClickListener(v -> showSearchMenu(v, target));
+            }
+            final View row = r;
+            row.setOnClickListener(v -> playSearchResult(target));
+            row.setBackground(active ? UiKit.rounded(PlayerActivity.this, 0xff2b2126, 14) : null);
+            return row;
         }
         private View buildRow() {
             LinearLayout r = new LinearLayout(PlayerActivity.this);
@@ -564,12 +791,6 @@ public final class PlayerActivity extends Activity {
             r.setMinimumHeight(UiKit.dp(PlayerActivity.this, 64));
             r.setPadding(UiKit.dp(PlayerActivity.this, 10), UiKit.dp(PlayerActivity.this, 8), UiKit.dp(PlayerActivity.this, 10), UiKit.dp(PlayerActivity.this, 8));
             Holder h = new Holder();
-            if (numbered) {
-                TextView n = new TextView(PlayerActivity.this);
-                n.setTextSize(13);
-                r.addView(n, new LinearLayout.LayoutParams(UiKit.dp(PlayerActivity.this, 32), -2));
-                h.number = n;
-            }
             TextView cover = UiKit.makeCover(PlayerActivity.this, 15);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(PlayerActivity.this, 48), UiKit.dp(PlayerActivity.this, 48));
             clp.setMargins(0, 0, UiKit.dp(PlayerActivity.this, 12), 0);
@@ -600,6 +821,9 @@ public final class PlayerActivity extends Activity {
             duration.setTextSize(13);
             r.addView(duration, new LinearLayout.LayoutParams(-2, -2));
             h.duration = duration;
+            FrameLayout menu = iconButton(GlyphView.DOTS, SECONDARY, 0, false, 40, 18, "Menu hasil", null);
+            r.addView(menu, new LinearLayout.LayoutParams(UiKit.dp(PlayerActivity.this, 40), UiKit.dp(PlayerActivity.this, 48)));
+            h.menu = menu;
             r.setTag(h);
             return r;
         }
@@ -760,11 +984,11 @@ public final class PlayerActivity extends Activity {
         s.addView(heading);
         buildSearchBar(s);
         buildSearchFilters(s);
-        status = UiKit.label(this, "", 14, SECONDARY, 400);
+        searchStatus = UiKit.label(this, "", 14, SECONDARY, 400);
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
         stlp.topMargin = UiKit.dp(this, 8);
-        s.addView(status, stlp);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        s.addView(searchStatus, stlp);
+        searchStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         searchHeading = UiKit.label(this, "Hasil pencarian", 20, TEXT, 700);
         LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(-1, -2);
         shlp.topMargin = UiKit.dp(this, 12);
@@ -863,11 +1087,10 @@ public final class PlayerActivity extends Activity {
 
     private void buildSearchResults(LinearLayout s) {
         ListView list = new ListView(this);
-        rows = new SongRows(false);
-        list.setAdapter(rows);
+        searchRows = new SongRows();
+        list.setAdapter(searchRows);
         list.setDivider(null);
         list.setBackgroundColor(CANVAS);
-        list.setOnItemClickListener((parent, item, i, id) -> select(i));
         s.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout emptyBox = buildSearchEmptyBox();
         s.addView(emptyBox, new LinearLayout.LayoutParams(-1, -2));
@@ -1313,10 +1536,7 @@ public final class PlayerActivity extends Activity {
         shuffleButton.setOnClickListener(v -> toggleShuffle());
         repeatButton = new Button(this);
         repeatButton.setTag("player.repeat");
-        repeatButton.setOnClickListener(v -> {
-            repeat = !repeat;
-            syncNow();
-        });
+        repeatButton.setOnClickListener(v -> cycleRepeat());
         for (Button button : new Button[]{shuffleButton, repeatButton}) {
             button.setAllCaps(false);
             button.setTextSize(14);
@@ -1381,7 +1601,7 @@ public final class PlayerActivity extends Activity {
         nextDuration = UiKit.label(this, "", 13, SECONDARY, 500);
         nextDuration.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         nextRow.addView(nextDuration, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
-        nextRow.setOnClickListener(v -> { if (nextSongIndex >= 0) select(nextSongIndex); });
+        nextRow.setOnClickListener(v -> { if (nextSongEntry > 0) selectEntry(nextSongEntry); });
         addSection(sc);
     }
 
@@ -1421,9 +1641,11 @@ public final class PlayerActivity extends Activity {
     }
 
     private LinearLayout queueSheetRow(int position) {
-        int pos = songAt(position);
+        Song song = songAt(position);
+        if (song == null) return new LinearLayout(this);
+        final RowTarget target = new RowTarget(QUEUE_LIST_ID, queueRevision, song.entryId, position);
         int number = position + 1;
-        Song song = queue.get(pos);
+        boolean active = song.entryId == currentEntryId();
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setLayoutParams(new LinearLayout.LayoutParams(-1, UiKit.dp(this, 69)));
@@ -1442,7 +1664,7 @@ public final class PlayerActivity extends Activity {
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1);
         clp.leftMargin = UiKit.dp(this, 12);
         row.addView(col, clp);
-        TextView title = UiKit.label(this, song.name, 17, pos == index ? ACCENT : TEXT, 500);
+        TextView title = UiKit.label(this, song.name, 17, active ? ACCENT : TEXT, 500);
         title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(title, new LinearLayout.LayoutParams(-1, -2));
@@ -1462,7 +1684,7 @@ public final class PlayerActivity extends Activity {
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, 1);
         llp.leftMargin = UiKit.dp(this, 88);
         wrap.addView(line, llp);
-        wrap.setOnClickListener(v -> select(pos));
+        wrap.setOnClickListener(v -> selectTarget(target));
         return wrap;
     }
 
@@ -1785,9 +2007,10 @@ public final class PlayerActivity extends Activity {
             queueSheetDyn.addView(empty);
             return;
         }
+        int total = playbackOrder().size();
         int cur = queuePosition();
         boolean anyPrev = cur > 0;
-        boolean anyNext = cur + 1 < queue.size();
+        boolean anyNext = cur + 1 < total;
         if (!anyPrev && !anyNext) {
             TextView empty = UiKit.label(this, "Tidak ada lagu lain di antrean.", 15, SECONDARY, 400);
             queueSheetDyn.addView(empty);
@@ -1810,7 +2033,7 @@ public final class PlayerActivity extends Activity {
             LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
             hlp.bottomMargin = UiKit.dp(this, 12);
             queueSheetDyn.addView(h, hlp);
-            for (int i = cur + 1; i < queue.size(); i++) queueSheetDyn.addView(queueSheetRow(i));
+            for (int i = cur + 1; i < total; i++) queueSheetDyn.addView(queueSheetRow(i));
         }
     }
 
@@ -1847,10 +2070,10 @@ public final class PlayerActivity extends Activity {
 
     private void updateRepeatButton() {
         if (repeatButton == null) return;
-        repeatButton.setSelected(repeat);
-        repeatButton.setText(repeat ? "Ulangi semua" : "Ulangi mati");
-        repeatButton.setTextColor(repeat ? ACCENT : TEXT);
-        repeatButton.setContentDescription(repeat ? "Ulangi semua aktif" : "Ulangi mati");
+        repeatButton.setSelected(repeatMode != 0);
+        repeatButton.setText(repeatMode == 1 ? "Ulangi semua" : (repeatMode == 2 ? "Ulangi satu" : "Ulangi mati"));
+        repeatButton.setTextColor(repeatMode != 0 ? ACCENT : TEXT);
+        repeatButton.setContentDescription(repeatMode == 1 ? "Ulangi semua aktif" : (repeatMode == 2 ? "Ulangi satu aktif" : "Ulangi mati"));
     }
 
     private void syncNow() {
@@ -1875,18 +2098,20 @@ public final class PlayerActivity extends Activity {
         if (lyricsTitle != null) lyricsTitle.setText(heading);
         if (lyricsArtist != null) lyricsArtist.setText(cur == null ? "Belum ada lagu" : artistLine(cur));
         if (lyricsWave != null) lyricsWave.setVisibility(playing ? View.VISIBLE : View.GONE);
-        int nextPos = nextPosition();
-        if (nextPos >= 0) {
-            int nextIndex = songAt(nextPos);
-            nextSongIndex = nextIndex;
-            Song nxt = queue.get(nextIndex);
+        long nextId = previewNextEntryId();
+        Song nxt = nextId > 0 ? entryById(nextId) : null;
+        if (nxt != null) {
+            nextSongEntry = nextId;
             if (nextTitle != null) nextTitle.setText(nxt.name);
             if (nextArtist != null) nextArtist.setText(artistLine(nxt));
-            if (nextNumber != null) nextNumber.setText(String.format(Locale.US, "%02d", nextPos + 1));
+            if (nextNumber != null) {
+                int orderPos = playbackOrder().indexOf(Long.valueOf(nextId));
+                nextNumber.setText(String.format(Locale.US, "%02d", orderPos + 1));
+            }
             if (nextDuration != null) nextDuration.setText(nxt.duration);
             bindCover(nextCover, nxt, 12);
         } else {
-            nextSongIndex = -1;
+            nextSongEntry = -1;
             if (nextTitle != null) nextTitle.setText("Tidak ada lagu berikutnya");
             if (nextArtist != null) nextArtist.setText(index >= 0 ? "Antrean selesai" : "Pilih lagu untuk melihat berikutnya");
             if (nextNumber != null) nextNumber.setText("");
@@ -1914,7 +2139,8 @@ public final class PlayerActivity extends Activity {
     private LinearLayout buildHomeCard(int pos, Song song, boolean active) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setOnClickListener(v -> select(pos));
+        final RowTarget target = new RowTarget(QUEUE_LIST_ID, queueRevision, song.entryId, pos);
+        card.setOnClickListener(v -> selectTarget(target));
         int cw = UiKit.dp(this, 166);
         FrameLayout coverBox = new FrameLayout(this);
         card.addView(coverBox, new LinearLayout.LayoutParams(cw, cw));
@@ -1952,7 +2178,8 @@ public final class PlayerActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setLayoutParams(new LinearLayout.LayoutParams(-1, UiKit.dp(this, 60)));
-        row.setOnClickListener(v -> select(pos));
+        final RowTarget target = new RowTarget(QUEUE_LIST_ID, queueRevision, song.entryId, pos);
+        row.setOnClickListener(v -> selectTarget(target));
         TextView cover = UiKit.makeCover(this, 15);
         bindCover(cover, song, 7);
         row.addView(cover, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
@@ -2193,7 +2420,7 @@ public final class PlayerActivity extends Activity {
         play.setTextColor(0xffffffff);
         play.setAllCaps(false);
         play.setBackground(UiKit.rounded(this, RED, 26));
-        play.setOnClickListener(v -> select(songAt(0)));
+        play.setOnClickListener(v -> { Song first = songAt(0); if (first != null) selectEntry(first.entryId); });
         actions.addView(play, new LinearLayout.LayoutParams(0, UiKit.dp(this, 52), 1));
         playlistShuffle = new Button(this);
         playlistShuffle.setText("Acak");
@@ -2243,13 +2470,11 @@ public final class PlayerActivity extends Activity {
         if (libDeviceRight != null) libDeviceRight.setText(localCount() + " lagu");
         if (libRecentRight != null) libRecentRight.setText(queue.isEmpty() ? "Kosong" : queue.size() + " lagu");
         if (recapCardSub != null) recapCardSub.setText(queue.isEmpty() ? "Belum ada lagu di antrean" : queue.size() + " lagu di antrean saat ini");
-        if (searchHeading != null) searchHeading.setText(queue.isEmpty() ? "Hasil pencarian" : "Hasil pencarian \u00b7 " + queue.size());
+        if (searchHeading != null) searchHeading.setText(searchResults.isEmpty() ? "Hasil pencarian" : "Hasil pencarian \u00b7 " + searchResults.size());
         if (queueCount != null) queueCount.setText(queue.size() + " lagu");
     }
 
     private void rebuildLists() {
-        if (rows != null) rows.notifyDataSetChanged();
-        if (queueRows != null) queueRows.notifyDataSetChanged();
         rebuildHome();
         rebuildDevice();
         rebuildRecent();
@@ -2270,47 +2495,120 @@ public final class PlayerActivity extends Activity {
         showSection(S_LIBRARY);
     }
 
-    private void replace(List<Song> songs) {
+    private Song queueTargetSong(RowTarget target) {
+        if (target == null || target.listId != QUEUE_LIST_ID || target.revision != queueRevision) return null;
+        if (target.entryId > 0) return entryById(target.entryId);
+        int pos = (int)target.index;
+        return pos >= 0 && pos < queue.size() ? queue.get(pos) : null;
+    }
+
+    private Song searchTargetSong(RowTarget target) {
+        if (target == null || target.listId != SEARCH_LIST_ID || target.revision != searchRevision) return null;
+        if (target.entryId != 0) return null;
+        int pos = (int)target.index;
+        return pos >= 0 && pos < searchResults.size() ? searchResults.get(pos) : null;
+    }
+
+    private void selectTarget(RowTarget target) {
+        Song song = queueTargetSong(target);
+        if (song != null) selectEntry(song.entryId);
+    }
+
+    private void playSearchResult(RowTarget target) {
+        if (searchTargetSong(target) == null) return;
+        playContext(new ArrayList<>(searchResults), (int)target.index);
+    }
+
+    private void showSearchMenu(View anchor, RowTarget target) {
+        if (searchTargetSong(target) == null) return;
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Putar sekarang").setOnMenuItemClickListener(item -> {
+            playSearchResult(target);
+            return true;
+        });
+        menu.getMenu().add("Putar berikutnya").setOnMenuItemClickListener(item -> {
+            Song song = searchTargetSong(target);
+            if (song != null) insertAfterCurrent(song);
+            return true;
+        });
+        menu.getMenu().add("Tambah ke antrean").setOnMenuItemClickListener(item -> {
+            Song song = searchTargetSong(target);
+            if (song != null) addToQueue(song);
+            return true;
+        });
+        menu.getMenu().add("Tutup");
+        menu.show();
+    }
+
+    private void setQueue(List<Song> songs) {
+        boolean shuffleActive = shuffledOrder != null;
         clear();
         queue.clear();
-        queue.addAll(songs);
+        for (Song song : songs) queue.add(queueCopy(song));
         index = -1;
-        if (shuffledOrder != null) shuffleQueue();
+        shuffledOrder = null;
+        if (shuffleActive && !queue.isEmpty()) shuffleQueueOrder();
         artistDetail = null;
         albumDetail = null;
+        queueRevision++;
         if (title != null) title.setText("Pilih lagu");
-        if (rows != null) rows.notifyDataSetChanged();
-        if (status != null) status.setText(songs.size() + " lagu di antrean");
         rebuildLists();
         syncNow();
+    }
+
+    private void setSearchResults(ArrayList<Song> found, String message) {
+        searchResults.clear();
+        searchResults.addAll(found);
+        searchRevision++;
+        if (searchRows != null) searchRows.notifyDataSetChanged();
+        if (searchHeading != null) searchHeading.setText(searchResults.isEmpty() ? "Hasil pencarian" : "Hasil pencarian \u00b7 " + searchResults.size());
+        if (searchStatus != null) searchStatus.setText(message);
     }
 
     private void search() {
         String text = query.getText().toString().trim();
         if (text.isEmpty()) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(query.getWindowToken(), 0);
-        int token = ++generation;
-        status.setText("Mencari\u2026");
+        final int token = ++searchGeneration;
+        if (searchStatus != null) searchStatus.setText("Mencari\u2026");
         worker.execute(() -> {
             try {
-                JSONArray results = new JSONArray(Catalog.fetch(false, text));
+                JSONObject page = Catalog.searchPage(text);
+                JSONArray items = page.optJSONArray("items");
                 ArrayList<Song> songs = new ArrayList<>();
-                for (int i = 0; i < results.length(); i++) {
-                    JSONObject t = results.getJSONObject(i);
-                    String id = t.optString("video_id");
-                    String name = t.optString("title");
-                    String artist = t.optString("artist");
-                    String album = t.optString("album");
-                    String duration = t.optString("duration");
-                    if (!id.isEmpty()) songs.add(new Song(name.isEmpty() ? id : name, artist, album, duration, id, null));
+                if (items != null) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject item = items.optJSONObject(i);
+                        if (item == null) continue;
+                        JSONObject media = item.optJSONObject("media");
+                        JSONObject track = item.optJSONObject("track");
+                        if (track == null) continue;
+                        String id = media != null ? media.optString("id", "") : "";
+                        if (id.isEmpty()) id = track.optString("video_id", "");
+                        if (id.isEmpty()) continue;
+                        String name = track.optString("title", "");
+                        if (name.isEmpty()) name = id;
+                        String artist = track.optString("artist", "");
+                        String album = track.optString("album", "");
+                        long durationMs = 0;
+                        Object rawDuration = track.opt("duration_ms");
+                        if (rawDuration instanceof Number) durationMs = ((Number)rawDuration).longValue();
+                        if (durationMs < 0) durationMs = 0;
+                        songs.add(new Song(name, artist, album, durationMs, id, null, 0));
+                    }
                 }
+                final ArrayList<Song> found = songs;
                 main.post(() -> {
-                    if (token != generation) return;
-                    if (songs.isEmpty()) status.setText("Tidak ada lagu ditemukan.");
-                    else replace(songs);
+                    if (token != searchGeneration) return;
+                    if (found.isEmpty()) setSearchResults(new ArrayList<>(), "Tidak ada lagu ditemukan.");
+                    else setSearchResults(found, found.size() + " lagu ditemukan.");
                 });
-            } catch (Exception e) {
-                main.post(() -> { if (token == generation) status.setText("Pencarian gagal. Coba lagi atau buka file audio."); });
+            } catch (Exception failure) {
+                main.post(() -> {
+                    if (token == searchGeneration && searchStatus != null) {
+                        searchStatus.setText("Pencarian gagal. Coba lagi atau buka file audio.");
+                    }
+                });
             }
         });
     }
@@ -2327,34 +2625,42 @@ public final class PlayerActivity extends Activity {
             try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                 if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
             } catch (RuntimeException ignored) { }
-            songs.add(new Song(name, "", uri));
+            songs.add(new Song(name, "", "", 0, uri.toString(), uri, 0));
         }
-        if (!songs.isEmpty()) replace(songs);
+        if (!songs.isEmpty()) setQueue(songs);
     }
 
-    private void select(int i) {
+    private void selectIndex(int i) {
         if (i < 0 || i >= queue.size()) return;
         clear();
         index = i;
-        if (rows != null) rows.notifyDataSetChanged();
-        if (queueRows != null) queueRows.notifyDataSetChanged();
         Song song = queue.get(i);
         if (title != null) title.setText(song.name);
-        if (status != null) status.setText("Memuat\u2026");
         rebuildLists();
         syncNow();
-        if (song.file != null) prepare(song.file);
-        else {
-            int token = generation;
-            worker.execute(() -> {
-                try {
-                    Uri uri = Uri.parse(Catalog.fetch(true, song.id));
-                    main.post(() -> { if (token == generation) prepare(uri); });
-                } catch (Exception e) {
-                    main.post(() -> { if (token == generation) failed(); });
-                }
-            });
+        loadCurrent(song);
+    }
+
+    private void selectEntry(long entryId) {
+        int pos = findEntry(entryId);
+        if (pos >= 0) selectIndex(pos);
+    }
+
+    private void loadCurrent(Song song) {
+        if (song.file != null) {
+            prepare(song.file);
+            return;
         }
+        final int token = generation;
+        final String id = song.id;
+        worker.execute(() -> {
+            try {
+                Uri uri = Uri.parse(Catalog.fetch(true, id));
+                main.post(() -> { if (token == generation) prepare(uri); });
+            } catch (Exception failure) {
+                main.post(() -> { if (token == generation) failed(); });
+            }
+        });
     }
 
     void prepare(Uri uri) {
@@ -2369,25 +2675,31 @@ public final class PlayerActivity extends Activity {
                 position.setMax(Math.max(1, mp.getDuration()));
                 if (durationLabel != null) durationLabel.setText(mp.getDuration() > 0 ? fmt(mp.getDuration()) : "0:00");
                 if (foreground) start();
-                else {
-                    if (status != null) status.setText("Siap");
-                    syncNow();
-                }
+                else syncNow();
             });
             p.setOnErrorListener((mp, what, extra) -> { if (mp == player) failed(); return true; });
-            p.setOnCompletionListener(mp -> { if (mp == player) next(); });
+            p.setOnCompletionListener(mp -> { if (mp == player) nextNatural(); });
             p.setDataSource(this, uri);
             p.prepareAsync();
         } catch (Exception e) { failed(); }
     }
 
     private void next() {
-        int pos = nextPosition();
-        if (pos >= 0) select(songAt(pos));
-        else if (index >= 0) {
-            clear();
-            if (status != null) status.setText("Antrean selesai");
-            syncNow();
+        if (queue.isEmpty()) return;
+        try {
+            applyQueueDecision(queueDecision("queue.next", false, 0));
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.next failed", failure);
+        }
+    }
+
+    private void nextNatural() {
+        if (queue.isEmpty()) return;
+        try {
+            applyQueueDecision(queueDecision("queue.next", true, 0));
+        } catch (Exception failure) {
+            android.util.Log.w("BloodWave", "queue.next natural failed", failure);
+            next();
         }
     }
 
@@ -2422,13 +2734,12 @@ public final class PlayerActivity extends Activity {
 
     private void start() {
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            if (status != null) status.setText("Audio sibuk. Tekan Putar untuk mencoba lagi.");
+            if (playerState != null) playerState.setText("Audio sibuk. Tekan Putar untuk mencoba lagi.");
             syncPlayButtons();
             return;
         }
         player.start();
         syncPlayButtons();
-        if (status != null) status.setText("Diputar");
         syncNow();
         main.removeCallbacks(update);
         main.post(update);
@@ -2438,7 +2749,6 @@ public final class PlayerActivity extends Activity {
         if (ready && player.isPlaying()) {
             player.pause();
             syncPlayButtons();
-            if (status != null) status.setText("Dijeda");
             syncNow();
             audio.abandonAudioFocusRequest(focus);
         }
@@ -2466,8 +2776,8 @@ public final class PlayerActivity extends Activity {
 
     private void failed() {
         clear();
-        if (status != null) status.setText("Lagu tidak tersedia. Pilih lagu lain.");
         syncNow();
+        if (playerState != null) playerState.setText("Lagu tidak tersedia. Pilih lagu lain.");
     }
 
     @Override protected void onStart() { super.onStart(); foreground = true; }

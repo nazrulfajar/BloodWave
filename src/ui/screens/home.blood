@@ -30,7 +30,7 @@ fn bw_moods(mut v: ui.View<Msg>, st: DesignStyles, mood: str, width: f32) {
 }
 
 // The host owns navigation, safe areas and playback. Pass the remaining logical width.
-fn bw_home(mut v: ui.View<Msg>, st: DesignStyles, tracks: Vec<bloodwave.track.Track>, current: u64, mood: str, width: f32) {
+fn bw_home(mut v: ui.View<Msg>, st: DesignStyles, entries: Vec<bloodwave.media.QueueEntry>, current: u64, mood: str, width: f32, list_id: u64, revision: u64) {
     let cards = bw_card_grid(width)
     let quick = bw_quick_grid(width)
     let section = if width < 480.0 { st.txt_section24 } else { st.txt_section }
@@ -38,7 +38,7 @@ fn bw_home(mut v: ui.View<Msg>, st: DesignStyles, tracks: Vec<bloodwave.track.Tr
     v.col("home", ui.Box { gap: 0.0 }) { mut v =>
         bw_moods(mut v, st, mood, width)
         v.spacer("gap1", .Fill, .Fixed(18.0))
-        if tracks.is_empty() {
+        if entries.is_empty() {
             bw_empty(mut v, st, "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.")
         } else {
             v.row("listenhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
@@ -47,9 +47,11 @@ fn bw_home(mut v: ui.View<Msg>, st: DesignStyles, tracks: Vec<bloodwave.track.Tr
                 bw_link_action(mut v, "lqueue", "Antrean", action_w, st, Msg.ToggleQueue)
             }
             v.spacer("gap2", .Fill, .Fixed(5.0))
-            v.row("cards", ui.Box { gap: cards.gap }) { mut v =>
-                for i in 0..std.num.min(cards.columns, tracks.len()) {
-                    bw_track_card(mut v, st, i, tracks[i], tracks[i].artist, cards.item_width, i == current)
+            v.row("cards:${list_id}:${revision}", ui.Box { gap: cards.gap }) { mut v =>
+                for i in 0..std.num.min(cards.columns, entries.len()) {
+                    let entry = entries[i].clone()
+                    let row = RowTarget { list_id: list_id, revision: revision, entry_id: entry.entry_id, index: i }
+                    bw_track_card(mut v, st, row, entry.track.clone(), entry.track.artist.clone(), cards.item_width, i == current)
                 }
             }
             v.spacer("gap3", .Fill, .Fixed(21.0))
@@ -59,13 +61,15 @@ fn bw_home(mut v: ui.View<Msg>, st: DesignStyles, tracks: Vec<bloodwave.track.Tr
                 bw_link_action(mut v, "qsearch", "Cari lagu", action_w, st, Msg.Navigate(Page.SearchPage))
             }
             v.spacer("gap4", .Fill, .Fixed(4.0))
-            v.row("quickgrid", ui.Box { gap: quick.gap }) { mut v =>
+            v.row("quickgrid:${list_id}:${revision}", ui.Box { gap: quick.gap }) { mut v =>
                 for c in 0..quick.columns {
                     v.col_ix(c, ui.Box { w: .Fixed(quick.item_width), gap: 4.0 }) { mut v =>
                         for k in 0..3u64 {
                             let ix = c * 3 + k
-                            if ix < tracks.len() {
-                                bw_quick_row(mut v, st, ix, tracks[ix], ix == current)
+                            if ix < entries.len() {
+                                let entry = entries[ix].clone()
+                                let row = RowTarget { list_id: list_id, revision: revision, entry_id: entry.entry_id, index: ix }
+                                bw_quick_row(mut v, st, row, entry.track.clone(), ix == current)
                             }
                         }
                     }

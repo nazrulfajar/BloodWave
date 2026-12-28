@@ -107,7 +107,7 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     v.spacer("qg2", .Fixed(14.0), .Fixed(1.0))
                     v.text_box("label", "Antrean", .Fill, .Fixed(20.0), if s.queue_open { st.txt_nav_on } else { st.txt_nav })
                     v.col("badge", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: st.count_badge, align: .Center, justify: .Center }) { mut v =>
-                        v.text_box("cnt", "${s.player.tracks.len()}", .Fixed(24.0), .Fixed(16.0), st.txt_badge)
+                        v.text_box("cnt", "${s.player.entries.len()}", .Fixed(24.0), .Fixed(16.0), st.txt_badge)
                     }
                 }
             }
@@ -171,13 +171,23 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     }
                     v.on_click(Msg.ToggleQueue)
                 }
-                if s.player.tracks.is_empty() {
+                v.spacer("qcgap0", .Fill, .Fixed(10.0))
+                v.row("qmode", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+                    v.button_box("qshuffle", if s.player.shuffle { "Acak: aktif" } else { "Acak" }, .Fixed(148.0), .Fixed(40.0), st.btn_ghost, Msg.ToggleShuffle)
+                    v.button_box("qrepeat", "Ulang: ${repeat_label(s.player.repeat)}", .Fixed(148.0), .Fixed(40.0), st.btn_ghost, Msg.CycleRepeat)
+                }
+                v.spacer("qcgap1", .Fill, .Fixed(6.0))
+                v.row("qedit", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center }) { mut v =>
+                    v.button_box("qundo", "Urungkan", .Fixed(95.0), .Fixed(40.0), st.btn_ghost, Msg.QueueUndo)
+                    v.button_box("qclear", "Kosongkan", .Fixed(100.0), .Fixed(40.0), st.btn_ghost, Msg.QueueClear)
+                    v.button_box("qrestore", "Pulihkan", .Fixed(96.0), .Fixed(40.0), st.btn_ghost, Msg.RestoreOrder)
+                }
+                if s.player.entries.is_empty() {
                     v.spacer("qemptygap", .Fill, .Fixed(36.0))
                     v.text_box("qempty", "Antrean kosong", .Fill, .Fixed(24.0), st.txt_card)
                     v.spacer("qemptyg2", .Fill, .Fixed(8.0))
                     v.text_box("qempty2", "Cari lagu atau buka file untuk mengisinya.", .Fill, .Fixed(20.0), st.txt_muted14)
                 } else {
-                    let cur = track_at(s.player.tracks, s.player.index)
                     v.spacer("qsgap", .Fill, .Fixed(32.0))
                     v.row("qstatus", ui.Box { h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
                         bw_waveform_icon(mut v, "qwave", 18.5, 24.0, bw_red())
@@ -186,25 +196,27 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     v.spacer("qcgap", .Fill, .Fixed(16.0))
                     v.row("qnow", ui.Box { h: .Fixed(72.0), gap: 16.0, align: .Start }) { mut v =>
                         v.col("qcoverbox", ui.Box { w: .Fixed(72.0), h: .Fixed(72.0), align: .Center, justify: .Center }) { mut v =>
-                            bw_cover(mut v, "qcover", cur.title.clone(), 72.0, 32.0, st.cover_lg, st.letter_md)
+                            bw_cover(mut v, "qcover", bw_cur_title(s), 72.0, 32.0, st.cover_lg, st.letter_md)
                         }
                         v.col("qnowmeta", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: 0.0, top: 11.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                            v.text_box("qnowtitle", cur.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
-                            v.text_box("qnowartist", cur.artist.clone(), .Fill, .Fixed(17.0), st.txt_muted14)
+                            v.text_box("qnowtitle", bw_cur_title(s), .Fill, .Fixed(20.0), st.txt_card)
+                            v.text_box("qnowartist", bw_cur_artist(s), .Fill, .Fixed(17.0), st.txt_muted14)
                         }
                     }
                     let has_prev = s.player.index > 0
-                    let has_next = s.player.index + 1 < s.player.tracks.len()
+                    let has_next = s.player.index + 1 < s.player.entries.len()
                     if has_prev {
                         v.spacer("qpgap", .Fill, .Fixed(47.0))
                         v.row("qprevhead", ui.Box { h: .Fixed(22.0) }) { mut v =>
                             v.text_box("qprev", "Sebelumnya", .Fill, .Fixed(22.0), st.txt_section18)
                         }
                         v.spacer("qpgap2", .Fill, .Fixed(15.0))
-                        for i in 0..s.player.tracks.len() {
+                        for i in 0..s.player.entries.len() {
                             if i < s.player.index {
-                                let tr = track_at(s.player.tracks, i)
-                                bw_queue_row(mut v, st, i, tr)
+                                match s.player.entries.get_cloned(i) {
+                                    .Some(entry) => bw_queue_row(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track),
+                                    .None => {}
+                                }
                             }
                         }
                         v.spacer("qnextgap", .Fill, .Fixed(38.0))
@@ -216,10 +228,12 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     }
                     v.spacer("qngap2", .Fill, .Fixed(15.0))
                     if has_next {
-                        for i in 0..s.player.tracks.len() {
+                        for i in 0..s.player.entries.len() {
                             if i > s.player.index {
-                                let tr = track_at(s.player.tracks, i)
-                                bw_queue_row(mut v, st, i, tr)
+                                match s.player.entries.get_cloned(i) {
+                                    .Some(entry) => bw_queue_row(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track),
+                                    .None => {}
+                                }
                             }
                         }
                     } else {
@@ -227,6 +241,35 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     }
                 }
             }
+        }
+    }
+}
+
+fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let target = match s.menu_target {
+        .Some(t) => t,
+        .None => return,
+    }
+    let title = match resolved_track(s, target) {
+        .Some(tr) => tr.title,
+        .None => "",
+    }
+    let artist = match resolved_track(s, target) {
+        .Some(tr) => tr.artist,
+        .None => "",
+    }
+    v.row("menuoverlay", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 96.0, right: 32.0, bottom: 0.0 } }) { mut v =>
+        v.spacer("menuspace", .Fill, .Fixed(1.0))
+        v.col("contextmenu", ui.Box { w: .Fixed(300.0), style: st.panel, gap: 6.0 }) { mut v =>
+            v.text_box("menutitle", if title.is_empty() { "Menu lagu" } else { title.clone() }, .Fill, .Fixed(24.0), st.txt_card)
+            v.text_box("menuartist", artist, .Fill, .Fixed(18.0), st.txt_muted14)
+            v.button_box("menuplaynow", "Putar sekarang", .Fixed(260.0), .Fixed(44.0), st.btn_red, Msg.MenuPlayNow)
+            v.button_box("menuplaynext", "Putar berikutnya", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuPlayNext)
+            v.button_box("menuaddqueue", "Tambah ke antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuAddQueue)
+            if !is_search_target_list(target.list_id) && target.entry_id != 0 {
+                v.button_box("menuqueue", "Hapus dari antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.QueueRemove(target.entry_id))
+            }
+            v.button_box("menuclose", "Tutup", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuClose)
         }
     }
 }
@@ -255,7 +298,7 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let ratio = if dur > 0 { pos.to_f32() / dur.to_f32() } else { 0.0 }
     let clamped = if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio }
     let fill_end = 2.0 + 452.0 * clamped
-    let source = if s.local_file { "" } else if bw_cur_artist(s).is_empty() { "" } else { "  ·  YouTube Music" }
+    let source = if current_media_source(s) == "youtube_music" && !bw_cur_artist(s).is_empty() { "  ·  YouTube Music" } else { "" }
     let ptitle = if bw_cur_title(s).is_empty() { "Belum ada lagu" } else { bw_cur_title(s) }
     let cartist = if bw_cur_artist(s).is_empty() { "Pilih lagu untuk mulai" } else { "${bw_cur_artist(s)}${source}" }
     let lyrics_on = s.page == Page.Lyrics
@@ -296,7 +339,7 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             v.spacer("prg1", .Fixed(12.0), .Fixed(1.0))
             v.canvas("progress", ui.Size { w: 456.0, h: 8.0 }, |mut c, _| { bw_paint_progress(mut c, fill_end) })
             v.spacer("prg2", .Fixed(12.0), .Fixed(1.0))
-            v.text_box("dur", bloodwave.track.fmt_ms(dur), .Fixed(40.0), .Fixed(16.0), st.txt_time_l)
+            v.text_box("dur", bloodwave.track.fmt_duration_ms(dur), .Fixed(40.0), .Fixed(16.0), st.txt_time_l)
             v.spacer("prr", .Fill, .Fill)
         }
     }
@@ -307,7 +350,7 @@ fn bw_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         .Home => {
             let queue_width = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
             let width = v.width() - SIDEBAR_WIDTH - 2.0 * PAGE_MARGIN - queue_width
-            bw_home(mut v, st, s.player.tracks, s.player.index, s.mood, width)
+            bw_home(mut v, st, s.player.entries, s.player.index, s.mood, width, HOME_LIST_ID, s.player.revision)
         },
         .SearchPage => bw_search(s, mut v, st),
         .Library => bw_library(s, mut v, st),

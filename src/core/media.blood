@@ -1,0 +1,92 @@
+namespace bloodwave.media
+
+@derive(Eq, std.Json)
+pub struct MediaRef {
+    pub source: str = ""
+    pub kind: str = ""
+    pub id: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct QueueEntry {
+    pub entry_id: u64 = 0
+    pub media: MediaRef,
+    pub origin: str = ""
+    pub track: bloodwave.track.Track,
+}
+
+@derive(Eq, std.Json)
+pub struct CatalogItem {
+    pub media: MediaRef,
+    pub track: bloodwave.track.Track,
+}
+
+@derive(Eq, std.Json)
+pub struct CatalogPage {
+    pub source: str = ""
+    pub items: Vec<CatalogItem> = []
+    pub cursor: str = ""
+    pub fetched_at: u64 = 0
+}
+
+pub fn media_key(media: MediaRef) -> str {
+    "${media.source}:${media.kind}:${media.id}"
+}
+
+pub fn youtube_media(video_id: str) -> MediaRef {
+    MediaRef { source: "youtube_music", kind: "track", id: video_id.clone() }
+}
+
+pub fn local_media(path: str) -> MediaRef {
+    MediaRef { source: "local", kind: "file", id: path.clone() }
+}
+
+pub fn media_for_track(track: bloodwave.track.Track) -> MediaRef {
+    if track.video_id.is_empty() {
+        local_media(track.title)
+    } else {
+        youtube_media(track.video_id)
+    }
+}
+
+pub fn entry(entry_id: u64, media: MediaRef, origin: str, track: bloodwave.track.Track) -> QueueEntry {
+    QueueEntry {
+        entry_id: entry_id,
+        media: media.clone(),
+        origin: origin.clone(),
+        track: track.clone(),
+    }
+}
+
+pub fn entry_from_track(entry_id: u64, origin: str, track: bloodwave.track.Track) -> QueueEntry {
+    let owned = track.clone()
+    QueueEntry {
+        entry_id: entry_id,
+        media: media_for_track(owned.clone()),
+        origin: origin.clone(),
+        track: owned,
+    }
+}
+
+pub fn local_entry(entry_id: u64, origin: str, path: str, track: bloodwave.track.Track) -> QueueEntry {
+    QueueEntry {
+        entry_id: entry_id,
+        media: local_media(path),
+        origin: origin.clone(),
+        track: track.clone(),
+    }
+}
+
+pub fn catalog_page(tracks: Vec<bloodwave.track.Track>, source: str) -> CatalogPage {
+    let items: Vec<CatalogItem> = []
+    for track in tracks {
+        let owned = track.clone()
+        items.push(CatalogItem { media: media_for_track(owned.clone()), track: owned })
+    }
+    CatalogPage {
+        source: source.clone(),
+        items: items,
+        cursor: "",
+        fetched_at: 0,
+    }
+}

@@ -14,6 +14,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class PlaybackTest extends Instrumentation {
     @Override public void onCreate(Bundle args) {
@@ -42,6 +44,120 @@ public final class PlaybackTest extends Instrumentation {
         }
     }
 
+    private void checkRepeatCycle(View root) {
+        View button = root.findViewWithTag("player.repeat");
+        if (button == null || !button.isShown() || button.isSelected()
+                || !button.performClick() || !button.isSelected()
+                || !button.performClick() || !button.isSelected()
+                || !button.performClick() || button.isSelected()) {
+            throw new AssertionError("Player mode: player.repeat cycle");
+        }
+    }
+
+    private static JSONObject queueNext(long[] ids, long current, String repeat, int natural) throws Exception {
+        JSONObject payload = new JSONObject();
+        JSONArray list = new JSONArray();
+        for (long id : ids) list.put(id);
+        payload.put("ids", list);
+        payload.put("current", current);
+        payload.put("repeat", repeat);
+        payload.put("natural", natural);
+        Object result = Catalog.call("queue.next", payload);
+        if (!(result instanceof JSONObject)) throw new AssertionError("queue.next result");
+        return (JSONObject)result;
+    }
+
+    private static JSONObject queuePrevious(long[] ids, long current, long positionMs, String repeat) throws Exception {
+        JSONObject payload = new JSONObject();
+        JSONArray list = new JSONArray();
+        for (long id : ids) list.put(id);
+        payload.put("ids", list);
+        payload.put("current", current);
+        payload.put("position_ms", positionMs);
+        payload.put("repeat", repeat);
+        Object result = Catalog.call("queue.previous", payload);
+        if (!(result instanceof JSONObject)) throw new AssertionError("queue.previous result");
+        return (JSONObject)result;
+    }
+
+    private static void checkDecision(JSONObject decision, String action, long entryId, boolean wrap) {
+        if (!action.equals(decision.optString("action"))
+                || decision.optLong("entry_id", -1) != entryId
+                || decision.optBoolean("wrap", !wrap) != wrap) {
+            throw new AssertionError("queue decision: " + decision);
+        }
+    }
+
+    private static void checkBloodContract() throws Exception {
+        String searchRequest = new String(Catalog.transform(1, "lagu".getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8);
+        if (!searchRequest.contains("url") || !searchRequest.contains("body")) {
+            throw new AssertionError("Legacy Blood request transform");
+        }
+        if (!"3:05".equals(Catalog.formatDuration(185000L)) || !Catalog.formatDuration(0L).isEmpty()) {
+            throw new AssertionError("Blood duration format");
+        }
+        byte[] badBytes = Catalog.api("{\"v\":1,\"id\":7,\"op\":\"nope\",\"payload\":null}"
+            .getBytes(StandardCharsets.UTF_8));
+        JSONObject bad = new JSONObject(new String(badBytes, StandardCharsets.UTF_8));
+        if (bad.optBoolean("ok", true) || !"unsupported".equals(bad.optString("error"))
+                || bad.optLong("id", 0) != 7) {
+            throw new AssertionError("Blood API error envelope");
+        }
+        JSONObject decision = queueNext(new long[]{10, 20}, 10, "off", 0);
+        checkDecision(decision, "play", 20, false);
+        decision = queueNext(new long[]{10, 20}, 10, "one", 1);
+        checkDecision(decision, "replay", 10, false);
+        decision = queueNext(new long[]{10, 20}, 10, "one", 0);
+        checkDecision(decision, "play", 20, false);
+        decision = queueNext(new long[]{10}, 10, "one", 0);
+        checkDecision(decision, "stop", 0, false);
+        decision = queueNext(new long[]{10, 20}, 20, "all", 0);
+        checkDecision(decision, "play", 10, true);
+        decision = queuePrevious(new long[]{10, 20}, 10, 5000, "off");
+        checkDecision(decision, "replay", 10, false);
+        decision = queuePrevious(new long[]{10, 20}, 20, 0, "all");
+        checkDecision(decision, "play", 10, true);
+        decision = queuePrevious(new long[]{10, 20}, 20, 1000, "off");
+        checkDecision(decision, "play", 10, false);
+        Object repeat = Catalog.call("queue.repeat", new JSONObject().put("mode", "off"));
+        if (!"all".equals(repeat)) throw new AssertionError("queue.repeat off");
+        repeat = Catalog.call("queue.repeat", new JSONObject().put("mode", "all"));
+        if (!"one".equals(repeat)) throw new AssertionError("queue.repeat all");
+        repeat = Catalog.call("queue.repeat", new JSONObject().put("mode", "one"));
+        if (!"off".equals(repeat)) throw new AssertionError("queue.repeat one");
+        JSONObject shufflePayload = new JSONObject();
+        JSONArray shuffleIds = new JSONArray();
+        shuffleIds.put(1); shuffleIds.put(2); shuffleIds.put(3);
+        shufflePayload.put("ids", shuffleIds);
+        shufflePayload.put("current", 2);
+        shufflePayload.put("seed", 42);
+        Object shuffled = Catalog.call("queue.shuffle", shufflePayload);
+        if (!(shuffled instanceof JSONObject)) throw new AssertionError("queue.shuffle result");
+        JSONArray order = ((JSONObject)shuffled).optJSONArray("order");
+        if (order == null || order.length() != 3 || order.optLong(0) != 2) {
+            throw new AssertionError("queue.shuffle order");
+        }
+        String searchStub = "{\"contents\":[{\"musicResponsiveListItemRenderer\":{\"flexColumns\":["
+            + "{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Song One\"}]}}},"
+            + "{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artist One\"}]}}},"
+            + "{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"3:05\"}]}}}],"
+            + "\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"abc\"}}}}]}";
+        JSONObject page = Catalog.parseSearch(new JSONObject(searchStub));
+        JSONArray pageItems = page.optJSONArray("items");
+        if (pageItems == null || pageItems.length() != 1) throw new AssertionError("search parse items");
+        JSONObject item = pageItems.getJSONObject(0);
+        JSONObject media = item.optJSONObject("media");
+        JSONObject track = item.optJSONObject("track");
+        if (media == null || !"youtube_music".equals(media.optString("source"))
+                || !"abc".equals(media.optString("id"))) {
+            throw new AssertionError("search parse media");
+        }
+        if (track == null || track.optLong("duration_ms", 0) != 185000L
+                || !"3:05".equals(Catalog.formatDuration(track.optLong("duration_ms", 0)))) {
+            throw new AssertionError("search parse duration");
+        }
+    }
+
     @Override public void onStart() {
         File wav = new File(getTargetContext().getCacheDir(), "test tone.wav");
         Bundle result = new Bundle();
@@ -56,6 +172,7 @@ public final class PlaybackTest extends Instrumentation {
             byte[] json = Catalog.transform(2, stub.getBytes(StandardCharsets.UTF_8));
             if (json == null || !new String(json, StandardCharsets.UTF_8).contains("abc")
                     || Catalog.next(0, 2, false) != 1) throw new AssertionError("Blood catalog or queue");
+            checkBloodContract();
             PlayerActivity app = (PlayerActivity)startActivitySync(
                 new Intent(getTargetContext(), PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             CountDownLatch rendered = new CountDownLatch(1);
@@ -65,7 +182,7 @@ public final class PlaybackTest extends Instrumentation {
                 if (slider == null || !slider.isAttachedToWindow()) throw new AssertionError("Missing player UI");
                 WaveControls controls = app.openPlayer();
                 checkMode(app.getWindow().getDecorView(), "player.shuffle");
-                checkMode(app.getWindow().getDecorView(), "player.repeat");
+                checkRepeatCycle(app.getWindow().getDecorView());
                 controls.post(new Runnable() {
                     @Override public void run() {
                         if (controls.isReady()) rendered.countDown();

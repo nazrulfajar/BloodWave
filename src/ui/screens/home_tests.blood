@@ -20,19 +20,102 @@ test "cover placeholder takes one complete grapheme" {
     assert bw_initial("🎵 Music") == "🎵"
 }
 
+fn home_test_entries() -> Vec<bloodwave.media.QueueEntry> {
+    let tracks: Vec<bloodwave.track.Track> = [
+        bloodwave.track.Track { title: "Langit", artist: "Malam", duration_ms: 185000 },
+        bloodwave.track.Track { title: "星空", artist: "夜", duration_ms: 0 },
+        bloodwave.track.Track { title: "Gelombang", artist: "Sore", duration_ms: 60000 },
+    ]
+    let entries: Vec<bloodwave.media.QueueEntry> = []
+    entries.push(bloodwave.media.entry_from_track(101, "test", tracks[0].clone()))
+    entries.push(bloodwave.media.entry_from_track(102, "test", tracks[1].clone()))
+    entries.push(bloodwave.media.entry_from_track(103, "test", tracks[2].clone()))
+    entries
+}
+
 test "shared home and controls declare nodes with no desktop state" {
     let widths: Vec<f32> = [288.0, 372.0, 648.0, 776.0, 1128.0]
-    let tracks: Vec<bloodwave.track.Track> = [
-        bloodwave.track.Track { title: "Langit", artist: "Malam" },
-        bloodwave.track.Track { title: "星空", artist: "夜" },
-    ]
     for i in 0..widths.len() {
+        let entries = home_test_entries()
         let v = ui.View.new<Msg>(256, widths[i], 832.0)
         let st = bw_styles(mut v)
-        bw_home(mut v, st, tracks, 0, "Semua", widths[i])
+        bw_home(mut v, st, entries, 0, "Semua", widths[i], 7, 2)
         let before_controls = v.node_count()
         assert before_controls > 0
         bw_player_controls(mut v, st, false, false, widths[i] < 480.0)
         assert v.node_count() > before_controls
     }
+}
+
+@derive(Copy)
+struct HomeProbe {
+    list_id: u64 = 7
+    revision: u64 = 3
+    picks: u64 = 0
+    menus: u64 = 0
+    target: RowTarget = RowTarget {}
+}
+
+fn home_probe_on(mut s: HomeProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .TrackMenu(t) => {
+            s.menus += 1
+            s.target = t
+        }
+        .TrackPicked(t) => {
+            s.picks += 1
+            s.target = t
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+fn draw_home_probe(s: HomeProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let entries = home_test_entries()
+    bw_home(mut v, st, entries, 0, "Semua", 648.0, s.list_id, s.revision)
+}
+
+test "home rows carry list revision entry and index targets" {
+    let s = HomeProbe {}
+    let scene = ui.Scene.open<Msg>(256, 648.0, 832.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_home_probe)
+
+    let cards = ui.key("home").child("cards:7:3")
+    scene.input_with(mut s, .Activate { id: cards.index(101) }, draw_home_probe, home_probe_on)
+    assert s.picks == 1 && s.menus == 0
+    assert s.target == RowTarget { list_id: 7, revision: 3, entry_id: 101, index: 0 }
+
+    let quick_col = ui.key("home").child("quickgrid:7:3").index(0)
+    scene.input_with(mut s, .Activate { id: quick_col.index(102).child("hit") }, draw_home_probe, home_probe_on)
+    assert s.picks == 2 && s.menus == 0
+    assert s.target == RowTarget { list_id: 7, revision: 3, entry_id: 102, index: 1 }
+
+    scene.input_with(mut s, .Activate { id: quick_col.index(102).child("menuhit") }, draw_home_probe, home_probe_on)
+    assert s.picks == 2 && s.menus == 1
+    assert s.target == RowTarget { list_id: 7, revision: 3, entry_id: 102, index: 1 }
+}
+
+test "home containers use list id and revision in their keys" {
+    let s = HomeProbe {}
+    let scene = ui.Scene.open<Msg>(256, 648.0, 832.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_home_probe)
+    let old_cards = ui.key("home").child("cards:7:3")
+    scene.input_with(mut s, .Activate { id: old_cards.index(101) }, draw_home_probe, home_probe_on)
+    assert s.picks == 1
+    assert s.target == RowTarget { list_id: 7, revision: 3, entry_id: 101, index: 0 }
+
+    s.list_id = 9
+    s.revision = 4
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_home_probe)
+    scene.input_with(mut s, .Activate { id: old_cards.index(101) }, draw_home_probe, home_probe_on)
+    assert s.picks == 1
+    let new_cards = ui.key("home").child("cards:9:4")
+    scene.input_with(mut s, .Activate { id: new_cards.index(101) }, draw_home_probe, home_probe_on)
+    assert s.picks == 2
+    assert s.target == RowTarget { list_id: 9, revision: 4, entry_id: 101, index: 0 }
 }

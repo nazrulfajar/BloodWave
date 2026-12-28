@@ -24,6 +24,24 @@ static const NSInteger BWSectionPlayer = 7;
 static const NSInteger BWSectionQueue = 8;
 static const NSInteger BWSectionLyrics = 9;
 
+static const uint64_t BWListQueue = 1;
+static const uint64_t BWListSearch = 2;
+
+@interface BWRowTarget : NSObject
+@property (nonatomic) uint64_t listId;
+@property (nonatomic) uint64_t revision;
+@property (nonatomic) uint64_t entryId;
+@property (nonatomic) uint64_t index;
+@end
+@implementation BWRowTarget
+@end
+
+@interface BWTargetButton : UIButton
+@property (nonatomic, strong) BWRowTarget *rowTarget;
+@end
+@implementation BWTargetButton
+@end
+
 @interface PlayerController : UIViewController
     <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate, UIDocumentPickerDelegate>
 @end
@@ -34,11 +52,17 @@ static const NSInteger BWSectionLyrics = 9;
     UILabel *_status, *_titleLabel;
     UIButton *_toggle;
     UISlider *_position;
-    NSArray<NSDictionary *> *_songs;
+    NSMutableArray<NSDictionary *> *_songs;
     NSInteger _index;
-    BOOL _repeat, _active;
-    NSUInteger _generation;
-    NSURLSessionDataTask *_task;
+    BOOL _active;
+    uint64_t _nextEntryId, _queueRevision, _searchRevision, _shuffleSeed;
+    BOOL _shuffled;
+    NSArray<NSNumber *> *_shuffleOriginalIds;
+    NSString *_repeatMode;
+    NSMutableArray<NSDictionary *> *_searchResults;
+    NSMutableDictionary<NSNumber *, NSString *> *_durationCache;
+    NSUInteger _generation, _searchGeneration;
+    NSURLSessionDataTask *_task, *_searchTask;
     AVPlayer *_player;
     id _clock;
     // UI sections/state (FigCraft mobile)
@@ -47,7 +71,6 @@ static const NSInteger BWSectionLyrics = 9;
     UIView *_recapSection, *_queueSection, *_lyricsSection;
     NSArray<UIView *> *_sections;
     NSInteger _section, _beforePlayer, _beforeQueue, _tabIndex, _moodIndex;
-    NSArray<NSNumber *> *_shuffledOrder;
     UIButton *_tabHome, *_tabSearch, *_tabLibrary, *_miniToggle, *_shuffleButton, *_repeatButton;
     UIView *_miniPlayerView;
     UILabel *_miniTitle, *_miniArtist, *_miniCoverLabel;
@@ -294,6 +317,146 @@ static const NSInteger BWSectionLyrics = 9;
     return [value isKindOfClass:NSString.class] ? value : @"";
 }
 
+- (void)setPlaybackStatus:(NSString *)text {
+    if (_playerStatus) _playerStatus.text = text ?: @"";
+}
+
+- (NSDictionary *)normalizedMedia:(id)value {
+    if (![value isKindOfClass:NSDictionary.class]) return nil;
+    id source = value[@"source"], kind = value[@"kind"], ident = value[@"id"];
+    if (![source isKindOfClass:NSString.class] || ![source length]) return nil;
+    if (![kind isKindOfClass:NSString.class] || ![kind length]) return nil;
+    if (![ident isKindOfClass:NSString.class]) return nil;
+    return @{@"source": source, @"kind": kind, @"id": ident};
+}
+
+- (NSDictionary *)normalizedTrack:(NSDictionary *)song {
+    NSDictionary *source = [song isKindOfClass:NSDictionary.class] ? song : @{};
+    id title = source[@"title"], artist = source[@"artist"], album = source[@"album"];
+    id videoId = source[@"video_id"], duration = source[@"duration_ms"];
+    double numeric = 0;
+    if ([duration isKindOfClass:NSNumber.class]) numeric = [duration doubleValue];
+    uint64_t ms = isfinite(numeric) && numeric > 0 ? [duration unsignedLongLongValue] : 0;
+    return @{
+        @"video_id": [videoId isKindOfClass:NSString.class] ? videoId : @"",
+        @"title": [title isKindOfClass:NSString.class] ? title : @"",
+        @"artist": [artist isKindOfClass:NSString.class] ? artist : @"",
+        @"album": [album isKindOfClass:NSString.class] ? album : @"",
+        @"duration_ms": @(ms)
+    };
+}
+
+- (NSDictionary *)entryFromItem:(id)item entryId:(uint64_t)entryId origin:(NSString *)origin {
+    NSDictionary *dict = [item isKindOfClass:NSDictionary.class] ? item : @{};
+    NSDictionary *media = nil;
+    NSDictionary *rawTrack = nil;
+    BOOL catalogShaped = [dict[@"media"] isKindOfClass:NSDictionary.class] &&
+                         [dict[@"track"] isKindOfClass:NSDictionary.class];
+    if (catalogShaped) {
+        media = [self normalizedMedia:dict[@"media"]];
+        rawTrack = dict[@"track"];
+    } else {
+        rawTrack = dict;
+        id file = dict[@"file"];
+        if (file) {
+            NSString *path = nil;
+            if ([file isKindOfClass:NSURL.class]) path = [(NSURL *)file path];
+            else if ([file isKindOfClass:NSString.class]) path = file;
+            if (path.length) media = @{@"source": @"local", @"kind": @"file", @"id": path};
+        }
+        if (!media) {
+            id videoId = dict[@"video_id"];
+            if ([videoId isKindOfClass:NSString.class] && [(NSString *)videoId length])
+                media = @{@"source": @"youtube_music", @"kind": @"track", @"id": videoId};
+        }
+        if (!media) media = [self normalizedMedia:dict[@"media"]];
+    }
+    NSDictionary *track = [self normalizedTrack:[rawTrack isKindOfClass:NSDictionary.class] ? rawTrack : dict];
+    if (!media) media = @{@"source": @"local", @"kind": @"file", @"id": @""};
+    if (![track[@"title"] length] && [media[@"source"] isEqualToString:@"local"]) {
+        NSString *path = media[@"id"];
+        if (path.length) {
+            NSMutableDictionary *titled = [track mutableCopy];
+            titled[@"title"] = path.lastPathComponent;
+            track = titled;
+        }
+    }
+    NSString *originValue = [origin isKindOfClass:NSString.class] && origin.length ? origin : @"queue";
+    return @{
+        @"entry_id": @(entryId),
+        @"media": media,
+        @"origin": originValue,
+        @"track": track
+    };
+}
+
+- (NSDictionary *)entryAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_songs.count) return nil;
+    return _songs[index];
+}
+
+- (NSDictionary *)trackAt:(NSInteger)index {
+    NSDictionary *track = [self entryAtIndex:index][@"track"];
+    return [track isKindOfClass:NSDictionary.class] ? track : @{};
+}
+
+- (NSDictionary *)searchItemAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_searchResults.count) return nil;
+    return _searchResults[index];
+}
+
+- (NSInteger)indexOfEntryId:(uint64_t)entryId {
+    if (!entryId) return -1;
+    for (NSUInteger i = 0; i < _songs.count; i++) {
+        NSNumber *value = _songs[i][@"entry_id"];
+        if ([value isKindOfClass:NSNumber.class] && [value unsignedLongLongValue] == entryId)
+            return (NSInteger)i;
+    }
+    return -1;
+}
+
+- (NSArray<NSNumber *> *)entryIds {
+    NSMutableArray<NSNumber *> *ids = [NSMutableArray arrayWithCapacity:_songs.count];
+    for (NSDictionary *entry in _songs) {
+        NSNumber *value = entry[@"entry_id"];
+        [ids addObject:[value isKindOfClass:NSNumber.class] ? value : @0];
+    }
+    return ids;
+}
+
+- (uint64_t)currentEntryId {
+    NSDictionary *entry = [self entryAtIndex:_index];
+    NSNumber *value = entry[@"entry_id"];
+    return [value isKindOfClass:NSNumber.class] ? [value unsignedLongLongValue] : 0;
+}
+
+- (BOOL)validateTarget:(BWRowTarget *)target {
+    if (!target) return NO;
+    if (target.listId == BWListQueue) {
+        if (target.revision != _queueRevision) return NO;
+        return [self indexOfEntryId:target.entryId] >= 0;
+    }
+    if (target.listId == BWListSearch) {
+        if (target.revision != _searchRevision) return NO;
+        return target.index < _searchResults.count;
+    }
+    return NO;
+}
+
+- (NSString *)durationTextForTrack:(NSDictionary *)track {
+    if (![track isKindOfClass:NSDictionary.class]) return @"";
+    id value = track[@"duration_ms"];
+    if (![value isKindOfClass:NSNumber.class]) return @"";
+    uint64_t ms = [value unsignedLongLongValue];
+    if (!ms) return @"";
+    NSNumber *key = @(ms);
+    NSString *cached = _durationCache[key];
+    if (cached) return cached;
+    NSString *formatted = ApiFormatDuration(ms) ?: @"";
+    _durationCache[key] = formatted;
+    return formatted;
+}
+
 - (NSString *)formatClock:(double)seconds {
     if (!isfinite(seconds) || seconds < 0) return @"0:00";
     NSInteger total = (NSInteger)seconds;
@@ -457,55 +620,111 @@ static const NSInteger BWSectionLyrics = 9;
     [self refreshMoods];
 }
 
-- (void)cardTapped:(UIButton *)button { [self selectSongAtIndex:button.tag]; }
-- (void)quickTapped:(UIButton *)button { [self selectSongAtIndex:button.tag]; }
+- (BWRowTarget *)targetForButton:(UIButton *)button {
+    return [button isKindOfClass:BWTargetButton.class] ? ((BWTargetButton *)button).rowTarget : nil;
+}
+
+- (void)cardTapped:(UIButton *)button { [self activateQueueTarget:[self targetForButton:button]]; }
+- (void)quickTapped:(UIButton *)button { [self activateQueueTarget:[self targetForButton:button]]; }
+
+- (void)activateQueueTarget:(BWRowTarget *)target {
+    if (![self validateTarget:target] || target.listId != BWListQueue) return;
+    NSInteger index = [self indexOfEntryId:target.entryId];
+    if (index >= 0) [self selectEntryAtIndex:index];
+}
 
 - (void)quickMenu:(UIButton *)button {
-    NSInteger index = button.tag;
-    if (index < 0 || index >= (NSInteger)_songs.count) return;
-    NSDictionary *song = _songs[index];
-    NSString *title = [self titleForSong:song];
-    NSString *artist = [self artistForSong:song];
+    BWRowTarget *target = [self targetForButton:button];
+    if (![self validateTarget:target]) return;
+    [self presentMenuForTarget:target source:button];
+}
+
+- (void)searchMenu:(UIButton *)button {
+    BWRowTarget *target = [self targetForButton:button];
+    if (![self validateTarget:target]) return;
+    [self presentMenuForTarget:target source:button];
+}
+
+- (void)presentMenuForTarget:(BWRowTarget *)target source:(UIView *)source {
+    if (![self validateTarget:target]) return;
+    NSDictionary *item = nil;
+    if (target.listId == BWListSearch) {
+        NSDictionary *searchItem = [self searchItemAtIndex:(NSInteger)target.index];
+        if (!searchItem) return;
+        item = @{@"media": searchItem[@"media"], @"track": searchItem[@"track"]};
+    } else if (target.listId == BWListQueue) {
+        NSInteger index = [self indexOfEntryId:target.entryId];
+        if (index < 0) return;
+        NSDictionary *entry = _songs[index];
+        item = @{@"media": entry[@"media"], @"track": entry[@"track"]};
+    }
+    if (!item) return;
+    NSDictionary *track = item[@"track"];
+    NSString *title = [self titleForSong:track];
+    NSString *artist = [self artistForSong:track];
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title.length ? title : @"Lagu"
         message:artist.length ? artist : nil preferredStyle:UIAlertControllerStyleActionSheet];
     __weak PlayerController *weakSelf = self;
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Putar" style:UIAlertActionStyleDefault
+    NSString *origin = target.listId == BWListSearch ? @"search" : @"queue";
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Putar sekarang" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
             PlayerController *s = weakSelf;
-            if (s) s->_status.text = [NSString stringWithFormat:@"Putar \"%@\" — belum dimulai dari menu", title];
+            if (!s || ![s validateTarget:target]) return;
+            if (target.listId == BWListSearch) {
+                [s playSearchItemAtIndex:(NSInteger)target.index];
+            } else {
+                [s activateQueueTarget:target];
+            }
         }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Acak" style:UIAlertActionStyleDefault
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Putar berikutnya" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
             PlayerController *s = weakSelf;
-            if (s) [s toggleShuffle:s->_shuffleButton];
+            if (!s || ![s validateTarget:target]) return;
+            [s insertNextItem:item origin:origin];
         }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Lihat artis" style:UIAlertActionStyleDefault
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Tambah ke antrean" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
             PlayerController *s = weakSelf;
-            if (s) s->_status.text = artist.length ? [NSString stringWithFormat:@"Artis: %@", artist]
-                                                  : @"Artis tidak tersedia untuk lagu ini";
+            if (!s || ![s validateTarget:target]) return;
+            [s appendQueueItem:item origin:origin];
         }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Tutup" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = button;
-    sheet.popoverPresentationController.sourceRect = button.bounds;
+    sheet.popoverPresentationController.sourceView = source;
+    sheet.popoverPresentationController.sourceRect = source ? source.bounds : CGRectZero;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
-// Keep the catalog in source order, even when two rows describe the same song.
 - (NSInteger)queuePosition {
-    if (!_shuffledOrder || _index < 0) return _index;
-    return (NSInteger)[_shuffledOrder indexOfObject:@(_index)];
+    return _index;
 }
 
 - (NSInteger)songAtPosition:(NSInteger)position {
     if (position < 0 || position >= (NSInteger)_songs.count) return -1;
-    return _shuffledOrder ? _shuffledOrder[position].integerValue : position;
+    return position;
+}
+
+- (NSDictionary *)queueNextDecisionNatural:(BOOL)natural {
+    if (!_songs.count) return nil;
+    NSDictionary *payload = @{
+        @"ids": [self entryIds],
+        @"current": @([self currentEntryId]),
+        @"repeat": _repeatMode ?: @"off",
+        @"natural": natural ? @1 : @0
+    };
+    NSString *error = nil;
+    id result = ApiCall(@"queue.next", payload, &error);
+    return [result isKindOfClass:NSDictionary.class] ? result : nil;
 }
 
 - (NSInteger)nextPosition {
     if (_index < 0) return _songs.count ? 0 : -1;
-    uint64_t next = bw_next([self queuePosition], _songs.count, _repeat);
-    return next < _songs.count ? (NSInteger)next : -1;
+    NSDictionary *decision = [self queueNextDecisionNatural:NO];
+    if (!decision) return -1;
+    NSString *action = decision[@"action"];
+    if ([action isEqualToString:@"replay"]) return _index;
+    if (![action isEqualToString:@"play"]) return -1;
+    uint64_t entryId = [decision[@"entry_id"] unsignedLongLongValue];
+    return [self indexOfEntryId:entryId];
 }
 
 - (NSInteger)nextSongIndex {
@@ -513,23 +732,79 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (void)shuffleQueue {
-    NSMutableArray<NSNumber *> *order = [NSMutableArray arrayWithCapacity:_songs.count];
-    for (NSInteger i = 0; i < (NSInteger)_songs.count; i++) {
-        if (i != _index) [order addObject:@(i)];
+    if (!_songs.count) {
+        _shuffled = YES;
+        _shuffleOriginalIds = nil;
+        return;
     }
-    for (NSUInteger count = order.count; count > 1; count--) {
-        [order exchangeObjectAtIndex:count - 1 withObjectAtIndex:arc4random_uniform((uint32_t)count)];
+    NSArray<NSNumber *> *ids = [self entryIds];
+    if (!_shuffleOriginalIds) _shuffleOriginalIds = ids;
+    NSDictionary *payload = @{
+        @"ids": ids,
+        @"current": @([self currentEntryId]),
+        @"seed": @(_shuffleSeed)
+    };
+    NSString *error = nil;
+    id result = ApiCall(@"queue.shuffle", payload, &error);
+    if (![result isKindOfClass:NSDictionary.class]) return;
+    NSArray *order = result[@"order"];
+    id seedValue = result[@"seed"];
+    if (![order isKindOfClass:NSArray.class]) return;
+    if ([seedValue isKindOfClass:NSNumber.class]) _shuffleSeed = [seedValue unsignedLongLongValue];
+    uint64_t current = [self currentEntryId];
+    NSMutableArray<NSDictionary *> *reordered = [NSMutableArray arrayWithCapacity:_songs.count];
+    for (id value in order) {
+        if (![value isKindOfClass:NSNumber.class]) continue;
+        NSInteger index = [self indexOfEntryId:[value unsignedLongLongValue]];
+        if (index >= 0) [reordered addObject:_songs[index]];
     }
-    if (_index >= 0) [order insertObject:@(_index) atIndex:0];
-    _shuffledOrder = order;
+    if (reordered.count != _songs.count) return;
+    _songs = reordered;
+    NSInteger currentIndex = [self indexOfEntryId:current];
+    if (currentIndex >= 0) _index = currentIndex;
+    _shuffled = YES;
+    _queueRevision++;
+    [self reloadAllTables];
+    [self rebuildHome];
+    [self refreshDerived];
+}
+
+- (void)restoreQueueOrder {
+    NSArray<NSNumber *> *original = _shuffleOriginalIds;
+    _shuffled = NO;
+    _shuffleOriginalIds = nil;
+    if (!original.count || original.count != _songs.count) {
+        [self refreshDerived];
+        return;
+    }
+    uint64_t current = [self currentEntryId];
+    NSMutableDictionary<NSNumber *, NSDictionary *> *byId = [NSMutableDictionary dictionary];
+    for (NSDictionary *entry in _songs) {
+        NSNumber *key = entry[@"entry_id"];
+        if ([key isKindOfClass:NSNumber.class]) byId[key] = entry;
+    }
+    NSMutableArray<NSDictionary *> *restored = [NSMutableArray arrayWithCapacity:_songs.count];
+    for (NSNumber *ident in original) {
+        NSDictionary *entry = byId[ident];
+        if (entry) [restored addObject:entry];
+    }
+    if (restored.count == _songs.count) {
+        _songs = restored;
+        NSInteger currentIndex = [self indexOfEntryId:current];
+        if (currentIndex >= 0) _index = currentIndex;
+        _queueRevision++;
+        [self reloadAllTables];
+        [self rebuildHome];
+    }
+    [self refreshDerived];
 }
 
 - (void)toggleShuffle:(UIButton *)button {
-    if (_shuffledOrder) _shuffledOrder = nil;
+    if (_shuffled) [self restoreQueueOrder];
     else [self shuffleQueue];
-    button.selected = _shuffledOrder != nil;
-    button.tintColor = button.selected ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
-    button.accessibilityLabel = button.selected ? @"Acak aktif" : @"Acak mati";
+    button.selected = _shuffled;
+    button.tintColor = _shuffled ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
+    button.accessibilityLabel = _shuffled ? @"Acak aktif" : @"Acak mati";
     [self refreshDerived];
 }
 
@@ -744,10 +1019,16 @@ static const NSInteger BWSectionLyrics = 9;
     _quickStack.hidden = empty;
     if (empty) return;
     for (NSUInteger i = 0; i < _songs.count; i++) {
-        NSDictionary *song = [_songs[i] isKindOfClass:NSDictionary.class] ? _songs[i] : @{};
+        NSDictionary *entry = _songs[i];
+        NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
         NSString *title = [self titleForSong:song];
         NSString *artist = [self artistForSong:song];
         BOOL active = (NSInteger)i == _index;
+        BWRowTarget *rowTarget = [BWRowTarget new];
+        rowTarget.listId = BWListQueue;
+        rowTarget.revision = _queueRevision;
+        rowTarget.entryId = [entry[@"entry_id"] unsignedLongLongValue];
+        rowTarget.index = i;
         // Kartu Dengarkan lagi 166 × 216
         UIView *card = [UIView new];
         card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -763,8 +1044,8 @@ static const NSInteger BWSectionLyrics = 9;
         [cardStack setCustomSpacing:9 afterView:cover];
         [cardStack setCustomSpacing:7 afterView:cardTitle];
         [card addSubview:cardStack];
-        UIButton *cardTap = [UIButton buttonWithType:UIButtonTypeCustom];
-        cardTap.tag = (NSInteger)i;
+        BWTargetButton *cardTap = [[BWTargetButton alloc] initWithFrame:CGRectZero];
+        cardTap.rowTarget = rowTarget;
         cardTap.accessibilityLabel = artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
         [cardTap addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
         cardTap.translatesAutoresizingMaskIntoConstraints = NO;
@@ -789,21 +1070,25 @@ static const NSInteger BWSectionLyrics = 9;
         UILabel *quickTitle = [self makeLabel:title
             font:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]
            color:(active ? BWHex(@"FF7184") : BWHex(@"FAF8F8")) lines:1];
-        UILabel *quickArtist = [self makeLabel:(song[@"duration"] ? [NSString stringWithFormat:@"%@  ·  %@", artist, song[@"duration"]] : artist)
+        NSString *durationText = [self durationTextForTrack:song];
+        NSString *quickSubtitle = artist.length
+            ? (durationText.length ? [NSString stringWithFormat:@"%@  ·  %@", artist, durationText] : artist)
+            : durationText;
+        UILabel *quickArtist = [self makeLabel:quickSubtitle
             font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
         [quickTitle setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         [quickArtist setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         UIStackView *labels = [self verticalStack:@[quickTitle, quickArtist] spacing:3];
-        UIButton *quickTap = [UIButton buttonWithType:UIButtonTypeCustom];
-        quickTap.tag = (NSInteger)i;
+        BWTargetButton *quickTap = [[BWTargetButton alloc] initWithFrame:CGRectZero];
+        quickTap.rowTarget = rowTarget;
         quickTap.accessibilityLabel = artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
         [quickTap addTarget:self action:@selector(quickTapped:) forControlEvents:UIControlEventTouchUpInside];
         quickTap.translatesAutoresizingMaskIntoConstraints = NO;
-        UIButton *menu = [UIButton buttonWithType:UIButtonTypeSystem];
+        BWTargetButton *menu = [[BWTargetButton alloc] initWithFrame:CGRectZero];
+        menu.rowTarget = rowTarget;
         [menu setImage:[self symbol:@"ellipsis" pointSize:18 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
         menu.tintColor = BWHex(@"BDB9BC");
         menu.accessibilityLabel = @"Opsi lainnya";
-        menu.tag = (NSInteger)i;
         [menu addTarget:self action:@selector(quickMenu:) forControlEvents:UIControlEventTouchUpInside];
         menu.translatesAutoresizingMaskIntoConstraints = NO;
         [row addSubview:quickCover];
@@ -833,8 +1118,9 @@ static const NSInteger BWSectionLyrics = 9;
     NSUInteger count = _songs.count;
     NSMutableSet<NSString *> *artists = [NSMutableSet set];
     NSMutableDictionary<NSString *, NSNumber *> *artistCounts = [NSMutableDictionary dictionary];
-    for (NSDictionary *song in _songs) {
-        if (![song isKindOfClass:NSDictionary.class]) continue;
+    for (NSDictionary *entry in _songs) {
+        NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : nil;
+        if (!song) continue;
         NSString *artist = [self artistForSong:song];
         if (!artist.length) continue;
         [artists addObject:artist];
@@ -885,14 +1171,17 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (void)refreshDerived {
-    NSDictionary *song = nil;
-    if (_index >= 0 && _index < (NSInteger)_songs.count && [_songs[_index] isKindOfClass:NSDictionary.class])
-        song = _songs[_index];
+    NSDictionary *entry = [self entryAtIndex:_index];
+    NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : nil;
+    NSDictionary *media = [entry[@"media"] isKindOfClass:NSDictionary.class] ? entry[@"media"] : nil;
+    NSString *mediaSource = [media[@"source"] isKindOfClass:NSString.class] ? media[@"source"] : @"";
+    BOOL remote = [mediaSource isEqualToString:@"youtube_music"] ||
+        ([song[@"video_id"] isKindOfClass:NSString.class] && [song[@"video_id"] length]);
     NSString *title = song ? [self titleForSong:song] : (_songs.count ? @"Pilih lagu" : @"Belum ada lagu");
     NSString *artist = song ? [self artistForSong:song] : @"";
-    if (!artist.length) artist = (song && song[@"video_id"]) ? @"YouTube Music" : (song ? @"File audio" : @"Ketuk untuk memutar");
+    if (!artist.length) artist = remote ? @"YouTube Music" : (song ? @"File audio" : @"Ketuk untuk memutar");
     NSString *source = artist;
-    if (song && song[@"video_id"]) {
+    if (song && remote) {
         NSString *a = [self artistForSong:song];
         source = a.length ? [NSString stringWithFormat:@"%@  ·  YouTube Music", a] : @"YouTube Music";
     }
@@ -910,9 +1199,8 @@ static const NSInteger BWSectionLyrics = 9;
     _lyricsCoverLabel.text = initial;
     NSInteger nextPosition = [self nextPosition];
     NSInteger nextIndex = [self songAtPosition:nextPosition];
-    if (nextIndex >= 0 && nextIndex < (NSInteger)_songs.count &&
-        [_songs[nextIndex] isKindOfClass:NSDictionary.class]) {
-        NSDictionary *nextSong = _songs[nextIndex];
+    if (nextIndex >= 0 && nextIndex < (NSInteger)_songs.count) {
+        NSDictionary *nextSong = [self trackAt:nextIndex];
         NSString *nextTitle = [self titleForSong:nextSong];
         NSString *nextArtist = [self artistForSong:nextSong];
         NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:nextTitle
@@ -926,7 +1214,7 @@ static const NSInteger BWSectionLyrics = 9;
         _nextLabel.numberOfLines = 2;
         _nextLabel.attributedText = text;
         _nextNumberLabel.text = [NSString stringWithFormat:@"%02ld", (long)(nextPosition + 1)];
-        _nextDurationLabel.text = [nextSong[@"duration"] isKindOfClass:NSString.class] ? nextSong[@"duration"] : @"";
+        _nextDurationLabel.text = [self durationTextForTrack:nextSong];
         _nextCoverLabel.text = [self initialForTitle:nextTitle];
     } else {
         _nextLabel.text = @"Tidak ada lagu berikutnya";
@@ -953,7 +1241,12 @@ static const NSInteger BWSectionLyrics = 9;
 - (void)viewDidLoad {
     [super viewDidLoad];
     _index = -1;
-    _songs = @[];
+    _songs = [NSMutableArray array];
+    _searchResults = [NSMutableArray array];
+    _durationCache = [NSMutableDictionary dictionary];
+    _repeatMode = @"off";
+    _nextEntryId = 1;
+    _shuffleSeed = 22222;
     _moodButtons = [NSMutableArray array];
     _detailKind = @"liked";
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -2028,7 +2321,11 @@ static const NSInteger BWSectionLyrics = 9;
 }
 
 - (void)queueRowTapped:(UIButton *)sender {
-    [self selectSongAtIndex:sender.tag];
+    BWRowTarget *target = [self targetForButton:sender];
+    if (![self validateTarget:target] || target.listId != BWListQueue) return;
+    NSInteger index = [self indexOfEntryId:target.entryId];
+    if (index < 0) return;
+    [self selectEntryAtIndex:index];
     [self closeQueue];
 }
 
@@ -2049,7 +2346,9 @@ static const NSInteger BWSectionLyrics = 9;
 
 - (UIView *)queueRowViewForIndex:(NSInteger)position {
     NSInteger index = [self songAtPosition:position];
-    NSDictionary *song = _songs[index];
+    if (index < 0) return [UIView new];
+    NSDictionary *entry = _songs[index];
+    NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
     UIView *row = [UIView new];
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [row.heightAnchor constraintEqualToConstant:69].active = YES;
@@ -2065,8 +2364,13 @@ static const NSInteger BWSectionLyrics = 9;
     UIView *line = [UIView new];
     line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
     line.translatesAutoresizingMaskIntoConstraints = NO;
-    UIButton *tap = [UIButton buttonWithType:UIButtonTypeCustom];
-    tap.tag = index;
+    BWRowTarget *target = [BWRowTarget new];
+    target.listId = BWListQueue;
+    target.revision = _queueRevision;
+    target.entryId = [entry[@"entry_id"] unsignedLongLongValue];
+    target.index = (uint64_t)index;
+    BWTargetButton *tap = [[BWTargetButton alloc] initWithFrame:CGRectZero];
+    tap.rowTarget = target;
     tap.accessibilityLabel = [self titleForSong:song];
     [tap addTarget:self action:@selector(queueRowTapped:) forControlEvents:UIControlEventTouchUpInside];
     tap.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2199,25 +2503,91 @@ static const NSInteger BWSectionLyrics = 9;
 - (void)runSmokeTest {
     if (![NSProcessInfo.processInfo.arguments containsObject:@"--smoke"]) return;
     NSURL *fixture = [NSBundle.mainBundle URLForResource:@"fixture" withExtension:@"wav"];
-    NSData *data = [@"{\"musicResponsiveListItemRenderer\":{\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"abc\"}}}}" dataUsingEncoding:NSUTF8StringEncoding];
-    NSData *parsed = Transform(2, data);
+    NSData *legacyData = [@"{\"musicResponsiveListItemRenderer\":{\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"abc\"}}}}" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *parsed = Transform(2, legacyData);
     NSString *tracks = [[NSString alloc] initWithData:parsed encoding:NSUTF8StringEncoding];
     if (!self.view.window || !fixture || ![tracks containsString:@"abc"] || bw_next(0, 2, false) != 1) abort();
+
+    NSString *duration185 = ApiFormatDuration(185000);
+    NSString *durationUnknown = ApiFormatDuration(0);
+    if (![duration185 isEqualToString:@"3:05"]) abort();
+    if (durationUnknown.length != 0) abort();
+
+    NSString *searchJSON = @"{\"contents\":{\"musicResponsiveListItemRenderer\":{\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"abc\"}},\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Lagu Uji \\u00e9\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artis\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"3:05\"}]}}}]}}}";
+    NSDictionary *searchPayload = [NSJSONSerialization JSONObjectWithData:[searchJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    NSString *apiError = nil;
+    id catalogPage = ApiCall(@"catalog.search.parse", searchPayload, &apiError);
+    if (![catalogPage isKindOfClass:NSDictionary.class]) abort();
+    NSArray *catalogItems = catalogPage[@"items"];
+    if (![catalogItems isKindOfClass:NSArray.class] || catalogItems.count != 1) abort();
+    NSDictionary *catalogItem = catalogItems[0];
+    if (![catalogItem[@"media"][@"source"] isEqualToString:@"youtube_music"] ||
+        ![catalogItem[@"media"][@"id"] isEqualToString:@"abc"] ||
+        [catalogItem[@"track"][@"duration_ms"] unsignedLongLongValue] != 185000 ||
+        ![[self durationTextForTrack:catalogItem[@"track"]] isEqualToString:@"3:05"]) abort();
+
+    NSArray<NSNumber *> *ids = @[@1, @2, @3];
+    NSDictionary *decision = ApiCall(@"queue.next", @{@"ids": ids, @"current": @3, @"repeat": @"off", @"natural": @0}, NULL);
+    if (![decision[@"action"] isEqualToString:@"stop"]) abort();
+    decision = ApiCall(@"queue.next", @{@"ids": ids, @"current": @3, @"repeat": @"all", @"natural": @0}, NULL);
+    if (![decision[@"action"] isEqualToString:@"play"] || [decision[@"entry_id"] unsignedLongLongValue] != 1 ||
+        ![decision[@"wrap"] boolValue]) abort();
+    decision = ApiCall(@"queue.next", @{@"ids": ids, @"current": @2, @"repeat": @"one", @"natural": @1}, NULL);
+    if (![decision[@"action"] isEqualToString:@"replay"] || [decision[@"entry_id"] unsignedLongLongValue] != 2) abort();
+    decision = ApiCall(@"queue.next", @{@"ids": ids, @"current": @2, @"repeat": @"one", @"natural": @0}, NULL);
+    if (![decision[@"action"] isEqualToString:@"play"] || [decision[@"entry_id"] unsignedLongLongValue] != 3) abort();
+    decision = ApiCall(@"queue.previous", @{@"ids": ids, @"current": @2, @"position_ms": @3500, @"repeat": @"off"}, NULL);
+    if (![decision[@"action"] isEqualToString:@"replay"] || [decision[@"entry_id"] unsignedLongLongValue] != 2) abort();
+    decision = ApiCall(@"queue.previous", @{@"ids": ids, @"current": @2, @"position_ms": @500, @"repeat": @"off"}, NULL);
+    if (![decision[@"action"] isEqualToString:@"play"] || [decision[@"entry_id"] unsignedLongLongValue] != 1) abort();
+    decision = ApiCall(@"queue.previous", @{@"ids": ids, @"current": @1, @"position_ms": @500, @"repeat": @"all"}, NULL);
+    if (![decision[@"action"] isEqualToString:@"play"] || [decision[@"entry_id"] unsignedLongLongValue] != 3 ||
+        ![decision[@"wrap"] boolValue]) abort();
+    NSDictionary *shuffled = ApiCall(@"queue.shuffle", @{@"ids": ids, @"current": @2, @"seed": @7}, NULL);
+    NSArray *order = shuffled[@"order"];
+    if (![order isKindOfClass:NSArray.class] || order.count != 3 ||
+        [order[0] unsignedLongLongValue] != 2 ||
+        ![[NSSet setWithArray:order] isEqualToSet:[NSSet setWithArray:ids]]) abort();
+    id repeatMode = ApiCall(@"queue.repeat", @{@"mode": @"one"}, NULL);
+    if (![repeatMode isKindOfClass:NSString.class] || ![repeatMode isEqualToString:@"off"]) abort();
+
     NSDictionary *song = @{@"file": fixture, @"title": @"Fixture"};
     [self replace:@[song, song, song]];
+    if (_songs.count != 3 || [_songs[0][@"entry_id"] isEqual:_songs[1][@"entry_id"]]) abort();
     [self showSection:BWSectionPlayer];
     if (!_shuffleButton.window || !_repeatButton.window) abort();
     _index = 2;
     [_repeatButton sendActionsForControlEvents:UIControlEventTouchUpInside];
-    if (!_repeatButton.selected || [self nextSongIndex] != 0) abort();
+    if (![_repeatMode isEqualToString:@"all"] || !_repeatButton.selected || [self nextSongIndex] != 0) abort();
     [_repeatButton sendActionsForControlEvents:UIControlEventTouchUpInside];
-    if (_repeatButton.selected || [self nextSongIndex] != -1) abort();
+    if (![_repeatMode isEqualToString:@"one"] || !_repeatButton.selected || [self nextSongIndex] != -1) abort();
+    [_repeatButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    if (![_repeatMode isEqualToString:@"off"] || _repeatButton.selected || [self nextSongIndex] != -1) abort();
+
+    uint64_t queueRevision = _queueRevision;
+    uint64_t queueEntryId = [self currentEntryId];
+    NSInteger indexSnapshot = _index;
+    NSUInteger searchToken = ++_searchGeneration;
+    [self applySearchPage:catalogPage token:searchToken];
+    if (_searchResults.count != 1 || _queueRevision != queueRevision || [self currentEntryId] != queueEntryId ||
+        _index != indexSnapshot || _songs.count != 3) abort();
+    if (![[self durationTextForTrack:_searchResults[0][@"track"]] isEqualToString:@"3:05"]) abort();
+    NSUInteger staleRevision = _searchRevision;
+    [self applySearchPage:catalogPage token:searchToken - 1];
+    if (_searchRevision != staleRevision) abort();
+    [self insertNextItem:_searchResults[0] origin:@"search"];
+    if (_songs.count != 4 || _index != indexSnapshot || [self currentEntryId] != queueEntryId ||
+        ![_songs[indexSnapshot + 1][@"media"][@"id"] isEqualToString:@"abc"]) abort();
+    [self applySearchFailureForToken:searchToken];
+    if (_songs.count != 4 || [self currentEntryId] != queueEntryId) abort();
+
     [_shuffleButton sendActionsForControlEvents:UIControlEventTouchUpInside];
     if (!_shuffleButton.selected || [self queuePosition] != 0 || [self nextSongIndex] < 0) abort();
-    NSSet *indices = [NSSet setWithArray:_shuffledOrder];
-    if (![indices isEqualToSet:[NSSet setWithArray:@[@0, @1, @2]]]) abort();
+    NSSet *entryIds = [NSSet setWithArray:[self entryIds]];
+    if (entryIds.count != _songs.count) abort();
     [_shuffleButton sendActionsForControlEvents:UIControlEventTouchUpInside];
-    if (_shuffleButton.selected || _index != 2 || [self nextSongIndex] != -1) abort();
+    if (_shuffleButton.selected || _index != indexSnapshot || [self currentEntryId] != queueEntryId ||
+        [self nextSongIndex] < 0) abort();
     [self replace:@[song]];
     [self selectSongAtIndex:0];
 }
@@ -2225,6 +2595,7 @@ static const NSInteger BWSectionLyrics = 9;
 
 - (void)dealloc {
     [_task cancel];
+    [_searchTask cancel];
     if (_clock) [_player removeTimeObserver:_clock];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -2237,7 +2608,7 @@ static const NSInteger BWSectionLyrics = 9;
 - (void)pause {
     [_player pause];
     [self syncPlayControl:NO];
-    if (_player.currentItem) _status.text = @"Paused";
+    if (_player.currentItem) [self setPlaybackStatus:@"Dijeda"];
     [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:NULL];
 }
 
@@ -2256,34 +2627,74 @@ static const NSInteger BWSectionLyrics = 9;
     _queueElapsed.text = @"0:00";
     _queueDuration.text = @"0:00";
     _miniProgressWidth.constant = 0;
+    [self setPlaybackStatus:@""];
 }
 
 - (void)replace:(NSArray *)songs {
     [self clear];
-    _songs = songs;
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    uint64_t next = 1;
+    for (id song in songs) {
+        NSDictionary *entry = [self entryFromItem:song entryId:next origin:@"queue"];
+        if (!entry) continue;
+        [entries addObject:entry];
+        next++;
+    }
+    _songs = entries;
+    _nextEntryId = next;
     _index = -1;
-    if (_shuffledOrder) [self shuffleQueue];
-    _titleLabel.text = @"Select a track";
-    _status.text = [NSString stringWithFormat:@"%lu in queue", (unsigned long)songs.count];
+    _shuffled = NO;
+    _shuffleOriginalIds = nil;
+    _queueRevision++;
+    _titleLabel.text = @"Pilih lagu";
+    [self setPlaybackStatus:[NSString stringWithFormat:@"%lu lagu di antrean", (unsigned long)entries.count]];
     [self reloadAllTables];
     [self rebuildHome];
     [self refreshDerived];
+}
+
+- (void)applySearchFailureForToken:(NSUInteger)token {
+    if (token != _searchGeneration) return;
+    _status.text = @"Pencarian gagal. Coba lagi atau buka file audio.";
+}
+
+- (void)applySearchPage:(id)page token:(NSUInteger)token {
+    if (token != _searchGeneration) return;
+    if (![page isKindOfClass:NSDictionary.class] || ![page[@"items"] isKindOfClass:NSArray.class]) {
+        [self applySearchFailureForToken:token];
+        return;
+    }
+    NSArray *items = page[@"items"];
+    NSMutableArray<NSDictionary *> *normalized = [NSMutableArray arrayWithCapacity:items.count];
+    for (id raw in items) {
+        if (![raw isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *entry = [self entryFromItem:raw entryId:0 origin:@"search"];
+        if ([entry[@"track"] isKindOfClass:NSDictionary.class] &&
+            [entry[@"media"] isKindOfClass:NSDictionary.class])
+            [normalized addObject:@{@"media": entry[@"media"], @"track": entry[@"track"]}];
+    }
+    _searchResults = normalized;
+    _searchRevision++;
+    [_list reloadData];
+    if (!normalized.count) _status.text = @"Tidak ada lagu ditemukan.";
+    else _status.text = [NSString stringWithFormat:@"%lu hasil", (unsigned long)normalized.count];
 }
 
 - (void)searchBarSearchButtonClicked:(UISearchBar *)search {
     [search resignFirstResponder];
     NSString *text = [search.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!text.length) return;
-    [_task cancel];
-    NSUInteger token = ++_generation;
-    _status.text = @"Searching…";
+    [_searchTask cancel];
+    _searchTask = nil;
+    NSUInteger token = ++_searchGeneration;
+    _status.text = @"Mencari…";
     __weak PlayerController *owner = self;
-    _task = Fetch(NO, text, ^(id result) {
+    _searchTask = FetchCatalog(text, ^(id page, NSString *error) {
         PlayerController *s = owner;
-        if (!s || token != s->_generation) return;
-        if (![result isKindOfClass:NSArray.class]) s->_status.text = @"Search failed. Try again or open audio.";
-        else if (![result count]) s->_status.text = @"No tracks found.";
-        else [s replace:result];
+        if (!s || token != s->_searchGeneration) return;
+        s->_searchTask = nil;
+        if (error) [s applySearchFailureForToken:token];
+        else [s applySearchPage:page token:token];
     });
 }
 
@@ -2303,102 +2714,297 @@ static const NSInteger BWSectionLyrics = 9;
     if (queue.count) [self replace:queue];
 }
 
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return _songs.count; }
+- (void)insertNextItem:(id)item origin:(NSString *)origin {
+    NSDictionary *entry = [self entryFromItem:item entryId:_nextEntryId origin:origin];
+    if (!entry) return;
+    _nextEntryId++;
+    NSMutableArray<NSDictionary *> *updated = [_songs mutableCopy];
+    NSInteger at = updated.count;
+    if (_index >= 0 && _index < (NSInteger)updated.count) at = _index + 1;
+    if (at < 0) at = 0;
+    if (at > (NSInteger)updated.count) at = updated.count;
+    [updated insertObject:entry atIndex:at];
+    _songs = updated;
+    if (_index < 0 && _songs.count == 1) _index = 0;
+    if (_shuffled && _shuffleOriginalIds) {
+        NSMutableArray<NSNumber *> *original = [_shuffleOriginalIds mutableCopy];
+        NSNumber *ident = entry[@"entry_id"];
+        if ([ident isKindOfClass:NSNumber.class]) [original addObject:ident];
+        _shuffleOriginalIds = original;
+    }
+    _queueRevision++;
+    [self reloadAllTables];
+    [self rebuildHome];
+    [self refreshDerived];
+}
+
+- (void)appendQueueItem:(id)item origin:(NSString *)origin {
+    NSDictionary *entry = [self entryFromItem:item entryId:_nextEntryId origin:origin];
+    if (!entry) return;
+    _nextEntryId++;
+    NSMutableArray<NSDictionary *> *updated = [_songs mutableCopy];
+    [updated addObject:entry];
+    _songs = updated;
+    if (_index < 0 && _songs.count == 1) _index = 0;
+    if (_shuffled && _shuffleOriginalIds) {
+        NSMutableArray<NSNumber *> *original = [_shuffleOriginalIds mutableCopy];
+        NSNumber *ident = entry[@"entry_id"];
+        if ([ident isKindOfClass:NSNumber.class]) [original addObject:ident];
+        _shuffleOriginalIds = original;
+    }
+    _queueRevision++;
+    [self reloadAllTables];
+    [self rebuildHome];
+    [self refreshDerived];
+}
+
+- (void)playSearchItemAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_searchResults.count) return;
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    uint64_t next = 1;
+    for (NSDictionary *item in _searchResults) {
+        NSDictionary *entry = [self entryFromItem:item entryId:next origin:@"search"];
+        if (!entry) continue;
+        [entries addObject:entry];
+        next++;
+    }
+    if (!entries.count) return;
+    _songs = entries;
+    _nextEntryId = next;
+    _index = MIN(index, (NSInteger)_songs.count - 1);
+    _shuffled = NO;
+    _shuffleOriginalIds = nil;
+    _queueRevision++;
+    [self reloadAllTables];
+    [self rebuildHome];
+    [self refreshDerived];
+    [self selectEntryAtIndex:_index];
+}
+
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    if (table == _list) return _searchResults.count;
+    return _songs.count;
+}
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"song"];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"song"];
-    NSDictionary *song = _songs[path.row];
-    NSString *title = [self titleForSong:song];
-    NSString *artist = [self artistForSong:song];
     cell.backgroundColor = UIColor.clearColor;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
     cell.detailTextLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
-    cell.textLabel.text = title;
-    cell.detailTextLabel.text = artist.length ? artist : nil;
-    cell.textLabel.textColor = path.row == _index ? BWHex(@"FF7184") : BWHex(@"FAF8F8");
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-    cell.accessibilityLabel = artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
+    if (table == _list) {
+        NSDictionary *item = [self searchItemAtIndex:path.row];
+        NSDictionary *track = [item[@"track"] isKindOfClass:NSDictionary.class] ? item[@"track"] : @{};
+        NSString *title = [self titleForSong:track];
+        NSString *artist = [self artistForSong:track];
+        NSString *duration = [self durationTextForTrack:track];
+        NSString *subtitle = artist.length
+            ? (duration.length ? [NSString stringWithFormat:@"%@  ·  %@", artist, duration] : artist)
+            : duration;
+        cell.textLabel.text = title;
+        cell.detailTextLabel.text = subtitle.length ? subtitle : nil;
+        cell.textLabel.textColor = BWHex(@"FAF8F8");
+        cell.accessibilityLabel = artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
+        BWRowTarget *target = [BWRowTarget new];
+        target.listId = BWListSearch;
+        target.revision = _searchRevision;
+        target.entryId = 0;
+        target.index = path.row;
+        BWTargetButton *menu = [[BWTargetButton alloc] initWithFrame:CGRectMake(0, 0, 48, 48)];
+        menu.rowTarget = target;
+        [menu setImage:[self symbol:@"ellipsis" pointSize:18 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
+        menu.tintColor = BWHex(@"BDB9BC");
+        menu.accessibilityLabel = @"Opsi lainnya";
+        [menu addTarget:self action:@selector(searchMenu:) forControlEvents:UIControlEventTouchUpInside];
+        cell.accessoryView = menu;
+    } else {
+        NSDictionary *track = [self trackAt:path.row];
+        NSString *title = [self titleForSong:track];
+        NSString *artist = [self artistForSong:track];
+        NSString *duration = [self durationTextForTrack:track];
+        NSString *subtitle = artist.length
+            ? (duration.length ? [NSString stringWithFormat:@"%@  ·  %@", artist, duration] : artist)
+            : duration;
+        cell.textLabel.text = title;
+        cell.detailTextLabel.text = subtitle.length ? subtitle : nil;
+        cell.textLabel.textColor = path.row == _index ? BWHex(@"FF7184") : BWHex(@"FAF8F8");
+        cell.accessibilityLabel = artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
+        cell.accessoryView = nil;
+    }
     return cell;
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [self.view endEditing:YES];
-    [self selectSongAtIndex:path.row];
+    if (table == _list) {
+        if (path.row < (NSInteger)_searchResults.count) [self playSearchItemAtIndex:path.row];
+        return;
+    }
+    NSDictionary *entry = [self entryAtIndex:path.row];
+    if (!entry) return;
+    BWRowTarget *target = [BWRowTarget new];
+    target.listId = BWListQueue;
+    target.revision = _queueRevision;
+    target.entryId = [entry[@"entry_id"] unsignedLongLongValue];
+    target.index = path.row;
+    if (![self validateTarget:target]) return;
+    NSInteger index = [self indexOfEntryId:target.entryId];
+    if (index >= 0) [self selectEntryAtIndex:index];
 }
 
 - (void)selectSongAtIndex:(NSInteger)index {
     if (index < 0 || index >= (NSInteger)_songs.count) return;
+    [self selectEntryAtIndex:index];
+}
+
+- (void)selectEntryAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_songs.count) return;
     [self clear];
     _index = index;
     [self reloadAllTables];
-    NSDictionary *song = _songs[index];
-    _titleLabel.text = [self titleForSong:song];
-    _status.text = @"Loading…";
+    NSDictionary *entry = _songs[index];
+    NSDictionary *track = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
+    NSDictionary *media = [entry[@"media"] isKindOfClass:NSDictionary.class] ? entry[@"media"] : @{};
+    _titleLabel.text = [self titleForSong:track];
+    [self setPlaybackStatus:@"Memuat…"];
     [self rebuildHome];
     [self refreshDerived];
-    if (song[@"file"]) {
-        [self prepare:song[@"file"]];
+    NSString *source = [media[@"source"] isKindOfClass:NSString.class] ? media[@"source"] : @"";
+    if ([source isEqualToString:@"local"]) {
+        NSString *path = [media[@"id"] isKindOfClass:NSString.class] ? media[@"id"] : @"";
+        [self prepare:path.length ? [NSURL fileURLWithPath:path] : nil];
+        return;
+    }
+    NSString *videoId = [media[@"id"] isKindOfClass:NSString.class] ? media[@"id"] : @"";
+    if (!videoId.length && [track[@"video_id"] isKindOfClass:NSString.class]) videoId = track[@"video_id"];
+    if (!videoId.length) {
+        [self prepare:nil];
         return;
     }
     NSUInteger token = _generation;
     __weak PlayerController *owner = self;
-    _task = Fetch(YES, song[@"video_id"], ^(id result) {
+    _task = Fetch(YES, videoId, ^(id result) {
         PlayerController *s = owner;
-        if (s && token == s->_generation) [s prepare:result];
+        if (!s || token != s->_generation) return;
+        s->_task = nil;
+        [s prepare:result];
     });
 }
 
 - (void)prepare:(NSURL *)url {
     if (!url) {
-        _status.text = @"Track unavailable. Choose another song.";
+        [self setPlaybackStatus:@"Lagu tidak tersedia. Pilih lagu lain."];
         return;
     }
     [_player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
     if (_active) [self play];
-    else _status.text = @"Ready";
+    else [self setPlaybackStatus:@"Siap"];
 }
 
 - (void)play {
     AVAudioSession *session = AVAudioSession.sharedInstance;
     if (![session setCategory:AVAudioSessionCategoryPlayback error:NULL] || ![session setActive:YES error:NULL]) {
-        _status.text = @"Audio busy. Press Play to retry.";
+        [self setPlaybackStatus:@"Audio sibuk. Tekan Putar untuk mencoba lagi."];
         return;
     }
     [_player play];
     [self syncPlayControl:YES];
-    _status.text = @"Playing";
+    [self setPlaybackStatus:@"Diputar"];
 }
 
 - (void)toggle {
-    if (!_player.currentItem) [self selectSongAtIndex:_index >= 0 ? _index : [self songAtPosition:0]];
-    else if (_player.timeControlStatus == AVPlayerTimeControlStatusPaused) [self play];
+    if (!_player.currentItem) {
+        NSInteger index = _index >= 0 ? _index : [self songAtPosition:0];
+        if (index >= 0) [self selectEntryAtIndex:index];
+    } else if (_player.timeControlStatus == AVPlayerTimeControlStatusPaused) [self play];
     else [self pause];
 }
 
+- (void)refreshRepeatButton {
+    BOOL active = ![_repeatMode isEqualToString:@"off"];
+    _repeatButton.selected = active;
+    _repeatButton.tintColor = active ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
+    NSString *imageName = [_repeatMode isEqualToString:@"one"] ? @"repeat.1" : @"repeat";
+    UIImage *image = [self symbol:imageName pointSize:21];
+    [_repeatButton setImage:image forState:UIControlStateNormal];
+    if ([_repeatMode isEqualToString:@"all"]) _repeatButton.accessibilityLabel = @"Ulangi semua aktif";
+    else if ([_repeatMode isEqualToString:@"one"]) _repeatButton.accessibilityLabel = @"Ulangi satu aktif";
+    else _repeatButton.accessibilityLabel = @"Ulangi mati";
+}
+
 - (void)repeat:(UIButton *)button {
-    _repeat = !_repeat;
-    button.selected = _repeat;
-    button.accessibilityLabel = _repeat ? @"Ulangi semua aktif" : @"Ulangi mati";
-    button.tintColor = _repeat ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
+    NSString *error = nil;
+    id result = ApiCall(@"queue.repeat", @{@"mode": _repeatMode ?: @"off"}, &error);
+    if ([result isKindOfClass:NSString.class]) _repeatMode = result;
+    [self refreshRepeatButton];
     [self refreshDerived];
 }
 
-- (void)next {
-    NSInteger next = [self nextSongIndex];
-    if (next >= 0) [self selectSongAtIndex:next];
-    else {
+- (void)finishNatural {
+    if (!_songs.count) return;
+    NSDictionary *decision = [self queueNextDecisionNatural:YES];
+    if (!decision) return;
+    NSString *action = decision[@"action"];
+    if ([action isEqualToString:@"play"]) {
+        NSInteger index = [self indexOfEntryId:[decision[@"entry_id"] unsignedLongLongValue]];
+        if (index >= 0) [self selectEntryAtIndex:index];
+    } else if ([action isEqualToString:@"replay"]) {
+        NSInteger index = [self indexOfEntryId:[decision[@"entry_id"] unsignedLongLongValue]];
+        if (index >= 0 && index != _index) [self selectEntryAtIndex:index];
+        else [self replayCurrentResume:YES];
+    } else {
         [self clear];
-        _status.text = @"End of queue";
+        [self setPlaybackStatus:@"Akhir antrean"];
+    }
+}
+
+- (void)replayCurrentResume:(BOOL)resume {
+    if (_player.currentItem) {
+        [_player seekToTime:kCMTimeZero];
+        if (resume && _active) [self play];
+    } else if (_index >= 0 && _index < (NSInteger)_songs.count) {
+        [self selectEntryAtIndex:_index];
+    }
+}
+
+- (void)next {
+    if (!_songs.count) return;
+    NSDictionary *decision = [self queueNextDecisionNatural:NO];
+    if (!decision) return;
+    NSString *action = decision[@"action"];
+    if ([action isEqualToString:@"play"]) {
+        NSInteger index = [self indexOfEntryId:[decision[@"entry_id"] unsignedLongLongValue]];
+        if (index >= 0) [self selectEntryAtIndex:index];
+    } else if ([action isEqualToString:@"replay"]) {
+        [self replayCurrentResume:YES];
+    } else {
+        [self clear];
+        [self setPlaybackStatus:@"Akhir antrean"];
     }
 }
 
 - (void)previous {
-    NSInteger pos = [self queuePosition];
-    if (CMTimeGetSeconds(_player.currentTime) > 3) [_player seekToTime:kCMTimeZero];
-    else if (pos > 0) [self selectSongAtIndex:[self songAtPosition:pos - 1]];
-    else if (pos == 0) [self selectSongAtIndex:[self songAtPosition:_repeat ? _songs.count - 1 : 0]];
+    double time = CMTimeGetSeconds(_player.currentTime);
+    uint64_t positionMs = (isfinite(time) && time > 0) ? (uint64_t)(time * 1000.0) : 0;
+    NSDictionary *payload = @{
+        @"ids": [self entryIds],
+        @"current": @([self currentEntryId]),
+        @"position_ms": @(positionMs),
+        @"repeat": _repeatMode ?: @"off"
+    };
+    NSString *error = nil;
+    id result = ApiCall(@"queue.previous", payload, &error);
+    if (![result isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *decision = result;
+    NSString *action = decision[@"action"];
+    if ([action isEqualToString:@"play"]) {
+        NSInteger index = [self indexOfEntryId:[decision[@"entry_id"] unsignedLongLongValue]];
+        if (index >= 0) [self selectEntryAtIndex:index];
+    } else if ([action isEqualToString:@"replay"]) {
+        [self replayCurrentResume:NO];
+    }
 }
 
 - (void)seek { [_player seekToTime:CMTimeMakeWithSeconds(_position.value, 600)]; }
@@ -2407,7 +3013,7 @@ static const NSInteger BWSectionLyrics = 9;
     if (!_player.currentItem) return;
     if (_player.currentItem.status == AVPlayerItemStatusFailed) {
         [self clear];
-        _status.text = @"Playback failed. Choose another song.";
+        [self setPlaybackStatus:@"Pemutaran gagal. Pilih lagu lain."];
         return;
     }
 #if TARGET_OS_SIMULATOR
@@ -2441,11 +3047,11 @@ static const NSInteger BWSectionLyrics = 9;
     }
 }
 
-- (void)ended:(NSNotification *)note { if (note.object == _player.currentItem) [self next]; }
+- (void)ended:(NSNotification *)note { if (note.object == _player.currentItem) [self finishNatural]; }
 - (void)failed:(NSNotification *)note {
     if (note.object == _player.currentItem) {
         [self clear];
-        _status.text = @"Playback failed. Choose another song.";
+        [self setPlaybackStatus:@"Pemutaran gagal. Pilih lagu lain."];
     }
 }
 - (void)interrupted:(NSNotification *)note {

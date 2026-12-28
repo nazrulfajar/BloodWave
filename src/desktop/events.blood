@@ -10,15 +10,162 @@ fn local_track(path: str, src: bloodwave.audiofile.PcmSource) -> bloodwave.track
     bloodwave.track.Track { title: path.clone(), artist: "Local file", duration_ms: duration }
 }
 
+fn is_search_target_list(list_id: u64) -> bool {
+    list_id == SEARCH_LIST_ID
+}
+
+fn is_queue_target_list(list_id: u64) -> bool {
+    list_id == QUEUE_LIST_ID || list_id == HOME_LIST_ID || list_id == LIBRARY_LIST_ID || list_id == LOCAL_LIST_ID || list_id == RECENT_LIST_ID || list_id == ARTIST_LIST_ID || list_id == ALBUM_LIST_ID || list_id == PLAYLIST_LIST_ID || list_id == RECAP_LIST_ID
+}
+
+fn validate_row_target(s: State, t: RowTarget) -> bool {
+    if t.list_id == SEARCH_LIST_ID {
+        if t.revision != s.search_revision {
+            return false
+        }
+        if t.entry_id != 0 {
+            return false
+        }
+        t.index < s.search_results.len()
+    } else if is_queue_target_list(t.list_id) {
+        if t.revision != s.player.revision {
+            return false
+        }
+        if t.entry_id == 0 {
+            return false
+        }
+        s.player.find_entry(t.entry_id) != std.u64.MAX
+    } else {
+        false
+    }
+}
+
+fn resolved_track(s: State, t: RowTarget) -> Option<bloodwave.track.Track> {
+    if !validate_row_target(s, t) {
+        return .None
+    }
+    if t.list_id == SEARCH_LIST_ID {
+        s.search_results.get_cloned(t.index)
+    } else {
+        let idx = s.player.find_entry(t.entry_id)
+        if idx == std.u64.MAX {
+            .None
+        } else {
+            match s.player.entries.get_cloned(idx) {
+                .Some(entry) => .Some(entry.track),
+                .None => .None,
+            }
+        }
+    }
+}
+
+fn open_track_menu(mut s: State, t: RowTarget) -> bool {
+    if validate_row_target(s, t) {
+        s.menu_target = .Some(t)
+        true
+    } else {
+        false
+    }
+}
+
+fn menu_target_valid(s: State) -> bool {
+    match s.menu_target {
+        .Some(t) => validate_row_target(s, t),
+        .None => false,
+    }
+}
+
+fn select_queue_row(mut s: State, t: RowTarget) -> bool {
+    if !is_queue_target_list(t.list_id) || !validate_row_target(s, t) {
+        return false
+    }
+    s.player.select(t.entry_id)
+}
+
+fn pick_search_row(mut s: State, t: RowTarget) -> bool {
+    if !is_search_target_list(t.list_id) || !validate_row_target(s, t) {
+        return false
+    }
+    s.player.play_context(s.search_results.clone(), t.index, "search")
+    s.menu_target = .None
+    true
+}
+
+fn menu_play_now(mut s: State) -> bool {
+    let t = match s.menu_target {
+        .Some(row) => row,
+        .None => return false,
+    }
+    if !validate_row_target(s, t) {
+        s.menu_target = .None
+        return false
+    }
+    if is_search_target_list(t.list_id) {
+        pick_search_row(mut s, t)
+    } else {
+        let ok = select_queue_row(mut s, t)
+        s.menu_target = .None
+        ok
+    }
+}
+
+fn menu_play_next(mut s: State) -> bool {
+    let t = match s.menu_target {
+        .Some(row) => row,
+        .None => return false,
+    }
+    let tr = match resolved_track(s, t) {
+        .Some(track) => track,
+        .None => {
+            s.menu_target = .None
+            return false
+        }
+    }
+    let origin = if is_search_target_list(t.list_id) { "search" } else { "queue" }
+    s.player.play_next(tr, origin)
+    s.menu_target = .None
+    true
+}
+
+fn menu_add_queue(mut s: State) -> bool {
+    let t = match s.menu_target {
+        .Some(row) => row,
+        .None => return false,
+    }
+    let tr = match resolved_track(s, t) {
+        .Some(track) => track,
+        .None => {
+            s.menu_target = .None
+            return false
+        }
+    }
+    let origin = if is_search_target_list(t.list_id) { "search" } else { "queue" }
+    s.player.add_to_queue(tr, origin)
+    s.menu_target = .None
+    true
+}
+
+fn apply_search_results(mut s: State, found: Vec<bloodwave.track.Track>) {
+    s.search_revision += 1
+    s.search_results = found.clone()
+    s.menu_target = .None
+    if s.search_results.is_empty() {
+        s.search_status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
+    } else {
+        s.search_status = "${s.search_results.len()} hasil"
+    }
+}
+
 fn load_local(mut s: State) needs { std.sys.Fs, bloodwave.audioengine.BwAudio } {
     let path = s.path.trim().clone()
-    let source = try { bloodwave.audiofile.load_source(path)? } catch { e => .None }
+    let source = try { bloodwave.audiofile.load_source(path.clone())? } catch { e => .None }
     match source {
         .None => s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file.",
         .Some(pcm) => {
             stop_playback(mut s)
-            s.player = bloodwave.queue.Player.new([local_track(path, pcm)])
-            s.local_file = true
+            let track = local_track(path.clone(), pcm)
+            let entry = bloodwave.media.local_entry(1, "local", path.clone(), track)
+            s.player = bloodwave.queue.Player.from_entries([entry])
             s.pcm = pcm
             s.lines = []
             s.status = "Local audio ready. Press Play."
@@ -31,16 +178,19 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool {
         .Navigate(target) => {
             s.prev_page = s.page
             s.page = target
+            s.menu_target = .None
             true
         }
         .PageBack => {
             let old = s.page
             s.page = s.prev_page
             s.prev_page = old
+            s.menu_target = .None
             true
         }
         .ToggleQueue => {
             s.queue_open = !s.queue_open
+            s.menu_target = .None
             true
         }
         .ToggleLyrics => {
@@ -60,10 +210,17 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool {
             s.search_tab = tab
             true
         }
-        .TrackMenu(i) => {
-            if i < s.player.tracks.len() {
-                let tr = track_at(s.player.tracks, i)
-                s.status = "Menu: ${tr.title} - ${tr.artist}"
+        .TrackMenu(row) => {
+            open_track_menu(mut s, row)
+            true
+        }
+        .MenuClose => {
+            s.menu_target = .None
+            true
+        }
+        .RestoreOrder => {
+            if s.player.restore_order() {
+                s.status = "Urutan dipulihkan"
             }
             true
         }
@@ -125,42 +282,106 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             } else if s.handle == 0 {
                 if !s.pcm.data.is_empty() {
                     start_playback(mut s, mut cmds)
-                } else if s.player.tracks.is_empty() {
+                } else if s.player.entries.is_empty() {
                     s.status = "Open a file or search for a track first."
-                } else if start_loading(mut s) {
-                    s.status = "Loading stream..."
-                    cmds.after(std.time.millis(50), .Tick(s.generation))
                 } else {
-                    s.status = "Could not resolve stream for this track"
+                    play_current(mut s, mut cmds)
                 }
             }
         }
         .Next => {
+            let was_active = s.player.playing || s.phase != .Idle
             stop_playback(mut s)
             if s.player.advance() {
-                s.status = "Next track"
+                if was_active {
+                    play_current(mut s, mut cmds)
+                } else {
+                    s.status = "Next track - press Play"
+                }
             } else {
                 s.status = "End of queue"
             }
         }
         .Prev => {
+            let was_active = s.player.playing || s.phase != .Idle
             stop_playback(mut s)
-            s.player.back()
-            s.status = "Stopped - press Play"
+            if s.player.back() {
+                if was_active {
+                    play_current(mut s, mut cmds)
+                } else {
+                    s.status = "Stopped - press Play"
+                }
+            } else {
+                s.status = "Stopped - press Play"
+            }
         }
         .ToggleShuffle => {
-            s.player.shuffle = !s.player.shuffle
+            s.player.toggle_shuffle()
+            s.menu_target = .None
         }
         .CycleRepeat => {
             s.player.cycle_repeat()
+            s.status = "Ulang: ${repeat_label(s.player.repeat)}"
         }
-        .TrackPicked(i) => {
-            if i < s.player.tracks.len() {
-                stop_playback(mut s)
-                s.player.index = i
-                s.player.position_ms = 0
-                s.status = "Selected - press Play"
+        .TrackPicked(row) => {
+            if validate_row_target(s, row) {
+                if row.list_id == SEARCH_LIST_ID {
+                    stop_playback(mut s)
+                    if pick_search_row(mut s, row) {
+                        play_current(mut s, mut cmds)
+                    }
+                } else if is_queue_target_list(row.list_id) {
+                    stop_playback(mut s)
+                    if select_queue_row(mut s, row) {
+                        s.status = "Selected - press Play"
+                    }
+                }
             }
+        }
+        .MenuPlayNow => {
+            if menu_target_valid(s) {
+                stop_playback(mut s)
+                if menu_play_now(mut s) {
+                    play_current(mut s, mut cmds)
+                }
+            } else {
+                s.menu_target = .None
+            }
+        }
+        .MenuPlayNext => {
+            menu_play_next(mut s)
+        }
+        .MenuAddQueue => {
+            menu_add_queue(mut s)
+        }
+        .QueueRemove(entry_id) => {
+            let was_active = s.player.current_id() == entry_id
+            let was_playing = s.player.playing || s.phase != .Idle
+            if was_active {
+                stop_playback(mut s)
+            }
+            if s.player.remove_entry(entry_id) {
+                if was_active {
+                    if s.player.entries.is_empty() {
+                        s.status = "Antrean kosong"
+                    } else if was_playing {
+                        play_current(mut s, mut cmds)
+                    } else {
+                        s.status = "Selected - press Play"
+                    }
+                }
+            }
+        }
+        .QueueUndo => {
+            if s.player.undo() {
+                stop_playback(mut s)
+                s.status = "Antrean dikembalikan"
+            }
+        }
+        .QueueClear => {
+            stop_playback(mut s)
+            s.player.clear_queue()
+            s.status = "Antrean dikosongkan"
         }
         .QueryChanged(text) => {
             s.query = text
@@ -171,18 +392,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .OpenLocal => load_local(mut s),
         .Search => {
             let found = try { bloodwave.ytmusic.search(s.query.clone())? } catch { e => bloodwave.ytmusic.empty_tracks() }
-            if found.is_empty() {
-                s.status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
-            } else {
-                stop_playback(mut s)
-                s.local_file = false
-                s.pcm = bloodwave.audiofile.PcmSource { data: [] }
-                s.lines = []
-                s.player.tracks = found
-                s.player.index = 0
-                s.player.position_ms = 0
-                s.status = "Search results loaded"
-            }
+            apply_search_results(mut s, found)
         }
         .Tick(generation) => {
             if generation == s.generation {
