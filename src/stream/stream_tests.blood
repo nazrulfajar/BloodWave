@@ -83,6 +83,22 @@ test "range requests reject a replayed full body and accept partial responses" {
     }
 }
 
+test "stream chunk refreshes a rejected range url" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[{\"itag\":251,\"url\":\"https://example.com/fresh\",\"contentLength\":\"4\"}]}}")
+        http.ClientStubCtrl.on_get("/expired", 403, "")
+        http.ClientStubCtrl.on_get("/fresh", 206, "cd")
+        let chunk = fetch_stream_chunk("demo", "https://example.com/expired", 2, 4)?
+        match chunk {
+            .Some(c) => {
+                assert c.url == "https://example.com/fresh"
+                assert c.data == std.bytes.of_str("cd")
+            }
+            .None => assert false,
+        }
+    }
+}
+
 test "empty HLS segments cannot silently truncate playback" {
     let data: Vec<u8> = [1]
     assert !append_segment(mut data, [])

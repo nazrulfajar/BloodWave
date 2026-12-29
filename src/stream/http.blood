@@ -54,10 +54,7 @@ fn find_audio_format(root: std.json.Value) -> Option<StreamInfo> {
     }
 }
 
-/// Resolves a video id to its Opus stream if one exists. VisionOS needs a
-/// visitor id from the first player response before it returns HLS and
-/// full-range stream URLs.
-pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+fn resolve_once(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let first = fetch_player(video_id, "")?
     let root = if player_status_ok(first.clone()) {
         first
@@ -76,6 +73,25 @@ pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } 
             .None => .None,
         },
     }
+}
+
+/// Resolves a video id to its Opus stream if one exists. VisionOS needs a
+/// visitor id from the first player response before it returns HLS and
+/// full-range stream URLs. A rejected handshake is retried with a fresh
+/// visitor session.
+pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let resolved: Option<StreamInfo> = loop (attempt: u64 = 0) {
+        let current = try { resolve_once(video_id.clone())? } catch { e => .None }
+        match current {
+            .Some(info) => break .Some(info),
+            .None => if attempt < 2 {
+                continue(attempt + 1)
+            } else {
+                break .None
+            },
+        }
+    }
+    resolved
 }
 
 /// Downloads a stream URL, following redirects (googlevideo

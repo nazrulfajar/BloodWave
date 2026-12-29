@@ -152,10 +152,12 @@ fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.s
 
 fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
     if s.phase == .Webm {
-        let chunk = try { bloodwave.stream.download_chunk(s.dl_url, s.dl_buf.len(), s.dl_total)? } catch { e => .None }
+        let vid = current_video_id(s)
+        let chunk = try { bloodwave.stream.fetch_stream_chunk(vid, s.dl_url.clone(), s.dl_buf.len(), s.dl_total)? } catch { e => .None }
         match chunk {
-            .Some(bytes) => {
-                for b in bytes {
+            .Some(fetched) => {
+                s.dl_url = fetched.url.clone()
+                for b in fetched.data {
                     s.dl_buf.push(b)
                 }
                 if s.dl_total > s.dl_buf.len() {
