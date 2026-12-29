@@ -191,6 +191,89 @@ fn track_from_item(item: std.json.Value) -> Option<bloodwave.track.Track> {
     }
 }
 
+fn subtitle_label(s: str, index: u64) -> str {
+    let parts = s.split("•")
+    match parts.get_cloned(index) {
+        .Some(part) => part.trim().clone(),
+        .None => "",
+    }
+}
+
+fn subtitle_kind(s: str) -> str {
+    let label = subtitle_label(s, 0)
+    if label == "Song" || label == "song" || label == "Single" || label == "single" || label == "EP" || label == "ep" {
+        "song"
+    } else if label == "Video" || label == "video" {
+        "video"
+    } else if label == "Episode" || label == "episode" {
+        "episode"
+    } else if label == "Podcast" || label == "podcast" {
+        "podcast"
+    } else {
+        ""
+    }
+}
+
+fn subtitle_artist(s: str) -> str {
+    let parts = s.split("•")
+    let joined = ""
+    for i in 1..parts.len() {
+        match parts.get_cloned(i) {
+            .Some(part) => {
+                let clean = part.trim().clone()
+                if !clean.is_empty() {
+                    if joined.is_empty() {
+                        joined = clean
+                    } else {
+                        joined = "${joined} · ${clean}"
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    joined
+}
+
+fn track_from_list_model(wrapper: std.json.Value) -> Option<bloodwave.track.Track> {
+    let data = match child(wrapper, "musicListItemData") {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let id = match dig(data.clone(), ["onTap", "innertubeCommand", "watchEndpoint", "videoId"]) {
+        .Some(value) => match as_str(value) {
+            .Some(text) => text,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let title = match child(data.clone(), "title") {
+        .Some(value) => match as_str(value) {
+            .Some(text) => text,
+            .None => "",
+        },
+        .None => "",
+    }
+    let subtitle = match child(data, "subtitle") {
+        .Some(value) => match as_str(value) {
+            .Some(text) => text,
+            .None => "",
+        },
+        .None => "",
+    }
+    if id.is_empty() {
+        return .None
+    }
+    .Some(bloodwave.track.Track {
+        video_id: id,
+        title: title,
+        artist: subtitle_artist(subtitle.clone()),
+        album: "",
+        duration_ms: 0,
+        kind: subtitle_kind(subtitle),
+    })
+}
+
 fn walk(v: std.json.Value, mut out: Vec<bloodwave.track.Track>) {
     match v {
         .List { items } => {
@@ -203,6 +286,11 @@ fn walk(v: std.json.Value, mut out: Vec<bloodwave.track.Track>) {
             for i in 0..n {
                 if keys.get(i) == "musicResponsiveListItemRenderer" {
                     match track_from_item(values.get(i).clone()) {
+                        .Some(t) => out.push(t),
+                        .None => {}
+                    }
+                } else if keys.get(i) == "musicListItemWrapperModel" {
+                    match track_from_list_model(values.get(i).clone()) {
                         .Some(t) => out.push(t),
                         .None => {}
                     }
