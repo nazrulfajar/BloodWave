@@ -1,0 +1,512 @@
+namespace bloodwave.home
+
+fn ht_track(video_id: str, title: str, artist: str, album: str, duration_ms: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: video_id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_ms: duration_ms,
+    }
+}
+
+fn ht_entry(entry_id: u64, video_id: str, title: str) -> bloodwave.media.QueueEntry {
+    let track = ht_track(video_id.clone(), title.clone(), "Artis", "Album", 185000)
+    if video_id.is_empty() {
+        bloodwave.media.local_entry(entry_id, "local", title.clone(), track)
+    } else {
+        bloodwave.media.entry_from_track(entry_id, "playback", track)
+    }
+}
+
+fn ht_item(video_id: str, title: str, artist: str) -> bloodwave.media.CatalogItem {
+    let track = ht_track(video_id.clone(), title.clone(), artist.clone(), "Album", 185000)
+    bloodwave.media.CatalogItem { media: bloodwave.media.youtube_media(video_id), track: track }
+}
+
+fn ht_item_ids(items: Vec<bloodwave.media.CatalogItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => out.push(item.media.id),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn ht_history_ids(h: PlayHistory) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..h.entries.len() {
+        match h.entries.get_cloned(i) {
+            .Some(entry) => out.push(entry.entry_id),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn ht_decoded_history(text: str) -> PlayHistory {
+    match PlayHistory.decode(text) {
+        .Some(h) => h,
+        .None => PlayHistory.new("guest"),
+    }
+}
+
+fn ht_sections(sections: Vec<HomeSection>) -> Vec<str> {
+    let out: Vec<str> = []
+    let visible = home_visible_sections(sections)
+    for i in 0..visible.len() {
+        match visible.get_cloned(i) {
+            .Some(section) => out.push(section.id),
+            .None => {}
+        }
+    }
+    out
+}
+
+test "new user home has no example songs and offers search and open file" {
+    let h = PlayHistory.new("guest")
+    assert h.is_empty() && h.len() == 0 && !h.paused
+    let listen = HomeSection.from_history(h)
+    let quick = HomeSection.new("quick_picks", "Pilihan cepat", "youtube_music", "Semua")
+    let sections: Vec<HomeSection> = [listen, quick]
+    assert home_visible_sections(sections.clone()).is_empty()
+    assert home_section_count(sections.clone()) == 0
+    assert !home_has_content(sections.clone())
+    assert home_is_new_user(sections)
+    assert home_empty_actions() == ["Cari lagu", "Buka file"]
+}
+
+test "play history records only started playback newest first with media dedupe" {
+    let h = PlayHistory.new("guest")
+    let a = ht_entry(1, "v1", "Satu")
+    let b = ht_entry(2, "v2", "Dua")
+    assert h.record_playback(false, a.clone()) == false
+    assert h.len() == 0
+    assert h.record_playback(true, a.clone()) == true
+    assert h.record(b.clone()) == true
+    assert h.len() == 2
+    assert ht_history_ids(h.clone()) == [2, 1]
+    let a_again = ht_entry(3, "v1", "Satu")
+    assert h.record(a_again) == true
+    assert h.len() == 2
+    assert ht_history_ids(h.clone()) == [3, 2]
+    assert match h.entries.get_cloned(0) {
+        .Some(entry) => entry.media.id == "v1" && entry.entry_id == 3,
+        .None => false,
+    }
+    let b_other = ht_entry(2, "v2", "Dua")
+    assert h.record(b_other) == true
+    assert h.len() == 2
+    assert ht_history_ids(h) == [2, 3]
+}
+
+test "play history pause flag blocks recording and toggles cleanly" {
+    let h = PlayHistory.new("guest")
+    h.pause()
+    assert h.paused
+    assert h.record(ht_entry(1, "v1", "Satu")) == false
+    assert h.len() == 0
+    assert h.toggle_pause() == false
+    assert h.record(ht_entry(1, "v1", "Satu")) == true
+    assert h.len() == 1
+    h.set_paused(true)
+    assert h.record(ht_entry(2, "v2", "Dua")) == false
+    assert h.len() == 1
+    h.resume()
+    assert h.record(ht_entry(2, "v2", "Dua")) == true
+    assert h.len() == 2
+    h.set_paused(false)
+    assert !h.paused
+}
+
+test "play history keeps at most one hundred newest entries" {
+    let h = PlayHistory.new("guest")
+    for i in 0..105 {
+        assert h.record(ht_entry(i + 1, "v${i}", "Lagu ${i}")) == true
+    }
+    assert h.len() == 100
+    assert match h.entries.get_cloned(0) { .Some(entry) => entry.entry_id == 105, .None => false }
+    assert match h.entries.get_cloned(99) { .Some(entry) => entry.entry_id == 6, .None => false }
+    assert h.record(ht_entry(106, "v105", "Lagu 105")) == true
+    assert h.len() == 100
+    assert match h.entries.get_cloned(0) { .Some(entry) => entry.entry_id == 106, .None => false }
+    assert match h.entries.get_cloned(99) { .Some(entry) => entry.entry_id == 7, .None => false }
+}
+
+test "play history removes by index entry media and clears" {
+    let h = PlayHistory.new("guest")
+    h.record(ht_entry(1, "v1", "Satu"))
+    h.record(ht_entry(2, "v2", "Dua"))
+    h.record(ht_entry(3, "v3", "Tiga"))
+    assert ht_history_ids(h.clone()) == [3, 2, 1]
+    assert h.remove_at(1) == true
+    assert ht_history_ids(h.clone()) == [3, 1]
+    assert h.remove_at(9) == false
+    assert h.remove_entry(3) == true
+    assert ht_history_ids(h.clone()) == [1]
+    assert h.remove_entry(9) == false
+    assert h.remove_media(bloodwave.media.youtube_media("missing")) == false
+    assert h.remove_media(bloodwave.media.youtube_media("v1")) == true
+    assert h.is_empty()
+    h.record(ht_entry(4, "v4", "Empat"))
+    h.clear()
+    assert h.is_empty() && h.len() == 0
+}
+
+test "play history json roundtrips unicode new fields and profile isolation" {
+    let h = PlayHistory.new("guest")
+    let new_track = ht_track("v9", "Lagu ✓ 日本語", "Artis ✓", "Album ✓", 3723000)
+    new_track.disc_no = 2
+    new_track.track_no = 7
+    new_track.kind = "video"
+    let local = bloodwave.media.local_entry(8, "local", "C:\\Musik\\Sore ✓.flac", ht_track("", "Sore", "Lokal", "", 0))
+    h.record(bloodwave.media.entry_from_track(9, "playback", new_track))
+    h.record(local)
+    h.pause()
+    let encoded = PlayHistory.encode(h.clone())
+    assert encoded.contains("Lagu ✓ 日本語")
+    assert encoded.contains("\"disc_no\":2")
+    let decoded = ht_decoded_history(encoded.clone())
+    assert decoded == h
+    assert decoded.paused
+    let first = match decoded.entries.get_cloned(0) { .Some(e) => e, .None => ht_entry(0, "", "") }
+    assert first.media.source == "local" && first.media.kind == "file"
+    let second = match decoded.entries.get_cloned(1) { .Some(e) => e, .None => ht_entry(0, "", "") }
+    assert second.track.disc_no == 2 && second.track.track_no == 7 && second.track.kind == "video"
+    assert PlayHistory.decode_for_profile("guest", encoded.clone()).is_some()
+    assert PlayHistory.decode_for_profile("alice", encoded.clone()).is_none()
+    assert PlayHistory.decode_for_profile("bad profile", encoded).is_none()
+}
+
+test "play history decoder accepts older tracks without new fields and rejects corruption" {
+    let old = "{\"version\":1,\"profile\":\"guest\",\"paused\":false,\"entries\":[{\"entry_id\":5,\"media\":{\"source\":\"youtube_music\",\"kind\":\"track\",\"id\":\"v1\"},\"origin\":\"playback\",\"track\":{\"video_id\":\"v1\",\"title\":\"Lagu ✓\",\"artist\":\"A\",\"album\":\"B\",\"duration_ms\":185000}}]}"
+    let old_decoded = PlayHistory.decode(old.clone())
+    assert old_decoded.is_some()
+    match PlayHistory.decode(old) {
+        .Some(h) => {
+            assert h.entries.len() == 1
+            match h.entries.get_cloned(0) {
+                .Some(entry) => {
+                    assert entry.track.disc_no == 0 && entry.track.track_no == 0 && entry.track.kind == ""
+                    assert entry.track.title == "Lagu ✓"
+                }
+                .None => assert false,
+            }
+        }
+        .None => assert false,
+    }
+    let h = PlayHistory.new("guest")
+    h.record(ht_entry(1, "v1", "Satu"))
+    let valid = PlayHistory.encode(h)
+    assert PlayHistory.decode("").is_none()
+    assert PlayHistory.decode("{").is_none()
+    assert PlayHistory.decode("[]").is_none()
+    assert PlayHistory.decode("{}").is_none()
+    assert PlayHistory.decode("null").is_none()
+    assert PlayHistory.decode("$valid trailing").is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"version\":1", "\"version\":2")).is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"paused\":false", "\"paused\":\"no\"")).is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"profile\":\"guest\"", "\"profile\":\"bad profile\"")).is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"entries\":", "\"entriesX\":")).is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"title\":\"Satu\"", "\"titleX\":\"Satu\"")).is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"duration_ms\":185000", "\"duration_ms\":-1")).is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"entry_id\":1", "\"entry_id\":0")).is_none()
+    assert PlayHistory.decode(std.text.replace(valid.clone(), "\"source\":\"youtube_music\"", "\"source\":\"local\"")).is_none()
+    let local_h = PlayHistory.new("guest")
+    local_h.record(ht_entry(1, "", "Lokal"))
+    let local_valid = PlayHistory.encode(local_h)
+    assert PlayHistory.decode(std.text.replace(local_valid.clone(), "\"source\":\"local\"", "\"source\":\"local\",\"bad\":1")).is_some()
+    let wrong_local = std.text.replace(local_valid.clone(), "\"kind\":\"file\"", "\"kind\":\"track\"")
+    assert PlayHistory.decode(wrong_local).is_none()
+    let dup_media = PlayHistory {
+        version: 1,
+        profile: "guest",
+        paused: false,
+        entries: [ht_entry(1, "v1", "Satu"), ht_entry(2, "v1", "Satu")],
+    }
+    assert PlayHistory.decode(std.json.encode<PlayHistory>(dup_media)).is_none()
+    let dup_id = PlayHistory {
+        version: 1,
+        profile: "guest",
+        paused: false,
+        entries: [ht_entry(1, "v1", "Satu"), ht_entry(1, "v2", "Dua")],
+    }
+    assert PlayHistory.decode(std.json.encode<PlayHistory>(dup_id)).is_none()
+    let many: Vec<bloodwave.media.QueueEntry> = []
+    for i in 0..101 {
+        many.push(ht_entry(i + 1, "v${i}", "Lagu ${i}"))
+    }
+    let over = PlayHistory { version: 1, profile: "guest", paused: false, entries: many }
+    assert PlayHistory.decode(std.json.encode<PlayHistory>(over)).is_none()
+    let bad_disc: Vec<bloodwave.media.QueueEntry> = []
+    let t = ht_track("v1", "Satu", "A", "B", 1000)
+    t.disc_no = 1
+    bad_disc.push(bloodwave.media.entry_from_track(1, "playback", t))
+    let disc_json = std.json.encode<PlayHistory>(PlayHistory { version: 1, profile: "guest", paused: false, entries: bad_disc })
+    let disc_bad = std.text.replace(disc_json, "\"disc_no\":1", "\"disc_no\":\"x\"")
+    assert PlayHistory.decode(disc_bad).is_none()
+    assert decode_play_history_for_profile("guest", PlayHistory.encode(PlayHistory.new("guest"))).is_some()
+}
+
+test "listen again comes from history and sections hide independently" {
+    let h = PlayHistory.new("guest")
+    h.record(ht_entry(1, "v1", "Satu"))
+    h.record(ht_entry(2, "v2", "Dua"))
+    let listen = HomeSection.from_history(h.clone())
+    assert listen.id == "listen_again" && listen.title == "Dengarkan lagi"
+    assert listen.source == "play_history"
+    assert listen.source_text() == "Riwayat putar BloodWave"
+    assert listen.filter_text() == "Semua"
+    assert ht_item_ids(listen.items.clone()) == ["v2", "v1"]
+    assert listen.has_more == false
+    let limited = HomeSection.from_history_limit(h, 1)
+    assert ht_item_ids(limited.items) == ["v2"]
+    assert limited.has_more
+    let none = HomeSection.from_history_limit(h, 0)
+    assert none.is_empty() && !none.has_more
+    let quick = HomeSection.quick_picks("youtube_music", "Fokus", [ht_item("v3", "Tiga", "Artis")], "next")
+    assert quick.id == "quick_picks" && quick.title == "Pilihan cepat"
+    assert quick.source_text() == "YouTube Music" && quick.filter_text() == "Fokus"
+    assert quick.has_more && quick.cursor == "next"
+    let empty_listen = HomeSection.from_history(PlayHistory.new("guest"))
+    let sections: Vec<HomeSection> = [empty_listen.clone(), quick.clone()]
+    assert ht_sections(sections.clone()) == ["quick_picks"]
+    assert home_section_count(sections.clone()) == 1
+    assert home_has_content(sections.clone())
+    assert !home_is_new_user(sections)
+    let only_empty: Vec<HomeSection> = [empty_listen, HomeSection.new("other", "Lain", "catalog", "")]
+    assert home_visible_sections(only_empty.clone()).is_empty()
+    assert home_is_new_user(only_empty)
+    match home_section_by_id(sections, "quick_picks") {
+        .Some(found) => assert found.title == "Pilihan cepat",
+        .None => assert false,
+    }
+    assert home_section_by_id(sections, "missing").is_none()
+    assert home_source_label("local_library") == "Pustaka lokal"
+    assert home_source_label("catalog") == "Katalog"
+    assert home_source_label("custom") == "custom"
+    assert home_source_label("") == "Sumber tidak diketahui"
+    assert home_filter_label("") == "Semua"
+    assert home_filter_label("Jazz malam") == "Jazz malam"
+}
+
+test "filter changes section content without affecting playback" {
+    let player = bloodwave.queue.Player.new([
+        ht_track("v1", "Sama", "Artis", "Album", 1000),
+        ht_track("v2", "Lain", "Artis", "Album", 2000),
+    ])
+    player.select(2)
+    let before_id = player.current_id()
+    let before_revision = player.revision
+    let before_entries = player.entries.len()
+    let listen = HomeSection.from_history(PlayHistory.new("guest"))
+    let quick = HomeSection.quick_picks("youtube_music", "Semua", [ht_item("v1", "Sama", "Artis"), ht_item("v2", "Lain", "Artis")], "")
+    let sections: Vec<HomeSection> = [listen, quick]
+    let filtered = home_apply_filter(sections.clone(), "quick_picks", "", "Jazz malam", [ht_item("v2", "Lain", "Artis")], "c2")
+    assert ht_sections(filtered.clone()) == ["quick_picks"]
+    match home_section_by_id(filtered.clone(), "quick_picks") {
+        .Some(section) => {
+            assert section.filter == "Jazz malam" && section.filter_text() == "Jazz malam"
+            assert section.source == "youtube_music"
+            assert ht_item_ids(section.items) == ["v2"]
+            assert section.cursor == "c2" && section.has_more
+        }
+        .None => assert false,
+    }
+    assert player.current_id() == before_id && player.revision == before_revision && player.entries.len() == before_entries
+    let unchanged = home_apply_filter(sections, "missing", "catalog", "x", [ht_item("v1", "Sama", "Artis")], "")
+    assert unchanged.len() == 2
+    match home_section_by_id(unchanged, "quick_picks") {
+        .Some(section) => assert ht_item_ids(section.items) == ["v1", "v2"],
+        .None => assert false,
+    }
+    let replaced = home_replace_section(filtered, HomeSection.new("other", "Baru", "catalog", ""))
+    assert replaced.len() == 3
+}
+
+test "quick picks pagination appends without duplicates and tracks cursor" {
+    let section = HomeSection.quick_picks("youtube_music", "Semua", [ht_item("v1", "Satu", "A"), ht_item("v2", "Dua", "B")], "c1")
+    let page2: Vec<bloodwave.media.CatalogItem> = [
+        ht_item("v2", "Dua", "B"),
+        ht_item("v3", "Tiga", "C"),
+        ht_item("v3", "Tiga", "C"),
+    ]
+    let next = section.append_page(page2, "c2")
+    assert ht_item_ids(next.items.clone()) == ["v1", "v2", "v3"]
+    assert next.cursor == "c2" && next.has_more
+    let done = next.append_page([], "")
+    assert ht_item_ids(done.items.clone()) == ["v1", "v2", "v3"]
+    assert done.cursor == "" && !done.has_more
+    assert section.cursor == "c1" && section.items.len() == 2
+}
+
+test "row lookups target exact media even with duplicate titles" {
+    let item_a = ht_item("v1", "Sama", "Nama Sama")
+    let item_b = ht_item("v2", "Sama", "Nama Sama")
+    let section = HomeSection.quick_picks("catalog", "Semua", [item_a.clone(), item_b.clone()], "")
+    assert section.len() == 2
+    assert section.item_at(0).is_some() && section.item_at(5).is_none()
+    assert section.item_for_row(0, bloodwave.media.youtube_media("v1")).is_some()
+    assert section.item_for_row(0, bloodwave.media.youtube_media("v2")).is_none()
+    assert section.item_for_row(1, bloodwave.media.youtube_media("v2")).is_some()
+    assert section.item_for_row(2, bloodwave.media.youtube_media("v2")).is_none()
+    assert section.index_of(bloodwave.media.youtube_media("v2")) == .Some(1)
+    assert section.index_of(bloodwave.media.youtube_media("v9")).is_none()
+    match section.find(bloodwave.media.youtube_media("v2")) {
+        .Some(item) => assert item.track.artist == "Nama Sama" && item.media.id == "v2",
+        .None => assert false,
+    }
+    assert !home_row_target_key(section.clone(), 0, bloodwave.media.youtube_media("v1")).is_empty()
+    assert home_row_target_key(section.clone(), 0, bloodwave.media.youtube_media("v2")).is_empty()
+    assert home_row_target_key(section.clone(), 1, bloodwave.media.youtube_media("v2")) != home_row_target_key(section.clone(), 0, bloodwave.media.youtube_media("v1"))
+    assert section.remove_media(bloodwave.media.youtube_media("v1")) == true
+    assert ht_item_ids(section.items.clone()) == ["v2"]
+    assert section.remove_media(bloodwave.media.youtube_media("v1")) == false
+    assert section.item_for_row(0, bloodwave.media.youtube_media("v2")).is_some()
+}
+
+test "detail keys distinguish same-named artists by stable media identity" {
+    let artist_one = DetailKey.artist("UC_one")
+    let artist_two = DetailKey.artist("UC_two")
+    assert artist_one != artist_two
+    assert !DetailKey.same(artist_one.clone(), artist_two.clone())
+    assert DetailKey.same(artist_one.clone(), DetailKey.artist("UC_one"))
+    assert artist_one.media.source == "youtube_music" && artist_one.media.kind == "artist"
+    assert artist_one.kind == "artist" && artist_one.media.id == "UC_one"
+    assert artist_one.is_valid() && DetailKey.is_valid(artist_one.clone())
+    assert artist_one.key() != artist_two.key()
+    let album = DetailKey.album("MPREb_1")
+    let track = DetailKey.track("v1")
+    let video = DetailKey.video("v1")
+    let playlist = DetailKey.playlist("PL1")
+    assert album.kind == "album" && track.kind == "track" && video.kind == "video" && playlist.kind == "playlist"
+    assert track.key() != video.key()
+    assert DetailKey.from_media(bloodwave.media.youtube_media("v1")).key() == track.key()
+    assert DetailKey.from_media(bloodwave.media.youtube_media("v1")) == track
+    let local_artist = DetailKey.from_ref("artist", "local", "a1")
+    assert local_artist.media.source == "local" && local_artist.media.kind == "artist" && local_artist.media.id == "a1"
+    assert local_artist.key() != artist_one.key()
+    let remote_track = DetailKey.from_track(ht_track("v1", "Satu", "A", "B", 1000))
+    assert remote_track == track
+    let video_track = ht_track("v1", "Satu", "A", "B", 1000)
+    video_track.kind = "video"
+    assert DetailKey.from_track(video_track) == video
+    let local_track = DetailKey.from_track(ht_track("", "C:\\Musik\\Sore.flac", "Lokal", "", 0))
+    assert local_track.kind == "track" && local_track.media.source == "local" && local_track.media.id == "C:\\Musik\\Sore.flac"
+    assert !DetailKey.is_valid(DetailKey { kind: "", media: bloodwave.media.MediaRef { source: "", kind: "", id: "" } })
+    assert !DetailKey.is_valid(DetailKey.new("artist", bloodwave.media.MediaRef { source: "", kind: "artist", id: "x" }))
+}
+
+test "back stack restores page filter scroll and detail without touching player" {
+    let player = bloodwave.queue.Player.new([ht_track("v1", "Lagu", "A", "B", 1000)])
+    let before_revision = player.revision
+    let stack = BackStack.new()
+    assert stack.current().is_none()
+    assert BackStack.len(stack.clone()) == 0
+    assert stack.push(NavEntry.new("Home", "Semua", 0)) == 1
+    let artist = DetailKey.artist("UC1")
+    assert stack.push(NavEntry.with_detail("Artist", "Lagu", 120, artist.clone())) == 2
+    assert stack.push(NavEntry.with_detail("Album", "Disc 2", 360, DetailKey.album("MPRE1"))) == 3
+    match stack.current() {
+        .Some(entry) => {
+            assert entry.page == "Album" && entry.filter == "Disc 2" && entry.scroll == 360
+            assert entry.detail == DetailKey.album("MPRE1") && entry.has_detail()
+        }
+        .None => assert false,
+    }
+    match stack.back() {
+        .Some(entry) => {
+            assert entry.page == "Artist" && entry.filter == "Lagu" && entry.scroll == 120
+            assert entry.detail == artist && entry.has_detail()
+        }
+        .None => assert false,
+    }
+    match stack.back() {
+        .Some(entry) => {
+            assert entry.page == "Home" && entry.filter == "Semua" && entry.scroll == 0
+            assert !entry.has_detail()
+        }
+        .None => assert false,
+    }
+    match stack.back() {
+        .Some(entry) => assert entry.page == "Home",
+        .None => assert false,
+    }
+    assert BackStack.len(stack.clone()) == 1
+    assert stack.replace_current(NavEntry.new("Home", "Jazz", 48))
+    match stack.current() {
+        .Some(entry) => assert entry.filter == "Jazz" && entry.scroll == 48,
+        .None => assert false,
+    }
+    assert player.revision == before_revision && player.current_id() == 1
+}
+
+test "album tracks order by disc then track with stable ties and defaults" {
+    let d2t2 = ht_track("v4", "D2T2", "A", "B", 1000)
+    d2t2.disc_no = 2
+    d2t2.track_no = 2
+    let d1t2 = ht_track("v2", "D1T2", "A", "B", 1000)
+    d1t2.disc_no = 1
+    d1t2.track_no = 2
+    let d2t1 = ht_track("v3", "D2T1", "A", "B", 1000)
+    d2t1.disc_no = 2
+    d2t1.track_no = 1
+    let d1t1 = ht_track("v1", "D1T1", "A", "B", 1000)
+    d1t1.disc_no = 1
+    d1t1.track_no = 1
+    let tie_a = ht_track("v5", "TieA", "A", "B", 1000)
+    tie_a.disc_no = 2
+    tie_a.track_no = 2
+    let tie_b = ht_track("v6", "TieB", "A", "B", 1000)
+    tie_b.disc_no = 2
+    tie_b.track_no = 2
+    let ordered = sort_album_tracks([d2t2.clone(), d1t2.clone(), d2t1.clone(), d1t1.clone(), tie_a.clone(), tie_b.clone()])
+    let titles: Vec<str> = []
+    for i in 0..ordered.len() {
+        match ordered.get_cloned(i) {
+            .Some(track) => titles.push(track.title),
+            .None => {}
+        }
+    }
+    assert titles == ["D1T1", "D1T2", "D2T1", "D2T2", "TieA", "TieB"]
+    assert album_track_precedes(d1t1.clone(), d1t2.clone())
+    assert album_track_precedes(d1t2.clone(), d2t1.clone())
+    assert !album_track_precedes(d2t2.clone(), tie_a.clone())
+    let ptr_a = ht_track("a", "A", "", "", 0)
+    let ptr_b = ht_track("b", "B", "", "", 0)
+    let ptr_c = ht_track("c", "C", "", "", 0)
+    let plain = sort_album_tracks([ptr_c.clone(), ptr_a.clone(), ptr_b.clone()])
+    let plain_ids: Vec<str> = []
+    for i in 0..plain.len() {
+        match plain.get_cloned(i) {
+            .Some(track) => plain_ids.push(track.video_id),
+            .None => {}
+        }
+    }
+    assert plain_ids == ["c", "a", "b"]
+    let entries: Vec<bloodwave.media.QueueEntry> = [
+        bloodwave.media.entry_from_track(10, "album", d2t2.clone()),
+        bloodwave.media.entry_from_track(11, "album", d1t1.clone()),
+        bloodwave.media.entry_from_track(12, "album", d1t2.clone()),
+    ]
+    let sorted_entries = sort_album_entries(entries)
+    let ids: Vec<u64> = []
+    for i in 0..sorted_entries.len() {
+        match sorted_entries.get_cloned(i) {
+            .Some(entry) => ids.push(entry.entry_id),
+            .None => {}
+        }
+    }
+    assert ids == [11, 12, 10]
+    assert album_disc_track_label(ht_track("x", "X", "", "", 0)) == ""
+    assert album_disc_track_label(d1t2) == "Disc 1 - Track 2"
+    assert album_disc_track_label(d1t1) == "Disc 1 - Track 1"
+    let only_track = ht_track("y", "Y", "", "", 0)
+    only_track.track_no = 3
+    assert album_disc_track_label(only_track) == "Track 3"
+    let only_disc = ht_track("z", "Z", "", "", 0)
+    only_disc.disc_no = 2
+    assert album_disc_track_label(only_disc) == "Disc 2"
+}

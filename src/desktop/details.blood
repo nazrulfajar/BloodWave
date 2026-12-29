@@ -1,0 +1,1171 @@
+namespace bloodwave
+
+struct ArtistDetailRecord {
+    pub key: bloodwave.home.DetailKey,
+    pub name: str = "",
+    pub bio: str = "",
+    pub tracks: Vec<bloodwave.track.Track> = [],
+}
+
+struct AlbumDetailRecord {
+    pub key: bloodwave.home.DetailKey,
+    pub title: str = "",
+    pub artist: str = "",
+    pub year: u64 = 0,
+    pub version: str = "",
+    pub credits: str = "",
+    pub tracks: Vec<bloodwave.track.Track> = [],
+}
+
+struct PlaylistDetailRecord {
+    pub key: bloodwave.home.DetailKey,
+    pub title: str = "",
+    pub owner: str = "",
+    pub visibility: str = "",
+    pub description: str = "",
+    pub tracks: Vec<bloodwave.track.Track> = [],
+}
+
+fn desktop_track_available(track: bloodwave.track.Track) -> bool {
+    if track.kind == "unavailable" || track.kind == "unsupported" || track.kind == "removed" {
+        return false
+    }
+    !(track.title.trim().is_empty() && track.video_id.trim().is_empty())
+}
+
+fn detail_track_media(track: bloodwave.track.Track) -> bloodwave.media.MediaRef {
+    bloodwave.media.media_for_track(track)
+}
+
+fn detail_record_has_track(tracks: Vec<bloodwave.track.Track>, track: bloodwave.track.Track) -> bool {
+    let wanted = bloodwave.media.media_key(detail_track_media(track))
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(item) => if bloodwave.media.media_key(detail_track_media(item)) == wanted {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn detail_derived_artist_key(track: bloodwave.track.Track) -> bloodwave.home.DetailKey {
+    let source = if track.video_id.is_empty() { "local" } else { "youtube_music" }
+    bloodwave.home.DetailKey {
+        kind: "artist",
+        media: bloodwave.media.MediaRef { source: source.clone(), kind: "artist", id: "name:${track.artist}" },
+    }
+}
+
+fn detail_derived_album_key(track: bloodwave.track.Track) -> bloodwave.home.DetailKey {
+    let source = if track.video_id.is_empty() { "local" } else { "youtube_music" }
+    bloodwave.home.DetailKey {
+        kind: "album",
+        media: bloodwave.media.MediaRef { source: source.clone(), kind: "album", id: "name:${track.artist}::${track.album}" },
+    }
+}
+
+fn artist_key_for_track(s: State, track: bloodwave.track.Track) -> bloodwave.home.DetailKey {
+    for i in 0..s.artist_details.len() {
+        match s.artist_details.get_cloned(i) {
+            .Some(rec) => if detail_record_has_track(rec.tracks, track) {
+                return rec.key.clone()
+            },
+            .None => {}
+        }
+    }
+    detail_derived_artist_key(track)
+}
+
+fn album_key_for_track(s: State, track: bloodwave.track.Track) -> bloodwave.home.DetailKey {
+    for i in 0..s.album_details.len() {
+        match s.album_details.get_cloned(i) {
+            .Some(rec) => if detail_record_has_track(rec.tracks, track) {
+                return rec.key.clone()
+            },
+            .None => {}
+        }
+    }
+    detail_derived_album_key(track)
+}
+
+fn detail_key_for_track(s: State, track: bloodwave.track.Track) -> bloodwave.home.DetailKey {
+    if track.kind == "video" && !track.video_id.is_empty() {
+        bloodwave.home.DetailKey.video(track.video_id.clone())
+    } else {
+        bloodwave.home.DetailKey.from_track(track)
+    }
+}
+
+fn detail_upsert_artist(mut s: State, rec: ArtistDetailRecord) -> bool {
+    let out: Vec<ArtistDetailRecord> = []
+    let replaced = false
+    for i in 0..s.artist_details.len() {
+        match s.artist_details.get_cloned(i) {
+            .Some(existing) => if existing.key.same(rec.key) {
+                out.push(rec.clone())
+                replaced = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if !replaced {
+        out.push(rec.clone())
+    }
+    s.artist_details = out
+    s.detail_revision += 1
+    true
+}
+
+fn detail_upsert_album(mut s: State, rec: AlbumDetailRecord) -> bool {
+    let out: Vec<AlbumDetailRecord> = []
+    let replaced = false
+    for i in 0..s.album_details.len() {
+        match s.album_details.get_cloned(i) {
+            .Some(existing) => if existing.key.same(rec.key) {
+                out.push(rec.clone())
+                replaced = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if !replaced {
+        out.push(rec.clone())
+    }
+    s.album_details = out
+    s.detail_revision += 1
+    true
+}
+
+fn detail_upsert_playlist(mut s: State, rec: PlaylistDetailRecord) -> bool {
+    let out: Vec<PlaylistDetailRecord> = []
+    let replaced = false
+    for i in 0..s.playlist_details.len() {
+        match s.playlist_details.get_cloned(i) {
+            .Some(existing) => if existing.key.same(rec.key) {
+                out.push(rec.clone())
+                replaced = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if !replaced {
+        out.push(rec.clone())
+    }
+    s.playlist_details = out
+    s.detail_revision += 1
+    true
+}
+
+fn register_artist_detail(mut s: State, key: bloodwave.home.DetailKey, name: str, bio: str, tracks: Vec<bloodwave.track.Track>) -> bool {
+    if !key.is_valid() || key.kind != "artist" {
+        return false
+    }
+    detail_upsert_artist(mut s, ArtistDetailRecord { key: key.clone(), name: name.clone(), bio: bio.clone(), tracks: tracks.clone() })
+}
+
+fn register_album_detail(mut s: State, key: bloodwave.home.DetailKey, title: str, artist: str, year: u64, version: str, credits: str, tracks: Vec<bloodwave.track.Track>) -> bool {
+    if !key.is_valid() || key.kind != "album" {
+        return false
+    }
+    detail_upsert_album(mut s, AlbumDetailRecord { key: key.clone(), title: title.clone(), artist: artist.clone(), year: year, version: version.clone(), credits: credits.clone(), tracks: tracks.clone() })
+}
+
+fn register_playlist_detail(mut s: State, key: bloodwave.home.DetailKey, title: str, owner: str, visibility: str, description: str, tracks: Vec<bloodwave.track.Track>) -> bool {
+    if !key.is_valid() || key.kind != "playlist" {
+        return false
+    }
+    detail_upsert_playlist(mut s, PlaylistDetailRecord { key: key.clone(), title: title.clone(), owner: owner.clone(), visibility: visibility.clone(), description: description.clone(), tracks: tracks.clone() })
+}
+
+fn register_track_detail(mut s: State, track: bloodwave.track.Track) -> bool {
+    s.track_details.push(track.clone())
+    s.detail_revision += 1
+    true
+}
+
+fn detail_known_tracks(s: State) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    let keys: Vec<str> = []
+    for i in 0..s.player.entries.len() {
+        match s.player.entries.get_cloned(i) {
+            .Some(entry) => {
+                let key = bloodwave.media.media_key(detail_track_media(entry.track.clone()))
+                if !keys.contains(key.clone()) {
+                    keys.push(key)
+                    out.push(entry.track)
+                }
+            }
+            .None => {}
+        }
+    }
+    for i in 0..s.search_results.len() {
+        match s.search_results.get_cloned(i) {
+            .Some(track) => {
+                let key = bloodwave.media.media_key(detail_track_media(track.clone()))
+                if !keys.contains(key.clone()) {
+                    keys.push(key)
+                    out.push(track)
+                }
+            }
+            .None => {}
+        }
+    }
+    for i in 0..s.play_history.entries.len() {
+        match s.play_history.entries.get_cloned(i) {
+            .Some(entry) => {
+                let key = bloodwave.media.media_key(detail_track_media(entry.track.clone()))
+                if !keys.contains(key.clone()) {
+                    keys.push(key)
+                    out.push(entry.track)
+                }
+            }
+            .None => {}
+        }
+    }
+    for i in 0..s.track_details.len() {
+        match s.track_details.get_cloned(i) {
+            .Some(track) => {
+                let key = bloodwave.media.media_key(detail_track_media(track.clone()))
+                if !keys.contains(key.clone()) {
+                    keys.push(key)
+                    out.push(track)
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+fn find_artist_record(s: State, key: bloodwave.home.DetailKey) -> Option<ArtistDetailRecord> {
+    for i in 0..s.artist_details.len() {
+        match s.artist_details.get_cloned(i) {
+            .Some(rec) => if rec.key.same(key) {
+                return .Some(rec)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn artist_detail_data(s: State, key: bloodwave.home.DetailKey) -> ArtistDetailRecord {
+    match find_artist_record(s, key.clone()) {
+        .Some(rec) => rec,
+        .None => {
+            let id_text = key.media.id.clone()
+            let name = if id_text.starts_with("name:") { id_text[5..id_text.len()].clone() } else { id_text.clone() }
+            let tracks: Vec<bloodwave.track.Track> = []
+            let known = detail_known_tracks(s)
+            for i in 0..known.len() {
+                match known.get_cloned(i) {
+                    .Some(track) => if track.artist == name {
+                        tracks.push(track)
+                    },
+                    .None => {}
+                }
+            }
+            ArtistDetailRecord { key: key.clone(), name: name.clone(), bio: "", tracks: tracks.clone() }
+        }
+    }
+}
+
+fn find_album_record(s: State, key: bloodwave.home.DetailKey) -> Option<AlbumDetailRecord> {
+    for i in 0..s.album_details.len() {
+        match s.album_details.get_cloned(i) {
+            .Some(rec) => if rec.key.same(key) {
+                return .Some(rec)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn album_detail_data(s: State, key: bloodwave.home.DetailKey) -> AlbumDetailRecord {
+    match find_album_record(s, key) {
+        .Some(rec) => {
+            let sorted = bloodwave.home.sort_album_tracks(rec.tracks)
+            AlbumDetailRecord {
+                key: rec.key.clone(),
+                title: rec.title.clone(),
+                artist: rec.artist.clone(),
+                year: rec.year,
+                version: rec.version.clone(),
+                credits: rec.credits.clone(),
+                tracks: sorted,
+            }
+        }
+        .None => {
+            let tracks: Vec<bloodwave.track.Track> = []
+            let known = detail_known_tracks(s)
+            for i in 0..known.len() {
+                match known.get_cloned(i) {
+                    .Some(track) => {
+                        let derived = detail_derived_album_key(track)
+                        if derived.same(key) {
+                            tracks.push(track)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            let sorted = bloodwave.home.sort_album_tracks(tracks.clone())
+            let title = match sorted.get_cloned(0) {
+                .Some(track) => track.album.clone(),
+                .None => key.media.id.clone(),
+            }
+            let artist = match sorted.get_cloned(0) {
+                .Some(track) => track.artist.clone(),
+                .None => "",
+            }
+            AlbumDetailRecord { key: key.clone(), title: title.clone(), artist: artist.clone(), year: 0, version: "", credits: "", tracks: sorted }
+        }
+    }
+}
+
+fn find_playlist_record(s: State, key: bloodwave.home.DetailKey) -> Option<PlaylistDetailRecord> {
+    for i in 0..s.playlist_details.len() {
+        match s.playlist_details.get_cloned(i) {
+            .Some(rec) => if rec.key.same(key) {
+                return .Some(rec)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn playlist_detail_data(s: State, key: bloodwave.home.DetailKey) -> PlaylistDetailRecord {
+    match find_playlist_record(s, key.clone()) {
+        .Some(rec) => rec,
+        .None => {
+            if key.kind == "playlist" && key.media.id == "session-queue" {
+                let tracks: Vec<bloodwave.track.Track> = []
+                for i in 0..s.player.entries.len() {
+                    match s.player.entries.get_cloned(i) {
+                        .Some(entry) => tracks.push(entry.track),
+                        .None => {}
+                    }
+                }
+                PlaylistDetailRecord {
+                    key: key.clone(),
+                    title: "Antrean sesi",
+                    owner: s.profile.clone(),
+                    visibility: "Lokal",
+                    description: "Lagu yang sedang ada di antrean pemutar.",
+                    tracks: tracks.clone(),
+                }
+            } else {
+                PlaylistDetailRecord { key: key.clone(), title: key.media.id.clone(), owner: "", visibility: "", description: "", tracks: [] }
+            }
+        }
+    }
+}
+
+fn track_detail_data(s: State, key: bloodwave.home.DetailKey) -> Option<bloodwave.track.Track> {
+    let wanted = bloodwave.media.media_key(key.media.clone())
+    let known = detail_known_tracks(s)
+    for i in 0..known.len() {
+        match known.get_cloned(i) {
+            .Some(track) => if bloodwave.media.media_key(detail_track_media(track.clone())) == wanted {
+                return .Some(track)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn detail_tracks(s: State, key: bloodwave.home.DetailKey) -> Vec<bloodwave.track.Track> {
+    if key.kind == "artist" {
+        artist_detail_data(s, key).tracks
+    } else if key.kind == "album" {
+        album_detail_data(s, key).tracks
+    } else if key.kind == "playlist" {
+        playlist_detail_data(s, key).tracks
+    } else if key.kind == "track" || key.kind == "video" {
+        match track_detail_data(s, key) {
+            .Some(track) => [track],
+            .None => [],
+        }
+    } else {
+        []
+    }
+}
+
+fn detail_playable_tracks(s: State, key: bloodwave.home.DetailKey) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    let tracks = detail_tracks(s, key)
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(track) => if desktop_track_available(track.clone()) {
+                out.push(track)
+            },
+            .None => {}
+        }
+    }
+    out
+}
+
+fn detail_title(s: State, key: bloodwave.home.DetailKey) -> str {
+    let out = if key.kind == "artist" {
+        let data = artist_detail_data(s, key)
+        if data.name.is_empty() { key.media.id.clone() } else { data.name }
+    } else if key.kind == "album" {
+        let data = album_detail_data(s, key)
+        if data.title.is_empty() { key.media.id.clone() } else { data.title }
+    } else if key.kind == "playlist" {
+        let data = playlist_detail_data(s, key)
+        if data.title.is_empty() { key.media.id.clone() } else { data.title }
+    } else {
+        match track_detail_data(s, key.clone()) {
+            .Some(track) => if track.title.is_empty() { key.media.id.clone() } else { track.title },
+            .None => key.media.id.clone(),
+        }
+    }
+    out
+}
+
+fn detail_kind_label(key: bloodwave.home.DetailKey) -> str {
+    if key.kind == "artist" {
+        "Artis"
+    } else if key.kind == "album" {
+        "Album"
+    } else if key.kind == "playlist" {
+        "Playlist"
+    } else if key.kind == "video" {
+        "Video"
+    } else {
+        "Lagu"
+    }
+}
+
+fn detail_join(parts: Vec<str>) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        match parts.get_cloned(i) {
+            .Some(part) => if !part.is_empty() {
+                if out.is_empty() {
+                    out = part
+                } else {
+                    out = "${out}  ·  ${part}"
+                }
+            },
+            .None => {}
+        }
+    }
+    out
+}
+
+fn detail_total_ms(tracks: Vec<bloodwave.track.Track>) -> u64 {
+    let total = 0u64
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(track) => total += track.duration_ms,
+            .None => {}
+        }
+    }
+    total
+}
+
+fn detail_subtitle(s: State, key: bloodwave.home.DetailKey) -> str {
+    let tracks = detail_tracks(s, key.clone())
+    let parts: Vec<str> = []
+    if key.kind == "artist" {
+        parts.push("${tracks.len()} lagu")
+    } else if key.kind == "album" {
+        let data = album_detail_data(s, key)
+        if !data.artist.is_empty() {
+            parts.push(data.artist.clone())
+        }
+        if data.year > 0 {
+            parts.push("${data.year}")
+        }
+        if !data.version.is_empty() {
+            parts.push(data.version.clone())
+        }
+        parts.push("${tracks.len()} lagu")
+        let total = bloodwave.track.fmt_duration_ms(detail_total_ms(tracks.clone()))
+        if !total.is_empty() {
+            parts.push(total)
+        }
+    } else if key.kind == "playlist" {
+        let data = playlist_detail_data(s, key)
+        if !data.owner.is_empty() {
+            parts.push(data.owner.clone())
+        }
+        if !data.visibility.is_empty() {
+            parts.push(data.visibility.clone())
+        }
+        parts.push("${tracks.len()} lagu")
+        let total = bloodwave.track.fmt_duration_ms(detail_total_ms(tracks.clone()))
+        if !total.is_empty() {
+            parts.push(total)
+        }
+    } else {
+        match track_detail_data(s, key.clone()) {
+            .Some(track) => {
+                if !track.artist.is_empty() {
+                    parts.push(track.artist.clone())
+                }
+                if !track.album.is_empty() {
+                    parts.push(track.album.clone())
+                }
+                let dur = bloodwave.track.fmt_duration_ms(track.duration_ms)
+                if !dur.is_empty() {
+                    parts.push(dur)
+                }
+            }
+            .None => parts.push(key.media.id.clone()),
+        }
+    }
+    detail_join(parts)
+}
+
+fn detail_description(s: State, key: bloodwave.home.DetailKey) -> str {
+    if key.kind == "artist" {
+        artist_detail_data(s, key).bio
+    } else if key.kind == "album" {
+        let data = album_detail_data(s, key)
+        if !data.credits.is_empty() { data.credits.clone() } else { data.version.clone() }
+    } else if key.kind == "playlist" {
+        playlist_detail_data(s, key).description
+    } else {
+        ""
+    }
+}
+
+fn detail_list_title(key: bloodwave.home.DetailKey) -> str {
+    if key.kind == "artist" {
+        "Lagu populer"
+    } else if key.kind == "track" || key.kind == "video" {
+        "Detail lagu"
+    } else {
+        "Daftar lagu"
+    }
+}
+
+fn detail_save_unavailable_text() -> str {
+    "Simpan belum tersedia di desktop."
+}
+
+fn detail_share_unavailable_text() -> str {
+    "Bagikan belum tersedia di desktop."
+}
+
+fn detail_target_revision(s: State) -> u64 {
+    s.detail_revision + s.player.revision + s.search_revision + s.home_revision
+}
+
+fn detail_row_target(s: State, index: u64, track: bloodwave.track.Track) -> RowTarget {
+    let token = home_media_token(detail_track_media(track))
+    RowTarget { list_id: DETAIL_ITEMS_LIST_ID, revision: detail_target_revision(s), entry_id: token, index: index }
+}
+
+fn current_detail_key(s: State) -> Option<bloodwave.home.DetailKey> {
+    match s.detail {
+        .Some(key) => if key.is_valid() { .Some(key.clone()) } else { .None },
+        .None => .None,
+    }
+}
+
+fn validate_detail_target(s: State, t: RowTarget) -> bool {
+    if t.list_id != DETAIL_ITEMS_LIST_ID || t.revision != detail_target_revision(s) || t.entry_id == 0u64 {
+        return false
+    }
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    let tracks = detail_tracks(s, key)
+    if t.index >= tracks.len() {
+        return false
+    }
+    match tracks.get_cloned(t.index) {
+        .Some(track) => home_media_token(detail_track_media(track)) == t.entry_id,
+        .None => false,
+    }
+}
+
+fn resolved_detail_track(s: State, t: RowTarget) -> Option<bloodwave.track.Track> {
+    if !validate_detail_target(s, t) {
+        return .None
+    }
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => return .None,
+    }
+    detail_tracks(s, key).get_cloned(t.index)
+}
+
+fn prepare_detail_play(mut s: State, t: RowTarget) -> bool {
+    if !validate_detail_target(s, t) {
+        return false
+    }
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    let tracks = detail_tracks(s, key)
+    if t.index >= tracks.len() {
+        return false
+    }
+    let chosen = match tracks.get_cloned(t.index) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    if !desktop_track_available(chosen) {
+        s.status = "Item ini tidak tersedia untuk diputar."
+        return false
+    }
+    s.player.play_context(tracks, t.index, "detail")
+}
+
+fn pick_detail_row(mut s: State, t: RowTarget) -> bool {
+    prepare_detail_play(mut s, t)
+}
+
+fn hex_digit(n: u8) -> str {
+    let chars = "0123456789abcdef"
+    let i = n.to_u64()
+    chars[i..i + 1].clone()
+}
+
+fn hex_encode(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        out = "${out}${hex_digit(b / 16u8)}${hex_digit(b % 16u8)}"
+    }
+    out
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    if c >= 48u8 && c <= 57u8 {
+        .Some(c - 48u8)
+    } else if c >= 97u8 && c <= 102u8 {
+        .Some(c - 97u8 + 10u8)
+    } else if c >= 65u8 && c <= 70u8 {
+        .Some(c - 65u8 + 10u8)
+    } else {
+        .None
+    }
+}
+
+fn hex_decode(text: str) -> Option<str> {
+    if text.len() % 2u64 != 0u64 {
+        return .None
+    }
+    let bytes: Vec<u8> = []
+    let i = 0u64
+    while i < text.len() {
+        let hi = match hex_val(text.byte(i)) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let lo = match hex_val(text.byte(i + 1u64)) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        bytes.push(hi * 16u8 + lo)
+        i += 2u64
+    }
+    try { .Some(std.text.from_utf8(bytes)?) } catch { e => .None }
+}
+
+fn detail_open_command(key: bloodwave.home.DetailKey) -> str {
+    "__detail:open:${key.kind}:${hex_encode(key.media.source.clone())}:${hex_encode(key.media.id.clone())}"
+}
+
+fn detail_open_msg(key: bloodwave.home.DetailKey) -> Msg {
+    Msg.SearchTabPicked(detail_open_command(key))
+}
+
+fn parse_detail_open_command(cmd: str) -> Option<bloodwave.home.DetailKey> {
+    let prefix = "__detail:open:"
+    if !cmd.starts_with(prefix) {
+        return .None
+    }
+    let rest = cmd[prefix.len()..cmd.len()].clone()
+    let parts = rest.split(":")
+    if parts.len() != 3u64 {
+        return .None
+    }
+    let kind = match parts.get_cloned(0) { .Some(x) => x, .None => return .None }
+    let source_hex = match parts.get_cloned(1) { .Some(x) => x, .None => return .None }
+    let id_hex = match parts.get_cloned(2) { .Some(x) => x, .None => return .None }
+    let source = match hex_decode(source_hex) {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    let id = match hex_decode(id_hex) {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    let key = bloodwave.home.DetailKey {
+        kind: kind.clone(),
+        media: bloodwave.media.MediaRef { source: source.clone(), kind: kind.clone(), id: id.clone() },
+    }
+    if !key.is_valid() {
+        return .None
+    }
+    .Some(key)
+}
+
+fn detail_page_for_kind(kind: str) -> Page {
+    if kind == "artist" {
+        Page.Artist
+    } else if kind == "album" {
+        Page.Album
+    } else if kind == "playlist" {
+        Page.Playlist
+    } else {
+        Page.Recent
+    }
+}
+
+fn page_key_name(p: Page) -> str {
+    match p {
+        .Home => "home",
+        .SearchPage => "search",
+        .Library => "library",
+        .LocalSongs => "local",
+        .Recent => "recent",
+        .Liked => "liked",
+        .Lyrics => "lyrics",
+        .Artist => "artist",
+        .Album => "album",
+        .Playlist => "playlist",
+        .Settings => "settings",
+        .Recap => "recap",
+    }
+}
+
+fn page_from_key(key: str) -> Page {
+    if key == "search" {
+        Page.SearchPage
+    } else if key == "library" {
+        Page.Library
+    } else if key == "local" {
+        Page.LocalSongs
+    } else if key == "recent" {
+        Page.Recent
+    } else if key == "liked" {
+        Page.Liked
+    } else if key == "lyrics" {
+        Page.Lyrics
+    } else if key == "artist" {
+        Page.Artist
+    } else if key == "album" {
+        Page.Album
+    } else if key == "playlist" {
+        Page.Playlist
+    } else if key == "settings" {
+        Page.Settings
+    } else if key == "recap" {
+        Page.Recap
+    } else {
+        Page.Home
+    }
+}
+
+fn page_filter_value(s: State, p: Page) -> str {
+    if p == Page.Home {
+        s.mood.clone()
+    } else if p == Page.SearchPage {
+        s.search_tab.clone()
+    } else {
+        ""
+    }
+}
+
+fn nav_entry_for_state(s: State) -> bloodwave.home.NavEntry {
+    let page_name = page_key_name(s.page)
+    let filter = page_filter_value(s, s.page)
+    match current_detail_key(s) {
+        .Some(key) => bloodwave.home.NavEntry.with_detail("detail", filter, s.page_scroll, key),
+        .None => bloodwave.home.NavEntry.new(page_name, filter, s.page_scroll),
+    }
+}
+
+fn push_nav_entry(mut s: State, next: bloodwave.home.NavEntry) {
+    let current = nav_entry_for_state(s)
+    if s.back_stack.len() == 0u64 {
+        let _ = s.back_stack.push(current)
+    } else {
+        let _ = s.back_stack.replace_current(current)
+    }
+    let _ = s.back_stack.push(next)
+}
+
+fn default_detail_for_page(s: State, target: Page) -> Option<bloodwave.home.DetailKey> {
+    if target == Page.Playlist {
+        if current_detail_key(s) is .Some(key) {
+            if key.kind == "playlist" {
+                return .Some(key)
+            }
+        }
+        return .Some(bloodwave.home.DetailKey.playlist("session-queue"))
+    }
+    if target == Page.Artist {
+        if current_detail_key(s) is .Some(key) {
+            if key.kind == "artist" {
+                return .Some(key)
+            }
+        }
+        match s.player.current() {
+            .Some(track) => if !track.artist.trim().is_empty() {
+                return .Some(artist_key_for_track(s, track))
+            },
+            .None => {}
+        }
+        for i in 0..s.search_results.len() {
+            match s.search_results.get_cloned(i) {
+                .Some(track) => if !track.artist.trim().is_empty() {
+                    return .Some(artist_key_for_track(s, track))
+                },
+                .None => {}
+            }
+        }
+        return .None
+    }
+    if target == Page.Album {
+        if current_detail_key(s) is .Some(key) {
+            if key.kind == "album" || key.kind == "track" || key.kind == "video" {
+                return .Some(key)
+            }
+        }
+        match s.player.current() {
+            .Some(track) => if !track.album.trim().is_empty() {
+                return .Some(album_key_for_track(s, track))
+            },
+            .None => {}
+        }
+        for i in 0..s.search_results.len() {
+            match s.search_results.get_cloned(i) {
+                .Some(track) => if !track.album.trim().is_empty() {
+                    return .Some(album_key_for_track(s, track))
+                },
+                .None => {}
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+fn open_detail(mut s: State, key: bloodwave.home.DetailKey) -> bool {
+    if !key.is_valid() {
+        return false
+    }
+    let target_page = detail_page_for_kind(key.kind.clone())
+    let filter = page_filter_value(s, target_page)
+    push_nav_entry(mut s, bloodwave.home.NavEntry.with_detail(page_key_name(target_page), filter, 0, key.clone()))
+    s.prev_page = s.page
+    s.page = target_page
+    s.detail = .Some(key.clone())
+    s.page_scroll = 0u64
+    s.detail_revision += 1
+    s.menu_target = .None
+    true
+}
+
+fn desktop_navigate(mut s: State, target: Page) -> bool {
+    if target == Page.Artist || target == Page.Album || target == Page.Playlist {
+        match default_detail_for_page(s, target) {
+            .Some(key) => return open_detail(mut s, key),
+            .None => {
+                push_nav_entry(mut s, bloodwave.home.NavEntry.new(page_key_name(target), page_filter_value(s, target), 0))
+                s.prev_page = s.page
+                s.page = target
+                s.detail = .None
+                s.page_scroll = 0u64
+                s.detail_revision += 1
+                s.menu_target = .None
+                return true
+            }
+        }
+    }
+    if s.page == target && s.detail.is_none() {
+        s.menu_target = .None
+        return true
+    }
+    push_nav_entry(mut s, bloodwave.home.NavEntry.new(page_key_name(target), page_filter_value(s, target), 0))
+    s.prev_page = s.page
+    s.page = target
+    s.detail = .None
+    s.page_scroll = 0u64
+    s.detail_revision += 1
+    s.menu_target = .None
+    true
+}
+
+fn apply_nav_entry(mut s: State, entry: bloodwave.home.NavEntry) -> bool {
+    if entry.has_detail() {
+        s.detail = .Some(entry.detail.clone())
+        s.page = detail_page_for_kind(entry.detail.kind.clone())
+    } else {
+        s.detail = .None
+        s.page = page_from_key(entry.page.clone())
+    }
+    if s.page == Page.Home {
+        if !entry.filter.is_empty() {
+            s.mood = entry.filter.clone()
+        }
+    } else if s.page == Page.SearchPage {
+        if !entry.filter.is_empty() {
+            s.search_tab = entry.filter.clone()
+        }
+    }
+    s.page_scroll = entry.scroll
+    s.detail_revision += 1
+    s.menu_target = .None
+    true
+}
+
+fn desktop_page_back(mut s: State) -> bool {
+    if s.back_stack.len() <= 1u64 {
+        if s.page == Page.Home && s.detail.is_none() {
+            return false
+        }
+        let target = if s.prev_page == s.page { Page.Home } else { s.prev_page }
+        s.page = target
+        s.detail = .None
+        s.menu_target = .None
+        s.detail_revision += 1
+        return true
+    }
+    match s.back_stack.back() {
+        .Some(entry) => apply_nav_entry(mut s, entry),
+        .None => false,
+    }
+}
+
+fn desktop_page_title(s: State) -> str {
+    match s.detail {
+        .Some(key) => {
+            let title = detail_title(s, key)
+            if title.is_empty() { "Detail" } else { title }
+        }
+        .None => bw_page_title(s.page),
+    }
+}
+
+fn desktop_show_back(s: State) -> bool {
+    if s.detail.is_some() {
+        return true
+    }
+    s.page != Page.Home && s.page != Page.SearchPage && s.page != Page.Library
+}
+
+fn detail_set_play_order(mut s: State, shuffle: bool) -> bool {
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    let tracks = detail_playable_tracks(s, key)
+    if tracks.is_empty() {
+        s.status = "Tidak ada item yang dapat diputar di halaman ini."
+        return false
+    }
+    if !s.player.play_context(tracks, 0, "detail") {
+        return false
+    }
+    if shuffle {
+        let _shuffled = s.player.toggle_shuffle()
+    }
+    true
+}
+
+fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    if detail_playable_tracks(s, key).is_empty() {
+        s.status = "Tidak ada item yang dapat diputar di halaman ini."
+        return false
+    }
+    stop_playback(mut s)
+    if !detail_set_play_order(mut s, false) {
+        return false
+    }
+    play_current(mut s, mut cmds)
+    true
+}
+
+fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    if detail_playable_tracks(s, key).is_empty() {
+        s.status = "Tidak ada item yang dapat diputar di halaman ini."
+        return false
+    }
+    stop_playback(mut s)
+    if !detail_set_play_order(mut s, true) {
+        return false
+    }
+    play_current(mut s, mut cmds)
+    true
+}
+
+fn handle_detail_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+    if !cmd.starts_with("__detail:") {
+        return .None
+    }
+    if cmd.starts_with("__detail:open:") {
+        match parse_detail_open_command(cmd) {
+            .Some(key) => .Some(open_detail(mut s, key)),
+            .None => {
+                s.status = "Tautan detail tidak valid."
+                .Some(false)
+            }
+        }
+    } else if cmd == "__detail:play_all" {
+        .Some(detail_play_all(mut s, mut cmds))
+    } else if cmd == "__detail:shuffle" {
+        .Some(detail_shuffle_play(mut s, mut cmds))
+    } else if cmd == "__detail:save" {
+        s.status = detail_save_unavailable_text()
+        .Some(false)
+    } else if cmd == "__detail:share" {
+        s.status = detail_share_unavailable_text()
+        .Some(false)
+    } else {
+        .Some(false)
+    }
+}
+
+fn handle_detail_ui_command(mut s: State, cmd: str) -> Option<bool> {
+    if !cmd.starts_with("__detail:") {
+        return .None
+    }
+    if cmd.starts_with("__detail:open:") {
+        match parse_detail_open_command(cmd) {
+            .Some(key) => .Some(open_detail(mut s, key)),
+            .None => {
+                s.status = "Tautan detail tidak valid."
+                .Some(false)
+            }
+        }
+    } else if cmd == "__detail:save" {
+        s.status = detail_save_unavailable_text()
+        .Some(false)
+    } else if cmd == "__detail:share" {
+        s.status = detail_share_unavailable_text()
+        .Some(false)
+    } else {
+        .Some(false)
+    }
+}
+
+priv fn bw_detail_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, track: bloodwave.track.Track, index: u64, album_mode: bool, current: bool) {
+    let key = bw_row_key(row)
+    let available = desktop_track_available(track)
+    let lead = if album_mode {
+        let label = bloodwave.home.album_disc_track_label(track)
+        if label.is_empty() { bw_num2(index + 1u64) } else { label }
+    } else {
+        bw_num2(index + 1u64)
+    }
+    let lead_w = if album_mode { 112.0 } else { 28.0 }
+    v.row_ix(key, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center }) { mut v =>
+        v.on_click(Msg.TrackPicked(row))
+        v.describe_click_label(bw_track_pick_label(track.title.clone()))
+        v.text_box("num", lead, .Fixed(lead_w), .Fixed(18.0), if current { st.txt_accent13 } else { st.txt_muted13 })
+        bw_cover(mut v, "cover", track.title.clone(), 40.0, 24.0, st.cover_sm, st.letter_sm)
+        bw_track_meta(mut v, 2.0, 20.0, 18.0, "artist", if current { st.txt_card_on } else { st.txt_card }, st.txt_muted14, track.title.clone(), track.artist.clone())
+        if !available {
+            v.text_box("unavailable", "Tidak tersedia", .Fixed(112.0), .Fixed(18.0), st.txt_accent13)
+        } else if current {
+            v.text_box("playing", "Diputar", .Fixed(64.0), .Fixed(18.0), st.txt_accent14)
+        }
+        v.text_box("dur", bloodwave.track.fmt_duration_ms(track.duration_ms), .Fixed(48.0), .Fixed(18.0), st.txt_muted13)
+        v.col("menuhit", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            bw_icon_sized(mut v, "dots", .Dots, 4.0, 18.0, bw_muted())
+        }
+        v.on_click(Msg.TrackMenu(row))
+        v.describe_click_label(bw_track_menu_label(track.title.clone()))
+    }
+}
+
+fn bw_detail_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => {
+            bw_empty(mut v, st, "Detail tidak tersedia", "Pilih artis, album, lagu, atau playlist untuk membuka halaman detail.")
+            return
+        }
+    }
+    let tracks = detail_tracks(s, key.clone())
+    let playable = detail_playable_tracks(s, key.clone())
+    let title = detail_title(s, key.clone())
+    let subtitle = detail_subtitle(s, key.clone())
+    let description = detail_description(s, key.clone())
+    let kind_label = detail_kind_label(key.clone())
+    let list_title = detail_list_title(key.clone())
+    let album_mode = key.kind == "album"
+    v.row("detailrow", ui.Box { gap: 32.0 }) { mut v =>
+        v.col("detailleft", ui.Box { w: .Fixed(360.0), gap: 12.0 }) { mut v =>
+            bw_cover(mut v, "dcover", title.clone(), 340.0, 110.0, st.cover_hero, st.letter_hero)
+            v.text_box("dkind", kind_label, .Fill, .Fixed(18.0), st.txt_accent14)
+            v.text_box("dtitle", title, .Fill, .Fixed(64.0), st.txt_page)
+            v.text_box("dsub", subtitle, .Fill, .Fixed(46.0), st.txt_muted16)
+            if !description.is_empty() {
+                v.text_box("ddesc", description, .Fill, .Fixed(64.0), st.txt_muted14)
+            }
+            if playable.is_empty() {
+                v.text_box("dunavailable", "Tidak ada item yang dapat diputar di halaman ini.", .Fill, .Fixed(44.0), st.txt_muted14)
+            } else {
+                v.row("dactions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.button_box("dplay", "Putar", .Fixed(112.0), .Fixed(46.0), st.btn_red, Msg.SearchTabPicked("__detail:play_all"))
+                    v.button_box("dshuffle", "Acak", .Fixed(108.0), .Fixed(46.0), st.btn_ghost, Msg.SearchTabPicked("__detail:shuffle"))
+                }
+            }
+            v.text_box("dcaps", "Simpan dan bagikan belum tersedia di desktop.", .Fill, .Fixed(40.0), st.txt_muted13)
+        }
+        v.col("detailright", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            v.row("detailhead", ui.Box { align: .Center }) { mut v =>
+                v.text_box("dt", list_title, .Fill, .Fixed(30.0), st.txt_section24)
+                v.text_box("dm", "${tracks.len()} lagu", .Fixed(180.0), .Fixed(20.0), st.txt_muted14)
+            }
+            if tracks.is_empty() {
+                bw_empty(mut v, st, "Belum ada lagu", "Data untuk halaman ini belum tersedia.")
+            } else {
+                for i in 0..tracks.len() {
+                    let track = match tracks.get_cloned(i) {
+                        .Some(x) => x,
+                        .None => continue,
+                    }
+                    if album_mode && track.disc_no > 0u64 {
+                        let prev_disc = if i == 0u64 {
+                            0u64
+                        } else {
+                            match tracks.get_cloned(i - 1u64) {
+                                .Some(prev) => prev.disc_no,
+                                .None => 0u64,
+                            }
+                        }
+                        if track.disc_no != prev_disc {
+                            v.text_box("disc${i}", "Disc ${track.disc_no}", .Fill, .Fixed(24.0), st.txt_section18)
+                        }
+                    }
+                    let row = detail_row_target(s, i, track.clone())
+                    let current = home_media_is_current(s, detail_track_media(track.clone()))
+                    bw_detail_track_row(mut v, st, row, track, i, album_mode, current)
+                }
+            }
+        }
+    }
+}

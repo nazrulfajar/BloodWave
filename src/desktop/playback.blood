@@ -109,9 +109,10 @@ fn open_device(mut s: State) -> bool needs { bloodwave.audioengine.BwAudio } {
     true
 }
 
-fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioengine.BwAudio } {
+fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
     if open_device(mut s) {
         s.player.playing = true
+        let _recorded = record_play_start(mut s)
         cmds.after(std.time.millis(1), .Tick(s.generation))
         s.status = "Playing"
     } else {
@@ -119,7 +120,7 @@ fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioe
     }
 }
 
-fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
     if s.player.current_entry().is_none() {
         s.status = "End of queue"
         return
@@ -148,7 +149,7 @@ fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, http.C
     }
 }
 
-fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
+fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
     if s.phase == .Webm {
         let chunk = try { bloodwave.stream.download_chunk(s.dl_url, s.dl_buf.len(), s.dl_total)? } catch { e => .None }
         match chunk {
@@ -200,7 +201,7 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client, blood
     }
 }
 
-fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: Option<bloodwave.audiofile.PcmSource>) needs { bloodwave.audioengine.BwAudio } {
+fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: Option<bloodwave.audiofile.PcmSource>) needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
     match pcm {
         .Some(src) => {
             s.pcm = src
@@ -309,7 +310,7 @@ fn apply_seek_to(mut s: State, target_ms: u64) {
     s.player.position_ms = s.segment_start_ms + ((pos / fb) * 1000) / rate
 }
 
-fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { bloodwave.audioengine.BwAudio } {
+fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
     if s.player.current_entry().is_none() {
         return
     }

@@ -1,0 +1,606 @@
+namespace bloodwave
+
+fn home_media_token(media: bloodwave.media.MediaRef) -> u64 {
+    let key = bloodwave.media.media_key(media)
+    let h = 1469598103934665u64
+    let mod = 10000000000000000u64
+    for i in 0..key.len() {
+        h = (h * 131u64 + key.byte(i).to_u64() + 1u64) % mod
+    }
+    if h == 0u64 { 1u64 } else { h }
+}
+
+fn home_target_revision(s: State) -> u64 {
+    s.home_revision + s.player.revision + s.search_revision
+}
+
+fn history_entry_for_record(s: State, entry: bloodwave.media.QueueEntry) -> bloodwave.media.QueueEntry {
+    let key = bloodwave.media.media_key(entry.media.clone())
+    let collides = false
+    let max_id = 0u64
+    for i in 0..s.play_history.entries.len() {
+        match s.play_history.entries.get_cloned(i) {
+            .Some(existing) => {
+                if existing.entry_id > max_id {
+                    max_id = existing.entry_id
+                }
+                if existing.entry_id == entry.entry_id && bloodwave.media.media_key(existing.media) != key {
+                    collides = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if collides {
+        let out = entry.clone()
+        out.entry_id = if max_id >= std.u64.MAX - 1u64 { 1u64 } else { max_id + 1u64 }
+        out
+    } else {
+        entry
+    }
+}
+
+fn record_current_play(mut s: State) -> bool {
+    if !s.player.playing {
+        return false
+    }
+    let entry = match s.player.current_entry() {
+        .Some(e) => e,
+        .None => return false,
+    }
+    let record_entry = history_entry_for_record(s, entry)
+    if !s.play_history.record(record_entry) {
+        return false
+    }
+    s.home_revision += 1
+    s.set_save_history = !s.play_history.paused
+    true
+}
+
+fn record_play_start(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !record_current_play(mut s) {
+        return false
+    }
+    let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    true
+}
+
+fn set_play_history_paused(mut s: State, paused: bool) -> bool {
+    s.play_history.set_paused(paused)
+    s.set_save_history = !paused
+    s.home_revision += 1
+    true
+}
+
+fn toggle_play_history_paused(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let next = !s.play_history.paused
+    let _changed = set_play_history_paused(mut s, next)
+    let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    next
+}
+
+fn clear_play_history_only(mut s: State) -> bool {
+    if s.play_history.is_empty() {
+        return false
+    }
+    s.play_history.clear()
+    s.home_revision += 1
+    true
+}
+
+fn clear_play_history(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !clear_play_history_only(mut s) {
+        return false
+    }
+    let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    true
+}
+
+fn remove_play_history_entry_only(mut s: State, entry_id: u64) -> bool {
+    if !s.play_history.remove_entry(entry_id) {
+        return false
+    }
+    s.home_revision += 1
+    true
+}
+
+fn remove_play_history_entry(mut s: State, entry_id: u64) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !remove_play_history_entry_only(mut s, entry_id) {
+        return false
+    }
+    let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    true
+}
+
+fn home_quick_source_kind(s: State) -> str {
+    if !s.player.entries.is_empty() {
+        "queue"
+    } else if !s.search_results.is_empty() {
+        "search"
+    } else {
+        ""
+    }
+}
+
+fn home_filter_options(kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if kind == "queue" {
+        out.push("Semua")
+        out.push("Lokal")
+        out.push("YouTube Music")
+    } else if kind == "search" {
+        out.push("Semua")
+        out.push("Lagu")
+        out.push("Album")
+        out.push("Artis")
+    }
+    out
+}
+
+fn home_effective_filter(s: State, kind: str) -> str {
+    let options = home_filter_options(kind)
+    for i in 0..options.len() {
+        match options.get_cloned(i) {
+            .Some(label) => if s.mood == label {
+                return label
+            },
+            .None => {}
+        }
+    }
+    "Semua"
+}
+
+fn home_quick_source_label(kind: str) -> str {
+    if kind == "queue" {
+        "Antrean saat ini"
+    } else if kind == "search" {
+        "youtube_music"
+    } else {
+        ""
+    }
+}
+
+fn home_catalog_has(items: Vec<bloodwave.media.CatalogItem>, media: bloodwave.media.MediaRef) -> bool {
+    let wanted = bloodwave.media.media_key(media)
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => if bloodwave.media.media_key(item.media) == wanted {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn home_quick_items(s: State, kind: str, filter: str) -> Vec<bloodwave.media.CatalogItem> {
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    if kind == "queue" {
+        for i in 0..s.player.entries.len() {
+            match s.player.entries.get_cloned(i) {
+                .Some(entry) => {
+                    let keep = if filter == "Lokal" {
+                        entry.media.source == "local"
+                    } else if filter == "YouTube Music" {
+                        entry.media.source == "youtube_music"
+                    } else {
+                        true
+                    }
+                    if keep && !home_catalog_has(out.clone(), entry.media.clone()) {
+                        out.push(bloodwave.media.CatalogItem { media: entry.media.clone(), track: entry.track.clone() })
+                    }
+                }
+                .None => {}
+            }
+        }
+    } else if kind == "search" {
+        for i in 0..s.search_results.len() {
+            match s.search_results.get_cloned(i) {
+                .Some(track) => {
+                    let keep = if filter == "Album" {
+                        !track.album.trim().is_empty()
+                    } else if filter == "Artis" {
+                        !track.artist.trim().is_empty()
+                    } else if filter == "Lagu" {
+                        track.kind != "video"
+                    } else {
+                        true
+                    }
+                    let media = bloodwave.media.media_for_track(track.clone())
+                    if keep && !home_catalog_has(out.clone(), media.clone()) {
+                        out.push(bloodwave.media.CatalogItem { media: media.clone(), track: track.clone() })
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    out
+}
+
+fn home_quick_section(s: State) -> bloodwave.home.HomeSection {
+    let kind = home_quick_source_kind(s)
+    if kind.is_empty() {
+        return bloodwave.home.HomeSection.quick_picks("", "", [], "")
+    }
+    let filter = home_effective_filter(s, kind)
+    let all = home_quick_items(s, kind, filter)
+    let items: Vec<bloodwave.media.CatalogItem> = []
+    let limit = if s.home_quick_limit == 0u64 { 1u64 } else { s.home_quick_limit }
+    for i in 0..all.len() {
+        if i >= limit {
+            break
+        }
+        match all.get_cloned(i) {
+            .Some(item) => items.push(item),
+            .None => {}
+        }
+    }
+    let cursor = if all.len() > limit { "more" } else { "" }
+    bloodwave.home.HomeSection.quick_picks(home_quick_source_label(kind), filter, items, cursor)
+}
+
+fn home_history_section(s: State) -> bloodwave.home.HomeSection {
+    let limit = if s.home_history_limit == 0u64 { 1u64 } else { s.home_history_limit }
+    bloodwave.home.HomeSection.from_history_limit(s.play_history.clone(), limit)
+}
+
+fn desktop_home_sections(s: State) -> Vec<bloodwave.home.HomeSection> {
+    let sections: Vec<bloodwave.home.HomeSection> = []
+    sections.push(home_history_section(s))
+    sections.push(home_quick_section(s))
+    sections
+}
+
+fn desktop_home_is_new_user(s: State) -> bool {
+    bloodwave.home.home_is_new_user(desktop_home_sections(s))
+}
+
+fn home_history_row(s: State, index: u64) -> RowTarget {
+    let entry_id = match s.play_history.entries.get_cloned(index) {
+        .Some(entry) => entry.entry_id,
+        .None => 0,
+    }
+    RowTarget { list_id: HOME_HISTORY_LIST_ID, revision: home_target_revision(s), entry_id: entry_id, index: index }
+}
+
+fn home_quick_row(s: State, index: u64, media: bloodwave.media.MediaRef) -> RowTarget {
+    RowTarget { list_id: HOME_QUICK_LIST_ID, revision: home_target_revision(s), entry_id: home_media_token(media), index: index }
+}
+
+fn validate_home_history_target(s: State, t: RowTarget) -> bool {
+    if t.list_id != HOME_HISTORY_LIST_ID || t.revision != home_target_revision(s) || t.entry_id == 0u64 {
+        return false
+    }
+    let section = home_history_section(s)
+    if t.index >= section.items.len() || t.index >= s.play_history.entries.len() {
+        return false
+    }
+    let entry = match s.play_history.entries.get_cloned(t.index) {
+        .Some(e) => e,
+        .None => return false,
+    }
+    if entry.entry_id != t.entry_id {
+        return false
+    }
+    match section.items.get_cloned(t.index) {
+        .Some(item) => bloodwave.media.media_key(item.media) == bloodwave.media.media_key(entry.media),
+        .None => false,
+    }
+}
+
+fn validate_home_quick_target(s: State, t: RowTarget) -> bool {
+    if t.list_id != HOME_QUICK_LIST_ID || t.revision != home_target_revision(s) {
+        return false
+    }
+    let section = home_quick_section(s)
+    if t.index >= section.items.len() {
+        return false
+    }
+    match section.items.get_cloned(t.index) {
+        .Some(item) => t.entry_id != 0u64 && home_media_token(item.media) == t.entry_id,
+        .None => false,
+    }
+}
+
+fn resolved_home_track(s: State, t: RowTarget) -> Option<bloodwave.track.Track> {
+    if validate_home_history_target(s, t) {
+        let section = home_history_section(s)
+        return match section.items.get_cloned(t.index) {
+            .Some(item) => .Some(item.track),
+            .None => .None,
+        }
+    }
+    if validate_home_quick_target(s, t) {
+        let section = home_quick_section(s)
+        return match section.items.get_cloned(t.index) {
+            .Some(item) => .Some(item.track),
+            .None => .None,
+        }
+    }
+    .None
+}
+
+fn prepare_home_history_play(mut s: State, t: RowTarget) -> bool {
+    if !validate_home_history_target(s, t) {
+        return false
+    }
+    let tracks: Vec<bloodwave.track.Track> = []
+    for i in 0..s.play_history.entries.len() {
+        match s.play_history.entries.get_cloned(i) {
+            .Some(entry) => tracks.push(entry.track),
+            .None => {}
+        }
+    }
+    if t.index >= tracks.len() {
+        return false
+    }
+    let chosen = match tracks.get_cloned(t.index) {
+        .Some(track) => track,
+        .None => return false,
+    }
+    if !desktop_track_available(chosen) {
+        s.status = "Item riwayat tidak tersedia untuk diputar."
+        return false
+    }
+    s.player.play_context(tracks, t.index, "history")
+}
+
+fn prepare_home_quick_play(mut s: State, t: RowTarget) -> bool {
+    if !validate_home_quick_target(s, t) {
+        return false
+    }
+    let section = home_quick_section(s)
+    let item = match section.items.get_cloned(t.index) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    if !desktop_track_available(item.track.clone()) {
+        s.status = "Item pilihan cepat tidak tersedia untuk diputar."
+        return false
+    }
+    let kind = home_quick_source_kind(s)
+    if kind == "queue" {
+        let wanted = bloodwave.media.media_key(item.media.clone())
+        for i in 0..s.player.entries.len() {
+            match s.player.entries.get_cloned(i) {
+                .Some(entry) => if bloodwave.media.media_key(entry.media) == wanted {
+                    if s.player.select(entry.entry_id) {
+                        return true
+                    }
+                },
+                .None => {}
+            }
+        }
+    }
+    let tracks: Vec<bloodwave.track.Track> = []
+    for i in 0..section.items.len() {
+        match section.items.get_cloned(i) {
+            .Some(x) => tracks.push(x.track),
+            .None => {}
+        }
+    }
+    if t.index >= tracks.len() {
+        return false
+    }
+    s.player.play_context(tracks, t.index, "home")
+}
+
+fn pick_home_row(mut s: State, t: RowTarget) -> bool {
+    if t.list_id == HOME_HISTORY_LIST_ID {
+        prepare_home_history_play(mut s, t)
+    } else if t.list_id == HOME_QUICK_LIST_ID {
+        prepare_home_quick_play(mut s, t)
+    } else {
+        false
+    }
+}
+
+fn home_more_history(mut s: State) -> bool {
+    if s.home_history_limit >= bloodwave.home.PLAY_HISTORY_LIMIT {
+        return false
+    }
+    s.home_history_limit += 12u64
+    if s.home_history_limit > bloodwave.home.PLAY_HISTORY_LIMIT {
+        s.home_history_limit = bloodwave.home.PLAY_HISTORY_LIMIT
+    }
+    s.home_revision += 1
+    true
+}
+
+fn home_more_quick(mut s: State) -> bool {
+    if s.home_quick_limit >= bloodwave.home.PLAY_HISTORY_LIMIT {
+        return false
+    }
+    s.home_quick_limit += 12u64
+    if s.home_quick_limit > bloodwave.home.PLAY_HISTORY_LIMIT {
+        s.home_quick_limit = bloodwave.home.PLAY_HISTORY_LIMIT
+    }
+    s.home_revision += 1
+    true
+}
+
+fn handle_home_command(mut s: State, cmd: str) -> Option<bool> needs { std.sys.Env, std.sys.Fs } {
+    if !cmd.starts_with("__home:") {
+        return .None
+    }
+    if cmd == "__home:more_history" {
+        let _more = home_more_history(mut s)
+    } else if cmd == "__home:more_quick" {
+        let _more = home_more_quick(mut s)
+    } else if cmd == "__home:pause" {
+        let _paused = toggle_play_history_paused(mut s)
+    } else if cmd == "__home:clear" {
+        let _cleared = clear_play_history(mut s)
+    }
+    .Some(true)
+}
+
+fn home_filter_width(label: str) -> f32 {
+    let w = 58.0 + label.len().to_f32() * 8.0
+    if w < 86.0 { 86.0 } else if w > 176.0 { 176.0 } else { w }
+}
+
+fn home_media_is_current(s: State, media: bloodwave.media.MediaRef) -> bool {
+    match s.player.current_entry() {
+        .Some(entry) => bloodwave.media.media_key(entry.media) == bloodwave.media.media_key(media),
+        .None => false,
+    }
+}
+
+fn bw_home_filter_row(s: State, mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    let kind = home_quick_source_kind(s)
+    let filters = home_filter_options(kind)
+    if filters.is_empty() {
+        return
+    }
+    let active = home_effective_filter(s, kind)
+    let widths: Vec<f32> = []
+    for i in 0..filters.len() {
+        match filters.get_cloned(i) {
+            .Some(label) => widths.push(home_filter_width(label)),
+            .None => {}
+        }
+    }
+    v.col("moods", ui.Box { gap: 8.0 }) { mut v =>
+        let start = 0u64
+        while start < filters.len() {
+            let stop = bloodwave.layout.row_end(widths.clone(), start, width, 10.0)
+            v.row_ix(start, ui.Box { h: .Fixed(48.0), gap: 10.0, align: .Center }) { mut v =>
+                for j in start..stop {
+                    let label = match filters.get_cloned(j) {
+                        .Some(x) => x,
+                        .None => "",
+                    }
+                    let w = match widths.get_cloned(j) {
+                        .Some(x) => x,
+                        .None => 86.0,
+                    }
+                    bw_filter_chip(mut v, "hf${j}", label.clone(), w, active == label, .None, st, Msg.MoodPicked(label))
+                }
+            }
+            start = stop
+        }
+    }
+}
+
+fn bw_home_history(mut v: ui.View<Msg>, st: DesignStyles, s: State, hist: bloodwave.home.HomeSection, width: f32) {
+    if hist.is_empty() {
+        return
+    }
+    let section = if width < 480.0 { st.txt_section24 } else { st.txt_section }
+    let action_w = if width < 480.0 { 98.0 } else { 122.0 }
+    let cards = bw_card_grid(width)
+    v.row("listenhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
+        v.text_box("lt", hist.title.clone(), .Fill, .Fixed(30.0), section)
+        v.describe_heading()
+        v.button_box("histpause", if s.play_history.paused { "Lanjutkan riwayat" } else { "Jeda riwayat" }, .Fixed(158.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:pause"))
+        v.spacer("hgap", .Fixed(8.0), .Fixed(1.0))
+        v.button_box("histclear", "Kosongkan", .Fixed(104.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:clear"))
+        v.spacer("hgap2", .Fixed(8.0), .Fixed(1.0))
+        bw_link_action(mut v, "lqueue", "Antrean", action_w, st, Msg.ToggleQueue)
+    }
+    v.spacer("histsgap", .Fill, .Fixed(2.0))
+    let sub = if s.play_history.paused { "Perekaman riwayat dijeda" } else { "Riwayat putar BloodWave" }
+    v.text_box("histsub", "${hist.source_text()}  ·  ${sub}", .Fill, .Fixed(18.0), st.txt_muted14)
+    v.spacer("histgap", .Fill, .Fixed(8.0))
+    let count = hist.items.len()
+    let cols = cards.columns
+    let rows = (count + cols - 1u64) / cols
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { gap: cards.gap }) { mut v =>
+            for c in 0..cols {
+                let idx = r * cols + c
+                if idx < count {
+                    match hist.items.get_cloned(idx) {
+                        .Some(item) => {
+                            let row = home_history_row(s, idx)
+                            bw_track_card(mut v, st, row, item.track.clone(), item.track.artist.clone(), cards.item_width, home_media_is_current(s, item.media.clone()))
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        v.spacer("histr${r}", .Fill, .Fixed(14.0))
+    }
+    if hist.has_more {
+        v.button_box("histmore", "Muat lebih banyak", .Fixed(186.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:more_history"))
+        v.spacer("histmoregap", .Fill, .Fixed(10.0))
+    }
+}
+
+fn bw_home_quick(mut v: ui.View<Msg>, st: DesignStyles, s: State, quick: bloodwave.home.HomeSection, width: f32) {
+    if quick.is_empty() {
+        return
+    }
+    let section = if width < 480.0 { st.txt_section24 } else { st.txt_section }
+    let action_w = if width < 480.0 { 98.0 } else { 122.0 }
+    let grid = bw_quick_grid(width)
+    v.row("quickhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
+        v.text_box("qt", quick.title.clone(), .Fill, .Fixed(30.0), section)
+        v.describe_heading()
+        v.text_box("qsource", "${quick.source_text()}  ·  ${quick.filter_text()}", .Fixed(280.0), .Fixed(18.0), st.txt_muted14)
+        v.spacer("qsgap", .Fixed(10.0), .Fixed(1.0))
+        bw_link_action(mut v, "qsearch", "Cari lagu", action_w, st, Msg.Navigate(Page.SearchPage))
+    }
+    v.spacer("qgaphead", .Fill, .Fixed(6.0))
+    let count = quick.items.len()
+    let total_cols = (count + 2u64) / 3u64
+    let cols = grid.columns
+    let blocks = (total_cols + cols - 1u64) / cols
+    for b in 0..blocks {
+        v.row_ix(b, ui.Box { gap: grid.gap }) { mut v =>
+            for c in 0..cols {
+                let col_idx = b * cols + c
+                if col_idx < total_cols {
+                    v.col_ix(col_idx, ui.Box { w: .Fixed(grid.item_width), gap: 4.0 }) { mut v =>
+                        for k in 0..3u64 {
+                            let idx = col_idx * 3u64 + k
+                            if idx < count {
+                                match quick.items.get_cloned(idx) {
+                                    .Some(item) => {
+                                        let row = home_quick_row(s, idx, item.media.clone())
+                                        bw_quick_row(mut v, st, row, item.track.clone(), home_media_is_current(s, item.media.clone()))
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.spacer("qblock${b}", .Fill, .Fixed(12.0))
+    }
+    if quick.has_more {
+        v.button_box("quickmore", "Muat lebih banyak", .Fixed(186.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:more_quick"))
+        v.spacer("quickmoregap", .Fill, .Fixed(10.0))
+    }
+}
+
+fn bw_desktop_home(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let queue_width = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
+    let width = v.width() - SIDEBAR_WIDTH - 2.0 * PAGE_MARGIN - queue_width
+    let hist = home_history_section(s)
+    let quick = home_quick_section(s)
+    v.col("home", ui.Box { gap: 0.0 }) { mut v =>
+        bw_home_filter_row(s, mut v, st, width)
+        if !home_filter_options(home_quick_source_kind(s)).is_empty() {
+            v.spacer("filtersgap", .Fill, .Fixed(18.0))
+        }
+        if desktop_home_is_new_user(s) {
+            bw_empty(mut v, st, "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.")
+        } else {
+            if !hist.is_empty() {
+                bw_home_history(mut v, st, s, hist.clone(), width)
+            }
+            if !quick.is_empty() {
+                if !hist.is_empty() {
+                    v.spacer("sectionsgap", .Fill, .Fixed(22.0))
+                }
+                bw_home_quick(mut v, st, s, quick.clone(), width)
+            }
+        }
+    }
+}

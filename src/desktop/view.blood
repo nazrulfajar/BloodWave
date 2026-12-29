@@ -38,6 +38,18 @@ struct State {
     queue_open: bool = false
     mood: str = "Semua"
     search_tab: str = "Semua"
+    play_history: bloodwave.home.PlayHistory,
+    home_revision: u64 = 0,
+    home_history_limit: u64 = 12,
+    home_quick_limit: u64 = 12,
+    page_scroll: u64 = 0,
+    back_stack: bloodwave.home.BackStack,
+    detail: Option<bloodwave.home.DetailKey> = .None,
+    detail_revision: u64 = 0,
+    artist_details: Vec<ArtistDetailRecord> = [],
+    album_details: Vec<AlbumDetailRecord> = [],
+    playlist_details: Vec<PlaylistDetailRecord> = [],
+    track_details: Vec<bloodwave.track.Track> = [],
     set_autoplay: bool = true
     set_volume: bool = true
     set_transition: bool = false
@@ -78,6 +90,8 @@ fn initial_state() -> State {
         prev_page: .Home,
         queue_open: false,
         mood: "Semua",
+        play_history: bloodwave.home.PlayHistory.new("guest"),
+        back_stack: bloodwave.home.BackStack.new(),
         search_tab: "Semua",
         set_autoplay: true,
         set_volume: true,
@@ -153,6 +167,9 @@ const ARTIST_LIST_ID: u64 = 7
 const ALBUM_LIST_ID: u64 = 8
 const PLAYLIST_LIST_ID: u64 = 9
 const RECAP_LIST_ID: u64 = 10
+const HOME_HISTORY_LIST_ID: u64 = 11
+const HOME_QUICK_LIST_ID: u64 = 12
+const DETAIL_ITEMS_LIST_ID: u64 = 13
 
 fn state_tracks(s: State) -> Vec<bloodwave.track.Track> {
     let out: Vec<bloodwave.track.Track> = []

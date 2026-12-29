@@ -524,6 +524,236 @@ public final class PlaybackTest extends Instrumentation {
         marker.delete();
     }
 
+    private static PlayerActivity.HistoryItem historyItem(long entryId, String mediaId, String title) {
+        return new PlayerActivity.HistoryItem(entryId, new PlayerActivity.MediaRef("youtube_music", "track", mediaId),
+            "search", mediaId, title, "Artis", "Album", 185000, "", "", 0, 0, "");
+    }
+
+    private static void checkPlayHistory(Context context) throws Exception {
+        PlayerActivity.PlayHistory history = new PlayerActivity.PlayHistory();
+        history.profile = "f06-history";
+        PlayerActivity.addPlayHistory(history, historyItem(5, "vid-a", "Lagu A"));
+        PlayerActivity.addPlayHistory(history, historyItem(6, "vid-b", "Lagu B"));
+        if (history.entries.size() != 2 || !"vid-b".equals(history.entries.get(0).media.id)) {
+            throw new AssertionError("history newest first");
+        }
+        PlayerActivity.addPlayHistory(history, historyItem(9, "vid-a", "Lagu A"));
+        if (history.entries.size() != 2 || history.entries.get(0).entryId != 9L
+                || !"vid-a".equals(history.entries.get(0).media.id)) {
+            throw new AssertionError("history media dedupe");
+        }
+        PlayerActivity.HistoryItem sameEntry = new PlayerActivity.HistoryItem(9,
+            new PlayerActivity.MediaRef("youtube_music", "track", "vid-c"), "queue", "vid-c", "Lagu C", "Artis", "",
+            1000, "", "", 0, 0, "");
+        PlayerActivity.addPlayHistory(history, sameEntry);
+        if (history.entries.size() != 2 || !"vid-c".equals(history.entries.get(0).media.id)
+                || !"vid-b".equals(history.entries.get(1).media.id)) {
+            throw new AssertionError("history entry dedupe");
+        }
+        if (!PlayerActivity.removePlayHistory(history, 9, "") || history.entries.size() != 1
+                || !"vid-b".equals(history.entries.get(0).media.id)) {
+            throw new AssertionError("history remove");
+        }
+        for (int i = 0; i < 105; i++) {
+            PlayerActivity.addPlayHistory(history, new PlayerActivity.HistoryItem(100 + i,
+                new PlayerActivity.MediaRef("youtube_music", "track", "bulk-" + i), "search", "bulk-" + i,
+                "Sore \u2603 " + i, "Artis", "Album", 1000, "", "", 0, 0, ""));
+        }
+        if (history.entries.size() != 100 || history.entries.get(0).entryId != 204L
+                || history.entries.get(99).entryId != 105L) {
+            throw new AssertionError("history limit: " + history.entries.size());
+        }
+        history.paused = true;
+        String encoded = PlayerActivity.encodePlayHistory(history, "f06-history");
+        PlayerActivity.PlayHistory parsed = PlayerActivity.parsePlayHistory(encoded);
+        if (parsed == null || !parsed.paused || parsed.entries.size() != 100
+                || !"f06-history".equals(parsed.profile)
+                || parsed.entries.get(0).entryId != 204L
+                || !"Sore \u2603 104".equals(parsed.entries.get(0).title)) {
+            throw new AssertionError("history encode roundtrip");
+        }
+        if (PlayerActivity.parsePlayHistory("{bad") != null
+                || PlayerActivity.parsePlayHistory("") != null
+                || PlayerActivity.parsePlayHistory(new JSONObject(encoded).put("version", 2).toString()) != null
+                || PlayerActivity.parsePlayHistory(new JSONObject(encoded).put("paused", "yes").toString()) != null
+                || PlayerActivity.parsePlayHistory(new JSONObject(encoded).put("profile", "").toString()) != null) {
+            throw new AssertionError("history invalid accepted");
+        }
+        JSONObject duplicate = new JSONObject(encoded);
+        JSONArray duplicateEntries = duplicate.getJSONArray("entries");
+        duplicateEntries.put(duplicateEntries.getJSONObject(0));
+        if (PlayerActivity.parsePlayHistory(duplicate.toString()) != null) {
+            throw new AssertionError("history duplicate accepted");
+        }
+        JSONObject badMedia = new JSONObject(encoded);
+        badMedia.getJSONArray("entries").getJSONObject(0).getJSONObject("media").put("source", "local").put("kind", "track");
+        if (PlayerActivity.parsePlayHistory(badMedia.toString()) != null) {
+            throw new AssertionError("history bad media accepted");
+        }
+        JSONObject badTrack = new JSONObject(encoded);
+        badTrack.getJSONArray("entries").getJSONObject(0).getJSONObject("track").put("duration_ms", -1);
+        if (PlayerActivity.parsePlayHistory(badTrack.toString()) != null) {
+            throw new AssertionError("history bad track accepted");
+        }
+        String profile = "f06-history-file";
+        PlayerActivity.deletePlayHistoryFile(context, profile);
+        PlayerActivity.PlayHistory stored = new PlayerActivity.PlayHistory();
+        stored.profile = profile;
+        stored.paused = true;
+        PlayerActivity.addPlayHistory(stored, new PlayerActivity.HistoryItem(3,
+            new PlayerActivity.MediaRef("local", "file", "content://bloodwave/tone"), "local", "",
+            "Tone", "", "", 0, "", "", 0, 0, ""));
+        PlayerActivity.addPlayHistory(stored, historyItem(4, "vid-x", "Sore \u2603 \u65e5\u672c"));
+        File file = PlayerActivity.playHistoryFile(context, profile);
+        if (!file.getPath().startsWith(context.getFilesDir().getPath())) {
+            throw new AssertionError("history path: " + file);
+        }
+        if (!PlayerActivity.savePlayHistory(context, profile, stored) || !file.isFile()) {
+            throw new AssertionError("history save");
+        }
+        PlayerActivity.PlayHistory loaded = PlayerActivity.loadPlayHistory(context, profile);
+        if (!loaded.paused || loaded.entries.size() != 2 || loaded.entries.get(0).entryId != 4L
+                || !"Sore \u2603 \u65e5\u672c".equals(loaded.entries.get(0).title)
+                || !"local".equals(loaded.entries.get(1).media.source)) {
+            throw new AssertionError("history load");
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write("{corrupt".getBytes(StandardCharsets.UTF_8));
+        }
+        PlayerActivity.PlayHistory reset = PlayerActivity.loadPlayHistory(context, profile);
+        if (!reset.entries.isEmpty() || reset.paused || file.exists()) {
+            throw new AssertionError("history corrupt not reset");
+        }
+        File marker = new File(context.getCacheDir(), "history-play-original.wav");
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write("keep".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.savePlayHistory(context, profile, stored)
+                || !PlayerActivity.clearProfileData(context, profile)
+                || file.exists() || !marker.isFile()) {
+            throw new AssertionError("history clear profile");
+        }
+        marker.delete();
+    }
+
+    private static void checkHomeAndDetails(Context context) throws Exception {
+        if (!"Jazz malam".equals(PlayerActivity.homeMoodLabel(3))
+                || !"Indie lokal".equals(PlayerActivity.homeMoodLabel(99))) {
+            throw new AssertionError("home mood labels");
+        }
+        ArrayList<PlayerActivity.Song> quick = new ArrayList<>();
+        quick.add(new PlayerActivity.Song("Jazz Malam", "Artis", "Album", 1000, "a", null, 1, "search"));
+        quick.add(new PlayerActivity.Song("Senja Akustik", "Artis", "Album", 1000, "b", null, 2, "search"));
+        quick.add(new PlayerActivity.Song("Lagu Lain", "Artis", "Album", 1000, "c", null, 3, "search"));
+        if (PlayerActivity.filterHomeQuickPicks(quick, 0).size() != 3
+                || PlayerActivity.filterHomeQuickPicks(quick, 1).size() != 1
+                || !"Senja Akustik".equals(PlayerActivity.filterHomeQuickPicks(quick, 1).get(0).name)
+                || PlayerActivity.filterHomeQuickPicks(quick, 3).size() != 1
+                || !"Jazz Malam".equals(PlayerActivity.filterHomeQuickPicks(quick, 3).get(0).name)
+                || !PlayerActivity.filterHomeQuickPicks(new ArrayList<>(), 0).isEmpty()) {
+            throw new AssertionError("home quick filter");
+        }
+        PlayerActivity.MediaRef artistOne = new PlayerActivity.MediaRef("youtube_music", "artist", "UC1");
+        PlayerActivity.MediaRef artistTwo = new PlayerActivity.MediaRef("youtube_music", "artist", "UC2");
+        PlayerActivity.MediaRef albumOne = new PlayerActivity.MediaRef("youtube_music", "album", "AL1");
+        if (artistOne.equals(artistTwo) || artistOne.key().equals(artistTwo.key())) {
+            throw new AssertionError("media identity");
+        }
+        ArrayList<PlayerActivity.Song> universe = new ArrayList<>();
+        universe.add(new PlayerActivity.Song("Satu", "Sama", "Album Satu", 1000, "v1", null, 1, "search", "UC1", "AL1", 1, 2, "song"));
+        universe.add(new PlayerActivity.Song("Dua", "Sama", "Album Dua", 1000, "v2", null, 2, "search", "UC2", "AL2", 1, 1, "song"));
+        universe.add(new PlayerActivity.Song("Tiga", "Sama", "Album Dua", 1000, "v3", null, 3, "search", "UC2", "AL2", 2, 1, "song"));
+        ArrayList<PlayerActivity.Song> firstArtist = PlayerActivity.tracksForDetail(universe, artistOne);
+        ArrayList<PlayerActivity.Song> secondArtist = PlayerActivity.tracksForDetail(universe, artistTwo);
+        if (firstArtist.size() != 1 || !"Satu".equals(firstArtist.get(0).name)
+                || secondArtist.size() != 2 || !"Dua".equals(secondArtist.get(0).name)
+                || !"Tiga".equals(secondArtist.get(1).name)) {
+            throw new AssertionError("detail artist identity");
+        }
+        universe.add(new PlayerActivity.Song("Disc 2 Track 1", "Sama", "Album Satu", 1000, "v4", null, 4, "search", "UC1", "AL1", 2, 1, "song"));
+        universe.add(new PlayerActivity.Song("Disc 1 Track 2", "Sama", "Album Satu", 1000, "v5", null, 5, "search", "UC1", "AL1", 1, 2, "song"));
+        universe.add(new PlayerActivity.Song("Disc 1 Track 1", "Sama", "Album Satu", 1000, "v6", null, 6, "search", "UC1", "AL1", 1, 1, "song"));
+        ArrayList<PlayerActivity.Song> album = PlayerActivity.tracksForDetail(universe, albumOne);
+        if (album.size() != 4 || !"Disc 1 Track 1".equals(album.get(0).name)
+                || !"Satu".equals(album.get(1).name)
+                || !"Disc 1 Track 2".equals(album.get(2).name)
+                || !"Disc 2 Track 1".equals(album.get(3).name)) {
+            throw new AssertionError("album disc ordering");
+        }
+        PlayerActivity.Song legacy = new PlayerActivity.Song("Legacy", "A", "Album", 0, "v7", null, 7, "search");
+        if (legacy.discNo != 0 || legacy.trackNo != 0 || !legacy.kind.isEmpty()
+                || !PlayerActivity.mediaRefOf(legacy).equals(new PlayerActivity.MediaRef("youtube_music", "track", "v7"))) {
+            throw new AssertionError("track default fields");
+        }
+        JSONArray queue = new JSONArray();
+        JSONObject entry = snapshotEntry(5, "youtube_music", "track", "vid-meta", "search", "vid-meta",
+            "Metadata", "Sama", "Album Satu", 185000);
+        JSONObject track = entry.getJSONObject("track");
+        track.put("artist_id", "UC1").put("album_id", "AL1").put("disc_no", 2).put("track_no", 4).put("kind", "song");
+        queue.put(entry);
+        JSONObject snap = PlayerActivity.parseSnapshot(
+            snapshotJson("guest", queue, 0, "off", false, new long[]{5}, 22222, 0));
+        if (snap == null || snap.getJSONArray("queue").getJSONObject(0).getJSONObject("track").optLong("disc_no") != 2L
+                || snap.getJSONArray("queue").getJSONObject(0).getJSONObject("track").optLong("track_no") != 4L
+                || !"song".equals(snap.getJSONArray("queue").getJSONObject(0).getJSONObject("track").optString("kind"))) {
+            throw new AssertionError("snapshot optional metadata: " + snap);
+        }
+        if (PlayerActivity.parseSnapshot(PlayerActivity.encodeSnapshot(snap)) == null) {
+            throw new AssertionError("snapshot optional metadata roundtrip");
+        }
+        if (!"https://music.youtube.com/watch?v=abc".equals(PlayerActivity.shareText(
+                new PlayerActivity.MediaRef("youtube_music", "track", "abc"), "Lagu", null))
+                || !"https://music.youtube.com/playlist?list=PL1".equals(PlayerActivity.shareText(
+                new PlayerActivity.MediaRef("youtube_music", "playlist", "PL1"), "Playlist", null))
+                || PlayerActivity.shareText(new PlayerActivity.MediaRef("local", "file", "content://secret"), "Tone", null) != null
+                || PlayerActivity.shareText(new PlayerActivity.MediaRef("youtube_music", "album", "AL1"), "Album", null) != null
+                || PlayerActivity.shareText(new PlayerActivity.MediaRef("youtube_music", "artist", "UC1"), "Artis", null) != null) {
+            throw new AssertionError("share text contract");
+        }
+        ArrayList<PlayerActivity.Song> shareTracks = new ArrayList<>();
+        shareTracks.add(new PlayerActivity.Song("Lagu A", "Artis A", "", 0, "a", null, 1, "search"));
+        String localShare = PlayerActivity.shareText(new PlayerActivity.MediaRef("local", "playlist", "queue"), "Playlist", shareTracks);
+        if (localShare == null || !localShare.contains("Lagu A") || localShare.contains("content://")) {
+            throw new AssertionError("local playlist share");
+        }
+        String profile = "f06-detail-file";
+        PlayerActivity.deleteSavedDetailsFile(context, profile);
+        ArrayList<String> refs = new ArrayList<>();
+        refs.add(new PlayerActivity.MediaRef("youtube_music", "track", "vid-a").key());
+        refs.add(albumOne.key());
+        refs.add(new PlayerActivity.MediaRef("local", "file", "content://bloodwave/tone").key());
+        refs.add(refs.get(0));
+        ArrayList<String> decoded = PlayerActivity.parseSavedDetails(PlayerActivity.encodeSavedDetails(refs));
+        if (decoded.size() != 3 || !albumOne.key().equals(decoded.get(1))
+                || !"local:file:content://bloodwave/tone".equals(decoded.get(2))
+                || !PlayerActivity.parseSavedDetails("{bad").isEmpty()
+                || !PlayerActivity.parseSavedDetails("[\"nocolon\"]").isEmpty()) {
+            throw new AssertionError("saved details parse: " + decoded);
+        }
+        File savedFile = PlayerActivity.savedDetailsFile(context, profile);
+        if (!savedFile.getPath().startsWith(context.getFilesDir().getPath())
+                || !PlayerActivity.saveSavedDetails(context, profile, refs)
+                || !PlayerActivity.loadSavedDetails(context, profile).equals(decoded)) {
+            throw new AssertionError("saved details storage");
+        }
+        try (FileOutputStream out = new FileOutputStream(savedFile)) {
+            out.write("{corrupt".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.loadSavedDetails(context, profile).isEmpty() || savedFile.exists()) {
+            throw new AssertionError("saved details corrupt reset");
+        }
+        File marker = new File(context.getCacheDir(), "saved-original.wav");
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write("keep".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.saveSavedDetails(context, profile, refs)
+                || !PlayerActivity.clearProfileData(context, profile)
+                || savedFile.exists() || !marker.isFile()) {
+            throw new AssertionError("saved details clear profile");
+        }
+        marker.delete();
+    }
+
     @Override public void onStart() {
         File wav = new File(getTargetContext().getCacheDir(), "test tone.wav");
         Bundle result = new Bundle();
@@ -542,6 +772,8 @@ public final class PlaybackTest extends Instrumentation {
             checkSnapshotContract();
             checkSnapshotStorage(getTargetContext());
             checkSearchNavigation(getTargetContext());
+            checkPlayHistory(getTargetContext());
+            checkHomeAndDetails(getTargetContext());
             PlayerActivity app = (PlayerActivity)startActivitySync(
                 new Intent(getTargetContext(), PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             CountDownLatch rendered = new CountDownLatch(1);

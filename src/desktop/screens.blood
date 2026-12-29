@@ -83,7 +83,7 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                             if !tr.album.is_empty() && !bw_seen_before(s.search_results, i, 1) {
                                 shown = true
                                 v.row_ix(i, ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
-                                    v.on_click(Msg.Navigate(Page.Album))
+                                    v.on_click(detail_open_msg(album_key_for_track(s, tr.clone())))
                                     bw_cover(mut v, "cover", tr.album.clone(), 48.0, 28.0, st.cover_sm, st.letter_sm)
                                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                                         v.text_box("title", tr.album.clone(), .Fill, .Fixed(20.0), st.txt_card)
@@ -102,7 +102,7 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                             if !bw_seen_before(s.search_results, i, 0) {
                                 let tr = track_at(s.search_results, i)
                                 v.row_ix(i, ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
-                                    v.on_click(Msg.Navigate(Page.Artist))
+                                    v.on_click(detail_open_msg(artist_key_for_track(s, tr.clone())))
                                     bw_cover(mut v, "cover", tr.artist.clone(), 48.0, 28.0, st.cover_sm, st.letter_sm)
                                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                                         v.text_box("title", tr.artist.clone(), .Fill, .Fixed(20.0), st.txt_card)

@@ -1,0 +1,241 @@
+namespace bloodwave
+
+fn dtest_track(id: str, title: str, artist: str, album: str, duration: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track { video_id: id.clone(), title: title.clone(), artist: artist.clone(), album: album.clone(), duration_ms: duration }
+}
+
+fn dtest_disc_track(id: str, title: str, artist: str, album: str, disc: u64, no: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_ms: 1000,
+        disc_no: disc,
+        track_no: no,
+    }
+}
+
+test "desktop detail artists with same name and different ids stay separate" {
+    let s = initial_state()
+    let key1 = bloodwave.home.DetailKey.artist("UC1")
+    let key2 = bloodwave.home.DetailKey.artist("UC2")
+    assert !key1.same(key2)
+    let a = dtest_track("a", "A", "Maya", "One", 1000)
+    let b = dtest_track("b", "B", "Maya", "Two", 1000)
+    let c = dtest_track("c", "C", "Maya", "Two", 1000)
+    assert register_artist_detail(mut s, key1.clone(), "Maya", "Bio one", [a.clone()])
+    assert register_artist_detail(mut s, key2.clone(), "Maya", "Bio two", [b.clone(), c.clone()])
+    assert artist_key_for_track(s, a.clone()).same(key1)
+    assert artist_key_for_track(s, b.clone()).same(key2)
+    assert open_detail(mut s, key1.clone())
+    assert s.page == Page.Artist
+    assert detail_title(s, key1.clone()) == "Maya"
+    assert detail_description(s, key1.clone()) == "Bio one"
+    assert detail_tracks(s, key1.clone()).len() == 1
+    assert detail_tracks(s, key1.clone())[0].title == "A"
+    assert open_detail(mut s, key2.clone())
+    assert detail_description(s, key2.clone()) == "Bio two"
+    assert detail_tracks(s, key2.clone()).len() == 2
+    assert detail_tracks(s, key2.clone())[0].title == "B"
+    assert detail_tracks(s, key2.clone())[1].title == "C"
+    assert desktop_page_back(mut s)
+    match current_detail_key(s) {
+        .Some(key) => assert key.same(key1),
+        .None => assert false,
+    }
+    assert detail_tracks(s, key1.clone()).len() == 1
+}
+
+test "desktop detail album sorts discs and tracks and keeps playback on back" {
+    let s = initial_state()
+    let d2t2 = dtest_disc_track("d2t2", "D2T2", "Artist", "Multi", 2, 2)
+    let d1t2 = dtest_disc_track("d1t2", "D1T2", "Artist", "Multi", 1, 2)
+    let d2t1 = dtest_disc_track("d2t1", "D2T1", "Artist", "Multi", 2, 1)
+    let d1t1 = dtest_disc_track("d1t1", "D1T1", "Artist", "Multi", 1, 1)
+    let key = bloodwave.home.DetailKey.album("MPRE1")
+    assert register_album_detail(mut s, key.clone(), "Multi", "Artist", 2026, "Deluxe", "Credits", [d2t2.clone(), d1t2.clone(), d2t1.clone(), d1t1.clone()])
+    let tracks = detail_tracks(s, key.clone())
+    assert tracks.len() == 4
+    assert tracks[0].title == "D1T1"
+    assert tracks[1].title == "D1T2"
+    assert tracks[2].title == "D2T1"
+    assert tracks[3].title == "D2T2"
+    assert bloodwave.home.album_disc_track_label(tracks[0]) == "Disc 1 - Track 1"
+    assert desk_detail_subtitle_contains(s, key.clone(), "2026")
+    assert open_detail(mut s, key.clone())
+    s.player = bloodwave.queue.Player.new([dtest_track("x", "X", "Other", "Other", 1000)])
+    s.player.playing = true
+    s.player.position_ms = 777
+    let row = detail_row_target(s, 2, tracks[2].clone())
+    assert validate_row_target(s, row)
+    assert prepare_detail_play(mut s, row)
+    assert s.player.entries.len() == 4
+    assert s.player.current().is_some()
+    match s.player.current() {
+        .Some(track) => assert track.title == "D2T1",
+        .None => assert false,
+    }
+    s.player.playing = true
+    s.player.position_ms = 888
+    assert open_detail(mut s, bloodwave.home.DetailKey.track("d2t1"))
+    assert desktop_page_back(mut s)
+    match current_detail_key(s) {
+        .Some(k) => assert k.same(key),
+        .None => assert false,
+    }
+    assert s.player.playing
+    assert s.player.position_ms == 888
+}
+
+fn desk_detail_subtitle_contains(s: State, key: bloodwave.home.DetailKey, needle: str) -> bool {
+    detail_subtitle(s, key).contains(needle)
+}
+
+test "desktop detail album auto derives from queue tracks in disc order" {
+    let s = initial_state()
+    let d2 = dtest_disc_track("z2", "Second Disc", "Band", "Record", 2, 1)
+    let d1b = dtest_disc_track("z1b", "First B", "Band", "Record", 1, 2)
+    let d1a = dtest_disc_track("z1a", "First A", "Band", "Record", 1, 1)
+    s.player = bloodwave.queue.Player.new([d2.clone(), d1b.clone(), d1a.clone()])
+    let key = album_key_for_track(s, d2.clone())
+    assert open_detail(mut s, key.clone())
+    let tracks = detail_tracks(s, key.clone())
+    assert tracks.len() == 3
+    assert tracks[0].title == "First A"
+    assert tracks[1].title == "First B"
+    assert tracks[2].title == "Second Disc"
+    assert detail_title(s, key.clone()) == "Record"
+    let unavailable = dtest_track("u1", "Gone", "Band", "Record", 1000)
+    let mut_bad = unavailable.clone()
+    mut_bad.kind = "unavailable"
+    let bad_key = album_key_for_track(s, d2.clone())
+    assert register_album_detail(mut s, bad_key.clone(), "Record", "Band", 0, "", "", [d1a.clone(), mut_bad.clone()])
+    assert detail_tracks(s, bad_key.clone()).len() == 2
+    assert detail_playable_tracks(s, bad_key.clone()).len() == 1
+    assert open_detail(mut s, bad_key.clone())
+    assert detail_tracks(s, bad_key.clone())[0].title == "Gone"
+    let bad_row = detail_row_target(s, 0, mut_bad.clone())
+    assert validate_row_target(s, bad_row)
+    let before = s.player.current_id()
+    let pos = s.player.position_ms
+    assert !prepare_detail_play(mut s, bad_row)
+    assert s.player.current_id() == before
+    assert s.player.position_ms == pos
+    assert s.status.contains("tidak tersedia")
+}
+
+test "desktop detail playlist session follows queue and actions explain limits" {
+    let s = initial_state()
+    let a = dtest_track("a", "A", "Artist", "", 1000)
+    let b = dtest_track("b", "B", "Artist", "", 1000)
+    s.player = bloodwave.queue.Player.new([a.clone(), b.clone()])
+    let key = bloodwave.home.DetailKey.playlist("session-queue")
+    assert open_detail(mut s, key.clone())
+    assert s.page == Page.Playlist
+    assert detail_title(s, key.clone()) == "Antrean sesi"
+    assert detail_tracks(s, key.clone()).len() == 2
+    assert detail_set_play_order(mut s, false)
+    assert s.player.entries.len() == 2 && !s.player.shuffle
+    match s.player.current() {
+        .Some(track) => assert track.title == "A",
+        .None => assert false,
+    }
+    assert detail_set_play_order(mut s, true)
+    assert s.player.entries.len() == 2 && s.player.shuffle
+    let before_title = match s.player.current() { .Some(track) => track.title, .None => "" }
+    let save_cmd = handle_detail_ui_command(mut s, "__detail:save")
+    assert save_cmd.is_some()
+    assert s.status.contains("Simpan")
+    assert handle_detail_ui_command(mut s, "__detail:share").is_some()
+    assert s.status.contains("Bagikan")
+    assert handle_detail_ui_command(mut s, "__detail:none").is_some()
+    let after_title = match s.player.current() { .Some(track) => track.title, .None => "" }
+    assert before_title == after_title
+    let empty_key = bloodwave.home.DetailKey.playlist("missing-list")
+    assert open_detail(mut s, empty_key.clone())
+    assert detail_tracks(s, empty_key.clone()).is_empty()
+    assert detail_playable_tracks(s, empty_key.clone()).is_empty()
+    assert !detail_set_play_order(mut s, false)
+    assert s.status.contains("Tidak ada item")
+}
+
+test "desktop detail back stack restores page filter scroll detail and keeps playing" {
+    let s = initial_state()
+    let a = dtest_track("a", "A", "Artist", "Album", 1000)
+    let b = dtest_track("b", "B", "Artist", "Album", 1000)
+    let artist_key = bloodwave.home.DetailKey.artist("UC9")
+    assert register_artist_detail(mut s, artist_key.clone(), "Artist", "", [a.clone(), b.clone()])
+    let album_key = album_key_for_track(s, a.clone())
+    s.player = bloodwave.queue.Player.new([a.clone(), b.clone()])
+    s.player.playing = true
+    s.player.position_ms = 1500
+    let current_id = s.player.current_id()
+    s.page = Page.Home
+    s.mood = "Lokal"
+    s.page_scroll = 240
+    assert open_detail(mut s, album_key.clone())
+    assert s.page_scroll == 0 && s.page == Page.Album
+    assert s.player.playing && s.player.position_ms == 1500 && s.player.current_id() == current_id
+    s.page_scroll = 500
+    assert open_detail(mut s, artist_key.clone())
+    assert s.player.playing && s.player.position_ms == 1500
+    assert desktop_page_back(mut s)
+    match current_detail_key(s) {
+        .Some(k) => assert k.same(album_key),
+        .None => assert false,
+    }
+    assert s.page_scroll == 500
+    assert desktop_page_back(mut s)
+    assert s.page == Page.Home
+    assert s.mood == "Lokal"
+    assert s.page_scroll == 240
+    assert current_detail_key(s).is_none()
+    assert s.player.playing && s.player.position_ms == 1500 && s.player.current_id() == current_id
+    assert s.player.entries.len() == 2
+    assert desktop_navigate(mut s, Page.SearchPage)
+    s.search_tab = "Artis"
+    s.page_scroll = 90
+    assert open_detail(mut s, artist_key.clone())
+    assert desktop_page_back(mut s)
+    assert s.page == Page.SearchPage
+    assert s.search_tab == "Artis"
+    assert s.page_scroll == 90
+    assert s.player.playing && s.player.position_ms == 1500
+}
+
+test "desktop detail track rows menus and open command roundtrip" {
+    let s = initial_state()
+    let a = dtest_track("a", "A", "Artist", "Album", 1000)
+    s.player = bloodwave.queue.Player.new([a.clone()])
+    let key = detail_key_for_track(s, a.clone())
+    assert open_detail(mut s, key.clone())
+    assert s.page == Page.Recent
+    assert detail_tracks(s, key.clone()).len() == 1
+    let row = detail_row_target(s, 0, a.clone())
+    assert validate_row_target(s, row)
+    assert open_track_menu(mut s, row)
+    assert resolved_track(s, row).is_some()
+    assert menu_play_next(mut s)
+    assert s.player.entries.len() == 2
+    match s.player.entries.get_cloned(1) {
+        .Some(entry) => assert entry.track.title == "A" && entry.origin == "detail",
+        .None => assert false,
+    }
+    assert !validate_row_target(s, row)
+    let artist_with_colon = bloodwave.home.DetailKey.artist("UC:1:café")
+    let cmd = detail_open_command(artist_with_colon.clone())
+    match parse_detail_open_command(cmd.clone()) {
+        .Some(parsed) => assert parsed.same(artist_with_colon),
+        .None => assert false,
+    }
+    let handled = handle_detail_ui_command(mut s, cmd)
+    assert handled.is_some()
+    match current_detail_key(s) {
+        .Some(open_key) => assert open_key.same(artist_with_colon),
+        .None => assert false,
+    }
+    assert !open_detail(mut s, bloodwave.home.DetailKey.artist(""))
+    assert handle_detail_ui_command(mut s, "__detail:open:bad").is_some()
+    assert s.status.contains("tidak valid")
+}

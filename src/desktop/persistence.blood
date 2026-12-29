@@ -128,11 +128,52 @@ fn try_restore_snapshot(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     let _ok = restore_state_from_text(mut s, text)
 }
 
+fn play_history_file_name(profile: str) -> str {
+    "${safe_profile(profile)}.plays.json"
+}
+
+fn play_history_file_path(profile: str) -> str needs { std.sys.Env } {
+    join_path_style(data_dir(), play_history_file_name(profile), std.os.windows())
+}
+
+fn save_play_history(h: bloodwave.home.PlayHistory, profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = play_history_file_path(profile)
+    let dir = data_dir()
+    let bytes = text_to_bytes(bloodwave.home.PlayHistory.encode(h))
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn decode_play_history_text(profile: str, raw: Vec<u8>) -> bloodwave.home.PlayHistory {
+    if raw.is_empty() || raw.len() > bloodwave.home.PLAY_HISTORY_MAX_BYTES {
+        return bloodwave.home.PlayHistory.new(profile)
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return bloodwave.home.PlayHistory.new(profile) }
+    match bloodwave.home.PlayHistory.decode_for_profile(profile, text) {
+        .Some(h) => h,
+        .None => bloodwave.home.PlayHistory.new(profile),
+    }
+}
+
+fn load_play_history(profile: str) -> bloodwave.home.PlayHistory needs { std.sys.Env, std.sys.Fs } {
+    let path = play_history_file_path(profile)
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return bloodwave.home.PlayHistory.new(profile) }
+    decode_play_history_text(profile, raw)
+}
+
 fn initial_persistent_state() -> State needs { std.sys.Env, std.sys.Fs } {
     let s = initial_state()
     try_restore_snapshot(mut s)
     let history = load_search_history(s.profile.clone())
     s.search_history = history.entries.clone()
+    let plays = load_play_history(s.profile.clone())
+    s.play_history = plays.clone()
+    s.set_save_history = !plays.paused
     refresh_search_suggestions(mut s)
     s
 }
@@ -140,5 +181,6 @@ fn initial_persistent_state() -> State needs { std.sys.Env, std.sys.Fs } {
 fn clear_profile_data(profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let snapshot_gone = try { std.sys.Fs.remove(snapshot_path(profile.clone()))?; true } catch { e => false }
     let history_gone = try { std.sys.Fs.remove(history_file_path(profile.clone()))?; true } catch { e => false }
-    snapshot_gone || history_gone
+    let plays_gone = try { std.sys.Fs.remove(play_history_file_path(profile.clone()))?; true } catch { e => false }
+    snapshot_gone || history_gone || plays_gone
 }

@@ -134,7 +134,7 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 }
 
 fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    let show_back = s.page != Page.Home && s.page != Page.SearchPage && s.page != Page.Library
+    let show_back = desktop_show_back(s)
     let sw = if s.queue_open { 462.0 } else { 471.0 }
     v.col("header", ui.Box { h: .Fixed(88.0), gap: 0.0 }) { mut v =>
         v.spacer("hpad", .Fill, .Fixed(8.0))
@@ -146,7 +146,7 @@ fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 v.on_click(Msg.PageBack)
                 v.spacer("bksp", .Fixed(12.0), .Fixed(1.0))
             }
-            v.text_box("pagetitle", bw_page_title(s.page), .Fill, .Fixed(38.0), st.txt_page)
+            v.text_box("pagetitle", desktop_page_title(s), .Fill, .Fixed(38.0), st.txt_page)
             v.row("searchbox", ui.Box { w: .Fixed(sw), h: .Fixed(48.0), style: st.search_shell, gap: 14.0, align: .Center }) { mut v =>
                 bw_icon_sized(mut v, "sicon", .Search, 18.1, 17.9, bw_muted())
                 v.col("sfield", ui.Box { w: .Fill, h: .Fixed(24.0) }) { mut v =>
@@ -258,6 +258,14 @@ fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         .Some(tr) => tr.artist,
         .None => "",
     }
+    let has_detail = match resolved_track(s, target) {
+        .Some(_) => true,
+        .None => false,
+    }
+    let detail_msg = match resolved_track(s, target) {
+        .Some(tr) => detail_open_msg(detail_key_for_track(s, tr)),
+        .None => Msg.MenuClose,
+    }
     v.row("menuoverlay", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 96.0, right: 32.0, bottom: 0.0 } }) { mut v =>
         v.spacer("menuspace", .Fill, .Fixed(1.0))
         v.col("contextmenu", ui.Box { w: .Fixed(300.0), style: st.panel, gap: 6.0 }) { mut v =>
@@ -266,10 +274,15 @@ fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             v.button_box("menuplaynow", "Putar sekarang", .Fixed(260.0), .Fixed(44.0), st.btn_red, Msg.MenuPlayNow)
             v.button_box("menuplaynext", "Putar berikutnya", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuPlayNext)
             v.button_box("menuaddqueue", "Tambah ke antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuAddQueue)
-            if !is_search_target_list(target.list_id) && target.entry_id != 0 {
+            if target.list_id == HOME_HISTORY_LIST_ID {
+                v.button_box("menuhistremove", "Hapus dari riwayat", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.QueueRemove(target.entry_id))
+            } else if is_queue_target_list(target.list_id) && target.entry_id != 0 {
                 v.button_box("menuup", "Naikkan", .Fixed(126.0), .Fixed(44.0), st.btn_ghost, Msg.QueueMoveUp(target.entry_id))
                 v.button_box("menudown", "Turunkan", .Fixed(126.0), .Fixed(44.0), st.btn_ghost, Msg.QueueMoveDown(target.entry_id))
                 v.button_box("menuqueue", "Hapus dari antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.QueueRemove(target.entry_id))
+            }
+            if has_detail {
+                v.button_box("menudetail", "Lihat detail", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, detail_msg)
             }
             v.button_box("menuclose", "Tutup", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuClose)
         }
@@ -349,20 +362,22 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 
 fn bw_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     match s.page {
-        .Home => {
-            let queue_width = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
-            let width = v.width() - SIDEBAR_WIDTH - 2.0 * PAGE_MARGIN - queue_width
-            bw_home(mut v, st, s.player.entries, s.player.index, s.mood, width, HOME_LIST_ID, s.player.revision)
-        },
+        .Home => bw_desktop_home(s, mut v, st),
         .SearchPage => bw_search(s, mut v, st),
         .Library => bw_library(s, mut v, st),
         .LocalSongs => bw_local(s, mut v, st),
-        .Recent => bw_recent(s, mut v, st),
+        .Recent => {
+            if s.detail.is_some() {
+                bw_detail_page(s, mut v, st)
+            } else {
+                bw_recent(s, mut v, st)
+            }
+        },
         .Liked => bw_liked(s, mut v, st),
         .Lyrics => bw_lyrics(s, mut v, st),
-        .Artist => bw_artist(s, mut v, st),
-        .Album => bw_album(s, mut v, st),
-        .Playlist => bw_playlist(s, mut v, st),
+        .Artist => bw_detail_page(s, mut v, st),
+        .Album => bw_detail_page(s, mut v, st),
+        .Playlist => bw_detail_page(s, mut v, st),
         .Settings => bw_settings(s, mut v, st),
         .Recap => bw_recap(s, mut v, st),
     }

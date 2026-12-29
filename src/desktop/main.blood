@@ -79,6 +79,7 @@ fn run_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost, http.Clie
     let state = initial_persistent_state()
     ui.Window.run_with(mut sh, mut scene, mut state, 16u64, draw, on)
     let _saved = save_state_snapshot(state)
+    let _plays_saved = save_play_history(state.play_history.clone(), state.profile.clone())
     0u8
 }
 

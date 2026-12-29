@@ -18,6 +18,10 @@ fn is_queue_target_list(list_id: u64) -> bool {
     list_id == QUEUE_LIST_ID || list_id == HOME_LIST_ID || list_id == LIBRARY_LIST_ID || list_id == LOCAL_LIST_ID || list_id == RECENT_LIST_ID || list_id == ARTIST_LIST_ID || list_id == ALBUM_LIST_ID || list_id == PLAYLIST_LIST_ID || list_id == RECAP_LIST_ID
 }
 
+fn is_home_target_list(list_id: u64) -> bool {
+    list_id == HOME_HISTORY_LIST_ID || list_id == HOME_QUICK_LIST_ID
+}
+
 fn validate_row_target(s: State, t: RowTarget) -> bool {
     if t.list_id == SEARCH_LIST_ID {
         if t.revision != s.search_revision {
@@ -27,6 +31,12 @@ fn validate_row_target(s: State, t: RowTarget) -> bool {
             return false
         }
         t.index < s.search_results.len()
+    } else if t.list_id == HOME_HISTORY_LIST_ID {
+        validate_home_history_target(s, t)
+    } else if t.list_id == HOME_QUICK_LIST_ID {
+        validate_home_quick_target(s, t)
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        validate_detail_target(s, t)
     } else if is_queue_target_list(t.list_id) {
         if t.revision != s.player.revision {
             return false
@@ -46,6 +56,10 @@ fn resolved_track(s: State, t: RowTarget) -> Option<bloodwave.track.Track> {
     }
     if t.list_id == SEARCH_LIST_ID {
         s.search_results.get_cloned(t.index)
+    } else if is_home_target_list(t.list_id) {
+        resolved_home_track(s, t)
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        resolved_detail_track(s, t)
     } else {
         let idx = s.player.find_entry(t.entry_id)
         if idx == std.u64.MAX {
@@ -91,6 +105,30 @@ fn pick_search_row(mut s: State, t: RowTarget) -> bool {
     true
 }
 
+fn pick_playable_row(mut s: State, t: RowTarget) -> bool {
+    if is_home_target_list(t.list_id) {
+        pick_home_row(mut s, t)
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        pick_detail_row(mut s, t)
+    } else {
+        false
+    }
+}
+
+fn origin_for_target(t: RowTarget) -> str {
+    if t.list_id == SEARCH_LIST_ID {
+        "search"
+    } else if t.list_id == HOME_HISTORY_LIST_ID {
+        "history"
+    } else if t.list_id == HOME_QUICK_LIST_ID {
+        "home"
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        "detail"
+    } else {
+        "queue"
+    }
+}
+
 fn menu_play_now(mut s: State) -> bool {
     let t = match s.menu_target {
         .Some(row) => row,
@@ -102,6 +140,10 @@ fn menu_play_now(mut s: State) -> bool {
     }
     if is_search_target_list(t.list_id) {
         pick_search_row(mut s, t)
+    } else if is_home_target_list(t.list_id) || t.list_id == DETAIL_ITEMS_LIST_ID {
+        let ok = pick_playable_row(mut s, t)
+        s.menu_target = .None
+        ok
     } else {
         let ok = select_queue_row(mut s, t)
         s.menu_target = .None
@@ -121,7 +163,12 @@ fn menu_play_next(mut s: State) -> bool {
             return false
         }
     }
-    let origin = if is_search_target_list(t.list_id) { "search" } else { "queue" }
+    if !desktop_track_available(tr.clone()) {
+        s.status = "Item ini tidak tersedia untuk diputar."
+        s.menu_target = .None
+        return false
+    }
+    let origin = origin_for_target(t)
     s.player.play_next(tr, origin)
     s.menu_target = .None
     true
@@ -139,7 +186,12 @@ fn menu_add_queue(mut s: State) -> bool {
             return false
         }
     }
-    let origin = if is_search_target_list(t.list_id) { "search" } else { "queue" }
+    if !desktop_track_available(tr.clone()) {
+        s.status = "Item ini tidak tersedia untuk diputar."
+        s.menu_target = .None
+        return false
+    }
+    let origin = origin_for_target(t)
     s.player.add_to_queue(tr, origin)
     s.menu_target = .None
     true
@@ -180,17 +232,10 @@ fn load_local(mut s: State) -> bool needs { std.sys.Fs, bloodwave.audioengine.Bw
 fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.Fs } {
     match msg {
         .Navigate(target) => {
-            s.prev_page = s.page
-            s.page = target
-            s.menu_target = .None
-            true
+            desktop_navigate(mut s, target)
         }
         .PageBack => {
-            let old = s.page
-            s.page = s.prev_page
-            s.prev_page = old
-            s.menu_target = .None
-            true
+            desktop_page_back(mut s)
         }
         .ToggleQueue => {
             s.queue_open = !s.queue_open
@@ -199,25 +244,42 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
         }
         .ToggleLyrics => {
             if s.page == Page.Lyrics {
-                s.page = s.prev_page
+                let _ = desktop_page_back(mut s)
             } else {
-                s.prev_page = s.page
-                s.page = Page.Lyrics
+                let _ = desktop_navigate(mut s, Page.Lyrics)
             }
             true
         }
         .MoodPicked(mood) => {
             s.mood = mood
+            s.home_revision += 1
+            s.menu_target = .None
             true
         }
         .SearchTabPicked(tab) => {
-            if tab == "__history_clear" {
-                let _cleared = clear_search_history(mut s)
+            if tab.starts_with("__home:") {
+                let handled = match handle_home_command(mut s, tab) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else if tab.starts_with("__detail:") {
+                let handled = match handle_detail_ui_command(mut s, tab.clone()) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
             } else {
-                s.search_tab = tab
+                if tab == "__history_clear" {
+                    let _cleared = clear_search_history(mut s)
+                } else {
+                    s.search_tab = tab
+                }
+                s.menu_target = .None
+                true
             }
-            s.menu_target = .None
-            true
         }
         .TrackMenu(row) => {
             open_track_menu(mut s, row)
@@ -245,6 +307,9 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
                 s.set_big_lyrics = !s.set_big_lyrics
             } else if ix == 4 {
                 s.set_save_history = !s.set_save_history
+                s.play_history.set_paused(!s.set_save_history)
+                s.home_revision += 1
+                let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
             } else if ix == 5 {
                 s.set_yearly_recap = !s.set_yearly_recap
             }
@@ -320,6 +385,11 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     if pick_search_row(mut s, row) {
                         play_current(mut s, mut cmds)
                     }
+                } else if is_home_target_list(row.list_id) || row.list_id == DETAIL_ITEMS_LIST_ID {
+                    if pick_playable_row(mut s, row) {
+                        stop_playback(mut s)
+                        play_current(mut s, mut cmds)
+                    }
                 } else if is_queue_target_list(row.list_id) {
                     stop_playback(mut s)
                     if select_queue_row(mut s, row) {
@@ -331,8 +401,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .MenuPlayNow => {
             if menu_target_valid(s) {
-                stop_playback(mut s)
                 if menu_play_now(mut s) {
+                    stop_playback(mut s)
                     play_current(mut s, mut cmds)
                 }
                 let _saved = save_state_snapshot(s)
@@ -351,22 +421,34 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .QueueRemove(entry_id) => {
-            let was_active = s.player.current_id() == entry_id
-            let was_playing = s.player.playing || s.phase != .Idle
-            if was_active {
-                stop_playback(mut s)
+            let history_target = match s.menu_target {
+                .Some(t) => t.list_id == HOME_HISTORY_LIST_ID,
+                .None => false,
             }
-            if s.player.remove_entry(entry_id) {
-                if was_active {
-                    if s.player.entries.is_empty() {
-                        s.status = "Antrean kosong"
-                    } else if was_playing {
-                        play_current(mut s, mut cmds)
-                    } else {
-                        s.status = "Selected - press Play"
-                    }
+            if history_target {
+                if remove_play_history_entry(mut s, entry_id) {
+                    s.status = "Riwayat putar dihapus"
                 }
+                s.menu_target = .None
                 let _saved = save_state_snapshot(s)
+            } else {
+                let was_active = s.player.current_id() == entry_id
+                let was_playing = s.player.playing || s.phase != .Idle
+                if was_active {
+                    stop_playback(mut s)
+                }
+                if s.player.remove_entry(entry_id) {
+                    if was_active {
+                        if s.player.entries.is_empty() {
+                            s.status = "Antrean kosong"
+                        } else if was_playing {
+                            play_current(mut s, mut cmds)
+                        } else {
+                            s.status = "Selected - press Play"
+                        }
+                    }
+                    let _saved = save_state_snapshot(s)
+                }
             }
         }
         .QueueMoveUp(entry_id) => {
@@ -425,7 +507,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             let _submitted = submit_search(mut s, mut cmds)
         }
         .SearchTabPicked(tab) => {
-            if tab == "__history_clear" {
+            if tab.starts_with("__home:") {
+                let _handled = handle_home_command(mut s, tab)
+                s.menu_target = .None
+            } else if tab.starts_with("__detail:") {
+                let _handled = handle_detail_command(mut s, tab, mut cmds)
+                let _saved = save_state_snapshot(s)
+            } else if tab == "__history_clear" {
                 let _cleared = clear_search_history(mut s)
                 s.menu_target = .None
             } else if tab.starts_with("__suggest:") {

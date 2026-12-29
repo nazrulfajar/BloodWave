@@ -9,6 +9,9 @@ pub struct Track {
     pub artist: str = ""
     pub album: str = ""
     pub duration_ms: u64 = 0
+    pub disc_no: u64 = 0
+    pub track_no: u64 = 0
+    pub kind: str = ""
 }
 
 /// Parses a decimal u64, or returns `fallback` instead of failing.

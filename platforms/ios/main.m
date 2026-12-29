@@ -26,12 +26,15 @@ static const NSInteger BWSectionLyrics = 9;
 
 static const uint64_t BWListQueue = 1;
 static const uint64_t BWListSearch = 2;
+static const uint64_t BWListHistory = 3;
+static const uint64_t BWListDetail = 4;
 
 @interface BWRowTarget : NSObject
 @property (nonatomic) uint64_t listId;
 @property (nonatomic) uint64_t revision;
 @property (nonatomic) uint64_t entryId;
 @property (nonatomic) uint64_t index;
+@property (nonatomic, copy) NSString *mediaKey;
 @end
 @implementation BWRowTarget
 @end
@@ -92,7 +95,17 @@ static const uint64_t BWListSearch = 2;
     UILabel *_playerArtist, *_playerStatus, *_playerCoverLabel, *_elapsedLabel, *_durationLabel, *_nextLabel;
     UILabel *_queueNowTitle, *_queueNowArtist, *_queueCoverLabel, *_queueEmptyLabel;
     UILabel *_lyricsTitle, *_lyricsArtist, *_lyricsCoverLabel;
-    UILabel *_detailTitle, *_detailSubtitle, *_detailEmptyLabel;
+    UILabel *_detailTitle, *_detailSubtitle, *_detailEmptyLabel, *_quickSourceLabel;
+    UIScrollView *_detailActionsScroll;
+    UIStackView *_detailActionStack;
+    NSMutableArray<NSDictionary *> *_playHistory, *_savedItems, *_detailRows, *_detailStack;
+    NSDictionary *_detailRoute;
+    BOOL _historyPaused;
+    uint64_t _historyRevision, _detailRevision;
+    NSString *_historyRecordedKey;
+    NSInteger _detailOriginSection;
+    CGFloat _detailOriginScrollY;
+    NSUInteger _historyVisibleLimit;
     UILabel *_deviceCountLabel, *_deviceEmptyLabel;
     UILabel *_recapLabel, *_recapDetailLabel;
     UILabel *_libraryLikedDetail, *_libraryPlaylistDetail, *_libraryDeviceDetail;
@@ -351,13 +364,95 @@ static const uint64_t BWListSearch = 2;
     double numeric = 0;
     if ([duration isKindOfClass:NSNumber.class]) numeric = [duration doubleValue];
     uint64_t ms = isfinite(numeric) && numeric > 0 ? [duration unsignedLongLongValue] : 0;
-    return @{
+    NSMutableDictionary *out = [@{
         @"video_id": [videoId isKindOfClass:NSString.class] ? videoId : @"",
         @"title": [title isKindOfClass:NSString.class] ? title : @"",
         @"artist": [artist isKindOfClass:NSString.class] ? artist : @"",
         @"album": [album isKindOfClass:NSString.class] ? album : @"",
         @"duration_ms": @(ms)
-    };
+    } mutableCopy];
+    for (NSString *key in @[@"kind", @"artist_id", @"album_id", @"channel_id", @"album_artist", @"description", @"owner", @"visibility"]) {
+        id value = source[key];
+        if ([value isKindOfClass:NSString.class]) out[key] = value;
+    }
+    for (NSString *key in @[@"disc_no", @"track_no"]) {
+        id value = source[key];
+        if ([value isKindOfClass:NSNumber.class]) {
+            double n = [value doubleValue];
+            if (isfinite(n) && n > 0) out[key] = @([value unsignedLongLongValue]);
+            else out[key] = @0;
+        }
+    }
+    id explicitValue = source[@"explicit"];
+    if ([explicitValue isKindOfClass:NSNumber.class]) out[@"explicit"] = @([explicitValue boolValue]);
+    id year = source[@"year"];
+    if ([year isKindOfClass:NSNumber.class]) out[@"year"] = @([year unsignedLongLongValue]);
+    else if ([year isKindOfClass:NSString.class]) out[@"year"] = year;
+    return out;
+}
+
+- (NSDictionary *)validatedTrack:(id)raw {
+    if (![raw isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *dict = (NSDictionary *)raw;
+    for (NSString *key in @[@"video_id", @"title", @"artist", @"album"]) {
+        if (![dict[key] isKindOfClass:NSString.class]) return nil;
+    }
+    id duration = dict[@"duration_ms"];
+    if (![duration isKindOfClass:NSNumber.class]) return nil;
+    double durationValue = [duration doubleValue];
+    if (!isfinite(durationValue) || durationValue < 0) return nil;
+    for (NSString *key in @[@"disc_no", @"track_no"]) {
+        id value = dict[key];
+        if (!value) continue;
+        if (![value isKindOfClass:NSNumber.class]) return nil;
+        double n = [value doubleValue];
+        if (!isfinite(n) || n < 0 || floor(n) != n) return nil;
+    }
+    for (NSString *key in @[@"kind", @"artist_id", @"album_id", @"channel_id", @"album_artist", @"description", @"owner", @"visibility"]) {
+        id value = dict[key];
+        if (value && ![value isKindOfClass:NSString.class]) return nil;
+    }
+    id explicitValue = dict[@"explicit"];
+    if (explicitValue && ![explicitValue isKindOfClass:NSNumber.class]) return nil;
+    id year = dict[@"year"];
+    if (year && ![year isKindOfClass:NSNumber.class] && ![year isKindOfClass:NSString.class]) return nil;
+    return [self normalizedTrack:dict];
+}
+
+- (NSString *)mediaIdentity:(id)media {
+    NSDictionary *m = [self normalizedMedia:media];
+    if (!m) return @"";
+    return [NSString stringWithFormat:@"%@|%@|%@", m[@"source"], m[@"kind"], m[@"id"]];
+}
+
+- (NSString *)artistKeyForTrack:(NSDictionary *)track {
+    if (![track isKindOfClass:NSDictionary.class]) return @"";
+    NSString *name = [self artistForSong:track];
+    for (NSString *key in @[@"artist_id", @"channel_id"]) {
+        id value = track[key];
+        if ([value isKindOfClass:NSString.class] && [value length]) return [NSString stringWithFormat:@"artist-id:%@", value];
+    }
+    if (!name.length) return @"";
+    return [NSString stringWithFormat:@"artist-name:%@", name.lowercaseString];
+}
+
+- (NSString *)albumKeyForTrack:(NSDictionary *)track {
+    if (![track isKindOfClass:NSDictionary.class]) return @"";
+    id albumId = track[@"album_id"];
+    if ([albumId isKindOfClass:NSString.class] && [albumId length]) return [NSString stringWithFormat:@"album-id:%@", albumId];
+    NSString *album = track[@"album"];
+    if (![album isKindOfClass:NSString.class] || !album.length) return @"";
+    return [NSString stringWithFormat:@"album:%@|%@", [self artistKeyForTrack:track], album.lowercaseString];
+}
+
+- (NSDictionary *)validatedItem:(id)raw {
+    if (![raw isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *dict = (NSDictionary *)raw;
+    NSDictionary *media = [self normalizedMedia:dict[@"media"]];
+    if (!media) return nil;
+    NSDictionary *track = [self validatedTrack:dict[@"track"]];
+    if (!track) return nil;
+    return @{@"media": media, @"track": track};
 }
 
 - (NSDictionary *)entryFromItem:(id)item entryId:(uint64_t)entryId origin:(NSString *)origin {
@@ -448,11 +543,25 @@ static const uint64_t BWListSearch = 2;
     if (!target) return NO;
     if (target.listId == BWListQueue) {
         if (target.revision != _queueRevision) return NO;
-        return [self indexOfEntryId:target.entryId] >= 0;
+        NSInteger index = [self indexOfEntryId:target.entryId];
+        if (index < 0) return NO;
+        if (target.mediaKey.length && ![target.mediaKey isEqualToString:[self mediaIdentity:_songs[index][@"media"]]]) return NO;
+        return YES;
     }
     if (target.listId == BWListSearch) {
         if (target.revision != _searchRevision) return NO;
         return target.index < _searchResults.count;
+    }
+    if (target.listId == BWListHistory) {
+        if (target.revision != _historyRevision || target.index >= _playHistory.count) return NO;
+        if (target.mediaKey.length && ![target.mediaKey isEqualToString:[self mediaIdentity:_playHistory[target.index][@"media"]]]) return NO;
+        return YES;
+    }
+    if (target.listId == BWListDetail) {
+        if (target.revision != _detailRevision || target.index >= _detailRows.count) return NO;
+        NSString *key = _detailRows[target.index][@"mediaKey"];
+        if (target.mediaKey.length && ![target.mediaKey isEqualToString:key]) return NO;
+        return _detailRows[target.index][@"item"] != nil;
     }
     return NO;
 }
@@ -622,22 +731,542 @@ static const uint64_t BWListSearch = 2;
 - (void)showRecapSection { [self showSection:BWSectionRecap]; }
 
 - (void)showDetailWithKind:(NSString *)kind title:(NSString *)title {
-    _detailKind = kind;
-    _detailTitle.text = title;
-    [self refreshCounts];
-    [_detailList reloadData];
+    NSString *key = kind;
+    if ([kind isEqualToString:@"playlist"]) key = @"playlist:local-queue";
+    [self openRootDetailWithKind:kind key:key title:title];
+}
+
+- (void)openRootDetailWithKind:(NSString *)kind key:(NSString *)key title:(NSString *)title {
+    if (_section != BWSectionDetail) {
+        _detailOriginSection = _section;
+        if (_section == BWSectionLibrary && _librarySection)
+            _detailOriginScrollY = _librarySection.contentOffset.y;
+        else if (_section == BWSectionSearch && _list)
+            _detailOriginScrollY = _list.contentOffset.y;
+        else
+            _detailOriginScrollY = 0;
+    }
+    _detailStack = [NSMutableArray array];
+    _detailRoute = nil;
+    [self pushDetailRoute:@{@"kind": kind ?: @"", @"key": key ?: @"", @"title": title ?: @"", @"scroll": @0}];
     [self showSection:BWSectionDetail];
 }
 
-- (void)openLikedDetail { [self showDetailWithKind:@"liked" title:@"Lagu Disukai"]; }
-- (void)openPlaylistDetail { [self showDetailWithKind:@"playlist" title:@"Playlist"]; }
-- (void)openRecentDetail { [self showDetailWithKind:@"recent" title:@"Baru Diputar"]; }
-- (void)openArtistsDetail { [self showDetailWithKind:@"artists" title:@"Artis"]; }
-- (void)openAlbumsDetail { [self showDetailWithKind:@"albums" title:@"Album"]; }
+- (void)pushDetailRoute:(NSDictionary *)route {
+    if (_detailRoute && _detailList) {
+        NSMutableDictionary *previous = [_detailRoute mutableCopy];
+        previous[@"scroll"] = @(_detailList.contentOffset.y);
+        [_detailStack addObject:previous];
+    }
+    _detailRoute = [route copy];
+    _detailRevision++;
+    [self rebuildDetailContent];
+    [_detailList reloadData];
+    [self restoreDetailScroll:[route[@"scroll"] doubleValue] kind:route[@"kind"] key:route[@"key"]];
+}
+
+- (void)restoreDetailScroll:(CGFloat)offsetY kind:(NSString *)kind key:(NSString *)key {
+    __weak PlayerController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PlayerController *s = weakSelf;
+        if (!s || ![s->_detailRoute[@"kind"] isEqual:kind] || ![s->_detailRoute[@"key"] isEqual:key]) return;
+        [s->_detailList layoutIfNeeded];
+        CGFloat maxY = MAX(0, s->_detailList.contentSize.height - s->_detailList.bounds.size.height + s->_detailList.adjustedContentInset.bottom);
+        [s->_detailList setContentOffset:CGPointMake(0, MIN(MAX(0, offsetY), maxY)) animated:NO];
+    });
+}
+
+- (void)detailBack {
+    if (_detailStack.count) {
+        NSDictionary *previous = _detailStack.lastObject;
+        [_detailStack removeLastObject];
+        _detailRoute = [previous copy];
+        _detailRevision++;
+        [self rebuildDetailContent];
+        [_detailList reloadData];
+        [self restoreDetailScroll:[previous[@"scroll"] doubleValue] kind:previous[@"kind"] key:previous[@"key"]];
+        return;
+    }
+    NSInteger target = _detailOriginSection;
+    if (target == BWSectionDetail || target == BWSectionPlayer || target == BWSectionQueue || target == BWSectionLyrics)
+        target = BWSectionLibrary;
+    _detailRoute = nil;
+    _detailRows = [NSMutableArray array];
+    _detailRevision++;
+    [_detailList reloadData];
+    [self showSection:target];
+    CGFloat offsetY = _detailOriginScrollY;
+    __weak PlayerController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PlayerController *s = weakSelf;
+        if (!s) return;
+        if (target == BWSectionLibrary && s->_librarySection && s->_section == BWSectionLibrary)
+            [s->_librarySection setContentOffset:CGPointMake(0, MAX(0, offsetY)) animated:NO];
+        else if (target == BWSectionSearch && s->_list && s->_section == BWSectionSearch)
+            [s->_list setContentOffset:CGPointMake(0, MAX(0, offsetY)) animated:NO];
+    });
+}
+
+- (void)openLikedDetail { [self openRootDetailWithKind:@"liked" key:@"liked" title:@"Lagu Disukai"]; }
+- (void)openPlaylistDetail { [self openRootDetailWithKind:@"playlist" key:@"playlist:local-queue" title:@"Playlist"]; }
+- (void)openRecentDetail { [self openRootDetailWithKind:@"recent" key:@"recent" title:@"Baru Diputar"]; }
+- (void)openArtistsDetail { [self openRootDetailWithKind:@"artists" key:@"artists" title:@"Artis"]; }
+- (void)openAlbumsDetail { [self openRootDetailWithKind:@"albums" key:@"albums" title:@"Album"]; }
+
+- (NSDictionary *)trackRowForItem:(NSDictionary *)item subtitle:(NSString *)subtitle {
+    NSDictionary *track = item[@"track"];
+    return @{
+        @"row_type": @"track",
+        @"title": [self titleForSong:track],
+        @"subtitle": subtitle ?: @"",
+        @"item": item,
+        @"mediaKey": [self mediaIdentity:item[@"media"]]
+    };
+}
+
+- (NSString *)detailSubtitleForTrack:(NSDictionary *)track includePosition:(BOOL)includePosition {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    uint64_t disc = [track[@"disc_no"] isKindOfClass:NSNumber.class] ? [track[@"disc_no"] unsignedLongLongValue] : 0;
+    uint64_t number = [track[@"track_no"] isKindOfClass:NSNumber.class] ? [track[@"track_no"] unsignedLongLongValue] : 0;
+    if (includePosition) {
+        if (disc > 0) [parts addObject:[NSString stringWithFormat:@"Disc %llu", disc]];
+        if (number > 0) [parts addObject:[NSString stringWithFormat:@"Track %llu", number]];
+    }
+    NSString *artist = [self artistForSong:track];
+    if (artist.length) [parts addObject:artist];
+    NSString *duration = [self durationTextForTrack:track];
+    if (duration.length) [parts addObject:duration];
+    if ([track[@"kind"] isKindOfClass:NSString.class] && [track[@"kind"] isEqualToString:@"video"]) [parts addObject:@"Video"];
+    if ([track[@"explicit"] isKindOfClass:NSNumber.class] && [track[@"explicit"] boolValue]) [parts addObject:@"Eksplisit"];
+    return [parts componentsJoinedByString:@" · "];
+}
+
+- (void)rebuildDetailContent {
+    if (!_detailRoute) return;
+    NSString *kind = _detailRoute[@"kind"] ?: @"";
+    NSString *key = _detailRoute[@"key"] ?: @"";
+    NSString *title = _detailRoute[@"title"] ?: @"";
+    NSString *subtitle = @"";
+    NSString *emptyText = @"Belum ada lagu";
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+    NSArray<NSDictionary *> *all = [self allKnownItems];
+    if ([kind isEqualToString:@"artists"]) {
+        NSArray<NSDictionary *> *artists = [self artistCatalog];
+        for (NSDictionary *artist in artists) {
+            [rows addObject:@{@"row_type": @"artist", @"title": artist[@"title"], @"subtitle": artist[@"subtitle"], @"key": artist[@"key"]}];
+        }
+        title = title.length ? title : @"Artis";
+        subtitle = [NSString stringWithFormat:@"%lu artis", (unsigned long)artists.count];
+        emptyText = @"Belum ada artis. Putar lagu untuk membangun pustaka lokal.";
+    } else if ([kind isEqualToString:@"albums"]) {
+        NSArray<NSDictionary *> *albums = [self albumCatalogFromItems:all];
+        for (NSDictionary *album in albums) {
+            [rows addObject:@{@"row_type": @"album", @"title": album[@"title"], @"subtitle": album[@"subtitle"], @"key": album[@"key"]}];
+        }
+        title = title.length ? title : @"Album";
+        subtitle = [NSString stringWithFormat:@"%lu album", (unsigned long)albums.count];
+        emptyText = @"Belum ada album. Putar lagu untuk membangun pustaka lokal.";
+    } else if ([kind isEqualToString:@"artist"]) {
+        NSMutableArray<NSDictionary *> *tracks = [NSMutableArray array];
+        for (NSDictionary *item in all) {
+            if ([[self artistKeyForTrack:item[@"track"]] isEqualToString:key]) [tracks addObject:item];
+        }
+        for (NSDictionary *item in tracks) {
+            [rows addObject:[self trackRowForItem:item subtitle:[self detailSubtitleForTrack:item[@"track"] includePosition:NO]]];
+        }
+        NSArray<NSDictionary *> *albums = [self albumCatalogFromItems:tracks];
+        NSMutableSet<NSString *> *added = [NSMutableSet set];
+        for (NSDictionary *album in albums) {
+            if ([added containsObject:album[@"key"]]) continue;
+            [added addObject:album[@"key"]];
+            [rows addObject:@{@"row_type": @"album", @"title": album[@"title"], @"subtitle": album[@"subtitle"], @"key": album[@"key"]}];
+        }
+        if (!title.length && tracks.count) title = [self artistForSong:tracks.firstObject[@"track"]];
+        if (!title.length && [key hasPrefix:@"artist-id:"]) title = [key substringFromIndex:10];
+        title = title.length ? title : @"Artis";
+        if (tracks.count) {
+            subtitle = [NSString stringWithFormat:@"%lu lagu · %lu album",
+                        (unsigned long)tracks.count, (unsigned long)albums.count];
+        } else {
+            subtitle = @"Data artis belum tersedia di BloodWave";
+            emptyText = @"Tidak ada data lokal untuk artis ini. Coba buka dari lagu yang tersedia.";
+        }
+    } else if ([kind isEqualToString:@"album"]) {
+        NSMutableArray<NSDictionary *> *tracks = [NSMutableArray array];
+        for (NSDictionary *item in all) {
+            if ([[self albumKeyForTrack:item[@"track"]] isEqualToString:key]) [tracks addObject:item];
+        }
+        NSArray<NSDictionary *> *sorted = [self sortedByDiscAndTrack:tracks];
+        NSMutableSet<NSNumber *> *discs = [NSMutableSet set];
+        for (NSDictionary *item in sorted) {
+            NSDictionary *track = item[@"track"];
+            uint64_t disc = [track[@"disc_no"] isKindOfClass:NSNumber.class] ? [track[@"disc_no"] unsignedLongLongValue] : 0;
+            if (disc > 0) [discs addObject:@(disc)];
+            [rows addObject:[self trackRowForItem:item subtitle:[self detailSubtitleForTrack:track includePosition:YES]]];
+        }
+        NSDictionary *firstTrack = sorted.firstObject[@"track"];
+        if (!title.length && firstTrack) {
+            NSString *album = firstTrack[@"album"];
+            title = [album isKindOfClass:NSString.class] && album.length ? album : @"Album";
+        }
+        if (!title.length && [key hasPrefix:@"album-id:"]) title = [key substringFromIndex:9];
+        title = title.length ? title : @"Album";
+        if (sorted.count) {
+            NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:@"Album"];
+            NSString *artist = [self artistForSong:firstTrack];
+            if (artist.length) [parts addObject:artist];
+            [parts addObject:[NSString stringWithFormat:@"%lu lagu", (unsigned long)sorted.count]];
+            if (discs.count > 1) [parts addObject:[NSString stringWithFormat:@"%lu disc", (unsigned long)discs.count]];
+            id year = firstTrack[@"year"];
+            if ([year isKindOfClass:NSNumber.class]) [parts addObject:[NSString stringWithFormat:@"%llu", [year unsignedLongLongValue]]];
+            else if ([year isKindOfClass:NSString.class] && [year length]) [parts addObject:year];
+            subtitle = [parts componentsJoinedByString:@" · "];
+        } else {
+            subtitle = @"Album belum tersedia di BloodWave";
+            emptyText = @"Tidak ada lagu untuk album ini.";
+        }
+    } else if ([kind isEqualToString:@"track"] || [kind isEqualToString:@"video"]) {
+        NSDictionary *current = nil;
+        for (NSDictionary *item in all) {
+            if ([[self mediaIdentity:item[@"media"]] isEqualToString:key]) {
+                current = item;
+                break;
+            }
+        }
+        if (current) {
+            NSDictionary *track = current[@"track"];
+            title = [self titleForSong:track];
+            if (!title.length) title = @"Lagu";
+            NSString *artist = [self artistForSong:track];
+            NSMutableArray<NSString *> *parts = [NSMutableArray array];
+            if (artist.length) [parts addObject:artist];
+            NSString *duration = [self durationTextForTrack:track];
+            if (duration.length) [parts addObject:duration];
+            id source = current[@"media"][@"source"];
+            if ([source isKindOfClass:NSString.class] && [source length]) [parts addObject:[NSString stringWithFormat:@"Sumber: %@", source]];
+            if ([track[@"explicit"] isKindOfClass:NSNumber.class] && [track[@"explicit"] boolValue]) [parts addObject:@"Eksplisit"];
+            subtitle = [parts componentsJoinedByString:@" · "];
+            NSMutableSet<NSString *> *seen = [NSMutableSet setWithObject:key];
+            [rows addObject:[self trackRowForItem:current subtitle:[self detailSubtitleForTrack:track includePosition:NO]]];
+            NSString *trackTitle = [self titleForSong:track].lowercaseString;
+            NSString *trackArtistKey = [self artistKeyForTrack:track];
+            for (NSDictionary *item in all) {
+                NSString *itemKey = [self mediaIdentity:item[@"media"]];
+                if ([seen containsObject:itemKey]) continue;
+                NSString *otherTitle = [self titleForSong:item[@"track"]].lowercaseString;
+                BOOL sameTitle = trackTitle.length && [otherTitle isEqualToString:trackTitle];
+                BOOL sameArtist = trackArtistKey.length && [[self artistKeyForTrack:item[@"track"]] isEqualToString:trackArtistKey];
+                if (!sameTitle && !sameArtist) continue;
+                [seen addObject:itemKey];
+                NSString *label = sameTitle ? @"Versi lain" : @"Terkait";
+                [rows addObject:[self trackRowForItem:item subtitle:[NSString stringWithFormat:@"%@ · %@", label, [self detailSubtitleForTrack:item[@"track"] includePosition:NO]]]];
+            }
+        } else {
+            title = title.length ? title : @"Lagu";
+            subtitle = @"Lagu tidak tersedia di BloodWave";
+            emptyText = @"Lagu ini tidak tersedia. Kembali untuk memilih lagu lain.";
+        }
+    } else if ([kind isEqualToString:@"playlist"]) {
+        if ([key isEqualToString:@"playlist:local-queue"]) {
+            uint64_t totalMs = 0;
+            for (NSDictionary *entry in _songs) {
+                NSDictionary *item = [self validatedItem:entry];
+                if (!item) continue;
+                [rows addObject:[self trackRowForItem:item subtitle:[self detailSubtitleForTrack:item[@"track"] includePosition:NO]]];
+                NSDictionary *track = item[@"track"];
+                if ([track[@"duration_ms"] isKindOfClass:NSNumber.class]) totalMs += [track[@"duration_ms"] unsignedLongLongValue];
+            }
+            title = title.length ? title : @"Playlist";
+            subtitle = [NSString stringWithFormat:@"Pemilik: Kamu · Visibilitas: Pribadi · %lu lagu · %@",
+                        (unsigned long)rows.count, [self formatClock:(double)totalMs / 1000.0]];
+            emptyText = @"Playlist ini kosong. Tambahkan lagu dari menu atau Cari.";
+        } else {
+            title = title.length ? title : @"Playlist";
+            subtitle = @"Playlist belum tersedia di BloodWave";
+            emptyText = @"Data playlist ini belum dapat dimuat di BloodWave. Buka di YouTube Music untuk melanjutkan.";
+        }
+    } else if ([kind isEqualToString:@"recent"]) {
+        title = title.length ? title : @"Baru Diputar";
+        for (NSDictionary *entry in _playHistory) {
+            NSDictionary *item = [self validatedItem:entry];
+            if (!item) continue;
+            [rows addObject:[self trackRowForItem:item subtitle:[self detailSubtitleForTrack:item[@"track"] includePosition:NO]]];
+        }
+        subtitle = [NSString stringWithFormat:@"%lu lagu benar-benar diputar", (unsigned long)rows.count];
+        emptyText = @"Belum ada riwayat. Putar lagu untuk melihatnya di sini.";
+    } else if ([kind isEqualToString:@"liked"]) {
+        title = title.length ? title : @"Lagu Disukai";
+        for (NSDictionary *item in _savedItems) {
+            NSDictionary *validated = [self validatedItem:item];
+            if (!validated) continue;
+            [rows addObject:[self trackRowForItem:validated subtitle:[self detailSubtitleForTrack:validated[@"track"] includePosition:NO]]];
+        }
+        subtitle = [NSString stringWithFormat:@"%lu lagu", (unsigned long)rows.count];
+        emptyText = @"Belum ada lagu disukai. Simpan dari menu atau halaman detail.";
+    } else {
+        title = title.length ? title : kind;
+        subtitle = @"Halaman detail belum tersedia di BloodWave";
+        emptyText = @"Data ini belum dapat dimuat di BloodWave.";
+    }
+    _detailRows = rows;
+    _detailKind = kind;
+    _detailTitle.text = title;
+    _detailSubtitle.text = subtitle;
+    _detailEmptyLabel.text = emptyText;
+    _detailEmptyLabel.hidden = rows.count > 0;
+    [self refreshDetailActions];
+    [_detailList reloadData];
+}
+
+- (NSArray<NSDictionary *> *)detailPlayableItems {
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+    for (NSDictionary *row in _detailRows) {
+        id item = row[@"item"];
+        if ([item isKindOfClass:NSDictionary.class]) [items addObject:item];
+    }
+    return items;
+}
+
+- (void)refreshDetailActions {
+    if (!_detailActionStack) return;
+    [self clearStack:_detailActionStack];
+    NSArray<NSDictionary *> *items = [self detailPlayableItems];
+    BOOL allSaved = items.count > 0;
+    for (NSDictionary *item in items) {
+        if (![self isItemSaved:item]) {
+            allSaved = NO;
+            break;
+        }
+    }
+    NSArray<NSString *> *titles = @[@"Putar semua", @"Acak", (allSaved ? @"Tersimpan" : @"Simpan"), @"Bagikan"];
+    NSArray<NSString *> *selectors = @[
+        NSStringFromSelector(@selector(detailPlayAll)),
+        NSStringFromSelector(@selector(detailShuffle)),
+        NSStringFromSelector(@selector(detailToggleSave)),
+        NSStringFromSelector(@selector(detailShare))
+    ];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UIButton *button = [self queueToolButton:titles[i] action:NSSelectorFromString(selectors[i])];
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:76].active = YES;
+        [_detailActionStack addArrangedSubview:button];
+    }
+}
+
+- (void)showDetailAlert:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+        message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Tutup" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)detailPlayAll {
+    NSArray<NSDictionary *> *items = [self detailPlayableItems];
+    if (!items.count) {
+        [self showDetailAlert:@"Tidak dapat memutar" message:@"Tidak ada lagu yang dapat diputar di halaman ini."];
+        return;
+    }
+    [self playContext:items atIndex:0 origin:@"detail"];
+}
+
+- (void)detailShuffle {
+    NSMutableArray<NSDictionary *> *items = [[self detailPlayableItems] mutableCopy];
+    if (!items.count) {
+        [self showDetailAlert:@"Tidak dapat mengacak" message:@"Tidak ada lagu yang dapat diputar di halaman ini."];
+        return;
+    }
+    for (NSUInteger i = items.count; i > 1; i--) {
+        NSUInteger j = arc4random_uniform((uint32_t)i);
+        [items exchangeObjectAtIndex:i - 1 withObjectAtIndex:j];
+    }
+    [self playContext:items atIndex:0 origin:@"detail-shuffle"];
+}
+
+- (void)detailToggleSave {
+    NSArray<NSDictionary *> *items = [self detailPlayableItems];
+    if (!items.count) {
+        [self showDetailAlert:@"Tidak dapat menyimpan" message:@"Tidak ada lagu yang dapat disimpan di halaman ini."];
+        return;
+    }
+    BOOL allSaved = YES;
+    for (NSDictionary *item in items) {
+        if (![self isItemSaved:item]) {
+            allSaved = NO;
+            break;
+        }
+    }
+    NSMutableArray<NSDictionary *> *updated = [_savedItems mutableCopy];
+    for (NSDictionary *item in items) {
+        NSString *key = [self mediaIdentity:item[@"media"]];
+        NSIndexSet *matches = [updated indexesOfObjectsPassingTest:^BOOL(NSDictionary *saved, NSUInteger idx, BOOL *stop) {
+            return [[self mediaIdentity:saved[@"media"]] isEqualToString:key];
+        }];
+        if (allSaved) {
+            if (matches.count) [updated removeObjectsAtIndexes:matches];
+        } else if (!matches.count) {
+            [updated insertObject:item atIndex:0];
+        }
+    }
+    _savedItems = updated;
+    [self saveSavedItems];
+    [self refreshCounts];
+    if ([_detailRoute[@"kind"] isEqualToString:@"liked"]) {
+        _detailRevision++;
+        [self rebuildDetailContent];
+    } else {
+        [self refreshDetailActions];
+    }
+}
+
+- (void)detailShare {
+    NSString *kind = _detailRoute[@"kind"] ?: @"";
+    NSMutableArray *shareItems = [NSMutableArray array];
+    if ([kind isEqualToString:@"track"]) {
+        NSString *key = _detailRoute[@"key"] ?: @"";
+        NSDictionary *item = nil;
+        for (NSDictionary *candidate in [self allKnownItems]) {
+            if ([[self mediaIdentity:candidate[@"media"]] isEqualToString:key]) {
+                item = candidate;
+                break;
+            }
+        }
+        if (item) {
+            NSDictionary *track = item[@"track"];
+            NSString *title = [self titleForSong:track];
+            NSString *artist = [self artistForSong:track];
+            NSString *text = artist.length ? [NSString stringWithFormat:@"%@ - %@", title, artist] : title;
+            if (text.length) [shareItems addObject:text];
+            NSString *source = item[@"media"][@"source"];
+            NSString *ident = item[@"media"][@"id"];
+            if ([source isEqualToString:@"youtube_music"] && ident.length) {
+                NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://music.youtube.com/watch?v=%@", ident]];
+                if (url) [shareItems addObject:url];
+            } else if ([source isEqualToString:@"local"] && ident.length &&
+                       [NSFileManager.defaultManager fileExistsAtPath:ident]) {
+                [shareItems addObject:[NSURL fileURLWithPath:ident]];
+            }
+        }
+    } else {
+        NSArray<NSDictionary *> *items = [self detailPlayableItems];
+        if (items.count) {
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            if (_detailTitle.text.length) [lines addObject:_detailTitle.text];
+            if (_detailSubtitle.text.length) [lines addObject:_detailSubtitle.text];
+            for (NSUInteger i = 0; i < items.count && i < 5; i++) {
+                NSDictionary *track = items[i][@"track"];
+                NSString *line = [self detailSubtitleForTrack:track includePosition:NO];
+                NSString *title = [self titleForSong:track];
+                [lines addObject:line.length ? [NSString stringWithFormat:@"%@ - %@", title, line] : title];
+            }
+            NSString *text = [lines componentsJoinedByString:@"
+"];
+            if (text.length) [shareItems addObject:text];
+        }
+    }
+    if (!shareItems.count) {
+        [self showDetailAlert:@"Tidak dapat membagikan" message:@"Tidak ada data yang dapat dibagikan di halaman ini."];
+        return;
+    }
+    UIActivityViewController *activity = [[UIActivityViewController alloc] initWithActivityItems:shareItems applicationActivities:nil];
+    activity.popoverPresentationController.sourceView = _detailSection;
+    activity.popoverPresentationController.sourceRect = _detailSection.bounds;
+    [self presentViewController:activity animated:YES completion:nil];
+}
+
+- (void)detailRowSelectedAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_detailRows.count) return;
+    NSDictionary *row = _detailRows[index];
+    id item = row[@"item"];
+    if ([item isKindOfClass:NSDictionary.class]) {
+        [self playItem:item origin:@"detail"];
+        return;
+    }
+    NSString *rowType = row[@"row_type"];
+    NSString *key = row[@"key"];
+    if (key.length && ([rowType isEqualToString:@"artist"] || [rowType isEqualToString:@"album"] || [rowType isEqualToString:@"playlist"])) {
+        if ([rowType isEqualToString:_detailRoute[@"kind"]] && [key isEqualToString:_detailRoute[@"key"]]) return;
+        [self pushDetailRoute:@{@"kind": rowType, @"key": key, @"title": row[@"title"] ?: @"", @"scroll": @0}];
+        return;
+    }
+    [self showDetailAlert:@"Tidak tersedia" message:@"Item ini belum dapat dibuka di BloodWave."];
+}
+
+- (void)openDetailForItem:(NSDictionary *)item {
+    NSDictionary *validated = [self validatedItem:item];
+    if (!validated) {
+        [self showDetailAlert:@"Tidak tersedia" message:@"Lagu ini tidak tersedia. Pilih lagu lain."];
+        return;
+    }
+    NSString *key = [self mediaIdentity:validated[@"media"]];
+    NSString *title = [self titleForSong:validated[@"track"]];
+    NSDictionary *route = @{@"kind": @"track", @"key": key, @"title": title ?: @"", @"scroll": @0};
+    if (_section == BWSectionDetail) {
+        if ([_detailRoute[@"kind"] isEqualToString:@"track"] && [_detailRoute[@"key"] isEqualToString:key]) return;
+        [self pushDetailRoute:route];
+    } else {
+        [self openRootDetailWithKind:@"track" key:key title:title];
+    }
+}
+
+- (void)playItem:(NSDictionary *)item origin:(NSString *)origin {
+    NSDictionary *validated = [self validatedItem:item];
+    if (!validated) {
+        [self showDetailAlert:@"Tidak tersedia" message:@"Lagu ini tidak tersedia. Pilih lagu lain."];
+        return;
+    }
+    NSString *key = [self mediaIdentity:validated[@"media"]];
+    for (NSUInteger i = 0; i < _songs.count; i++) {
+        if ([[self mediaIdentity:_songs[i][@"media"]] isEqualToString:key]) {
+            [self selectEntryAtIndex:(NSInteger)i];
+            return;
+        }
+    }
+    NSDictionary *entry = [self entryFromItem:validated entryId:_nextEntryId origin:origin ?: @"queue"];
+    if (!entry) {
+        [self showDetailAlert:@"Tidak tersedia" message:@"Lagu ini tidak tersedia. Pilih lagu lain."];
+        return;
+    }
+    [self invalidateQueueUndo];
+    _nextEntryId++;
+    NSMutableArray<NSDictionary *> *updated = [_songs mutableCopy];
+    [updated addObject:entry];
+    _songs = updated;
+    if (_shuffled && _shuffleOriginalIds) {
+        NSMutableArray<NSNumber *> *original = [_shuffleOriginalIds mutableCopy];
+        NSNumber *ident = entry[@"entry_id"];
+        if ([ident isKindOfClass:NSNumber.class]) [original addObject:ident];
+        _shuffleOriginalIds = original;
+    }
+    _queueRevision++;
+    [self reloadAllTables];
+    [self rebuildHome];
+    [self refreshDerived];
+    [self selectEntryAtIndex:(NSInteger)_songs.count - 1];
+}
+
+- (void)historyCardTapped:(UIButton *)button {
+    BWRowTarget *target = [self targetForButton:button];
+    if (![self validateTarget:target] || target.listId != BWListHistory) return;
+    NSDictionary *entry = _playHistory[target.index];
+    NSDictionary *item = [self validatedItem:@{@"media": entry[@"media"], @"track": entry[@"track"]}];
+    if (item) [self playItem:item origin:@"history"];
+}
+
+- (void)historyMenu:(UIButton *)button {
+    BWRowTarget *target = [self targetForButton:button];
+    if (![self validateTarget:target] || target.listId != BWListHistory) return;
+    [self presentMenuForTarget:target source:button];
+}
+
+- (void)detailMenu:(UIButton *)button {
+    BWRowTarget *target = [self targetForButton:button];
+    if (![self validateTarget:target] || target.listId != BWListDetail) return;
+    [self presentMenuForTarget:target source:button];
+}
 
 - (void)moodTapped:(UIButton *)button {
     _moodIndex = button.tag;
     [self refreshMoods];
+    [self rebuildHome];
 }
 
 - (BWRowTarget *)targetForButton:(UIButton *)button {
@@ -668,32 +1297,44 @@ static const uint64_t BWListSearch = 2;
 - (void)presentMenuForTarget:(BWRowTarget *)target source:(UIView *)source {
     if (![self validateTarget:target]) return;
     NSDictionary *item = nil;
+    NSString *origin = @"queue";
     if (target.listId == BWListSearch) {
         NSDictionary *searchItem = [self searchItemAtIndex:(NSInteger)target.index];
         if (!searchItem) return;
         item = @{@"media": searchItem[@"media"], @"track": searchItem[@"track"]};
+        origin = @"search";
     } else if (target.listId == BWListQueue) {
         NSInteger index = [self indexOfEntryId:target.entryId];
         if (index < 0) return;
         NSDictionary *entry = _songs[index];
         item = @{@"media": entry[@"media"], @"track": entry[@"track"]};
+    } else if (target.listId == BWListHistory) {
+        NSDictionary *entry = _playHistory[target.index];
+        item = @{@"media": entry[@"media"], @"track": entry[@"track"]};
+        origin = @"history";
+    } else if (target.listId == BWListDetail) {
+        NSDictionary *row = _detailRows[target.index];
+        item = row[@"item"];
+        origin = @"detail";
     }
-    if (!item) return;
+    if (![item isKindOfClass:NSDictionary.class]) return;
     NSDictionary *track = item[@"track"];
     NSString *title = [self titleForSong:track];
     NSString *artist = [self artistForSong:track];
+    BOOL saved = [self isItemSaved:item];
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title.length ? title : @"Lagu"
         message:artist.length ? artist : nil preferredStyle:UIAlertControllerStyleActionSheet];
     __weak PlayerController *weakSelf = self;
-    NSString *origin = target.listId == BWListSearch ? @"search" : @"queue";
     [sheet addAction:[UIAlertAction actionWithTitle:@"Putar sekarang" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
             PlayerController *s = weakSelf;
             if (!s || ![s validateTarget:target]) return;
             if (target.listId == BWListSearch) {
                 [s playSearchItemAtIndex:(NSInteger)target.index];
-            } else {
+            } else if (target.listId == BWListQueue) {
                 [s activateQueueTarget:target];
+            } else {
+                [s playItem:item origin:origin];
             }
         }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Putar berikutnya" style:UIAlertActionStyleDefault
@@ -708,6 +1349,26 @@ static const uint64_t BWListSearch = 2;
             if (!s || ![s validateTarget:target]) return;
             [s appendQueueItem:item origin:origin];
         }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:(saved ? @"Hapus dari Lagu Disukai" : @"Simpan ke Lagu Disukai")
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            PlayerController *s = weakSelf;
+            if (!s || ![s validateTarget:target]) return;
+            [s toggleSavedItem:item];
+        }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Lihat detail" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            PlayerController *s = weakSelf;
+            if (!s || ![s validateTarget:target]) return;
+            [s openDetailForItem:item];
+        }]];
+    if (target.listId == BWListHistory) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Hapus dari riwayat" style:UIAlertActionStyleDestructive
+            handler:^(__unused UIAlertAction *action) {
+                PlayerController *s = weakSelf;
+                if (!s || ![s validateTarget:target]) return;
+                [s removePlayHistoryAtIndex:(NSUInteger)target.index mediaKey:target.mediaKey];
+            }]];
+    }
     [sheet addAction:[UIAlertAction actionWithTitle:@"Tutup" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = source;
     sheet.popoverPresentationController.sourceRect = source ? source.bounds : CGRectZero;
@@ -1214,6 +1875,361 @@ static const uint64_t BWListSearch = 2;
     return card;
 }
 
+- (NSURL *)playHistoryURL {
+    return [self.applicationDataDirectoryURL URLByAppendingPathComponent:@"guest-play-history.json"];
+}
+
+- (NSURL *)likedURL {
+    return [self.applicationDataDirectoryURL URLByAppendingPathComponent:@"guest-liked.json"];
+}
+
+- (NSDictionary *)validatedEntry:(id)raw seenIds:(NSMutableSet<NSNumber *> *)seenIds {
+    if (![raw isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *entry = (NSDictionary *)raw;
+    id rawId = entry[@"entry_id"];
+    if (![rawId isKindOfClass:NSNumber.class]) return nil;
+    uint64_t entryId = [rawId unsignedLongLongValue];
+    if (!entryId || [seenIds containsObject:@(entryId)]) return nil;
+    [seenIds addObject:@(entryId)];
+    NSDictionary *media = [self normalizedMedia:entry[@"media"]];
+    if (!media) return nil;
+    id origin = entry[@"origin"];
+    if (![origin isKindOfClass:NSString.class] || ![origin length]) return nil;
+    NSDictionary *track = [self validatedTrack:entry[@"track"]];
+    if (!track) return nil;
+    return @{
+        @"entry_id": @(entryId),
+        @"media": media,
+        @"origin": origin,
+        @"track": track
+    };
+}
+
+- (void)loadPlayHistory {
+    _playHistory = [NSMutableArray array];
+    _historyPaused = NO;
+    NSData *data = [NSData dataWithContentsOfURL:self.playHistoryURL];
+    if (!data.length) return;
+    id raw = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    NSDictionary *dict = [raw isKindOfClass:NSDictionary.class] ? raw : nil;
+    id version = dict[@"version"], profile = dict[@"profile"], paused = dict[@"paused"], rawEntries = dict[@"entries"];
+    BOOL valid = dict && [version isKindOfClass:NSNumber.class] && [version unsignedLongLongValue] == 1 &&
+        [profile isKindOfClass:NSString.class] && [profile isEqualToString:@"guest"] &&
+        [paused isKindOfClass:NSNumber.class] && [rawEntries isKindOfClass:NSArray.class] &&
+        [(NSArray *)rawEntries count] <= 100;
+    NSMutableArray<NSDictionary *> *parsed = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
+    NSMutableSet<NSString *> *mediaKeys = [NSMutableSet set];
+    if (valid) {
+        for (id entry in (NSArray *)rawEntries) {
+            NSDictionary *checked = [self validatedEntry:entry seenIds:ids];
+            NSString *key = checked ? [self mediaIdentity:checked[@"media"]] : @"";
+            if (!checked || !key.length || [mediaKeys containsObject:key]) {
+                valid = NO;
+                break;
+            }
+            [mediaKeys addObject:key];
+            [parsed addObject:checked];
+        }
+    }
+    if (!valid) {
+        [NSFileManager.defaultManager removeItemAtURL:self.playHistoryURL error:NULL];
+        return;
+    }
+    _historyPaused = [paused boolValue];
+    _playHistory = parsed;
+    _historyRevision++;
+}
+
+- (void)savePlayHistory {
+    NSDictionary *payload = @{
+        @"version": @1,
+        @"profile": @"guest",
+        @"paused": @(_historyPaused),
+        @"entries": _playHistory ?: @[]
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!data.length) return;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:self.applicationDataDirectoryURL
+                                                withIntermediateDirectories:YES attributes:nil error:NULL]) return;
+    [data writeToURL:self.playHistoryURL options:NSDataWritingAtomic error:NULL];
+}
+
+- (void)recordPlayHistoryEntry:(NSDictionary *)entry {
+    if (_historyPaused || _restoringSnapshot) return;
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
+    NSDictionary *validated = [self validatedEntry:entry seenIds:ids];
+    if (!validated) return;
+    NSString *key = [self mediaIdentity:validated[@"media"]];
+    uint64_t entryId = [validated[@"entry_id"] unsignedLongLongValue];
+    NSMutableArray<NSDictionary *> *updated = [NSMutableArray array];
+    for (NSDictionary *existing in _playHistory) {
+        if ([existing[@"entry_id"] unsignedLongLongValue] == entryId) continue;
+        if ([[self mediaIdentity:existing[@"media"]] isEqualToString:key]) continue;
+        [updated addObject:existing];
+    }
+    [updated insertObject:validated atIndex:0];
+    while (updated.count > 100) [updated removeLastObject];
+    _playHistory = updated;
+    _historyRevision++;
+    [self savePlayHistory];
+    [self rebuildHome];
+    [self refreshCounts];
+}
+
+- (void)recordCurrentPlaybackIfNeeded {
+    if (_historyPaused || _restoringSnapshot) return;
+    NSDictionary *entry = [self entryAtIndex:_index];
+    if (!entry) return;
+    NSString *key = [self mediaIdentity:entry[@"media"]];
+    if (!key.length) return;
+    if (_historyRecordedKey && [_historyRecordedKey isEqualToString:key]) return;
+    _historyRecordedKey = key;
+    [self recordPlayHistoryEntry:entry];
+}
+
+- (void)removePlayHistoryAtIndex:(NSUInteger)index mediaKey:(NSString *)mediaKey {
+    if (index >= _playHistory.count) return;
+    if (mediaKey.length && ![mediaKey isEqualToString:[self mediaIdentity:_playHistory[index][@"media"]]]) return;
+    [_playHistory removeObjectAtIndex:index];
+    _historyRevision++;
+    [self savePlayHistory];
+    [self rebuildHome];
+    [self refreshCounts];
+    if ([_detailKind isEqualToString:@"recent"] && [_detailRoute[@"kind"] isEqualToString:@"recent"]) {
+        _detailRevision++;
+        [self rebuildDetailContent];
+    }
+}
+
+- (void)clearPlayHistory {
+    [_playHistory removeAllObjects];
+    _historyRevision++;
+    [NSFileManager.defaultManager removeItemAtURL:self.playHistoryURL error:NULL];
+    [self rebuildHome];
+    [self refreshCounts];
+    if ([_detailRoute[@"kind"] isEqualToString:@"recent"]) {
+        _detailRevision++;
+        [self rebuildDetailContent];
+    }
+}
+
+- (void)setHistoryPaused:(BOOL)paused {
+    _historyPaused = paused;
+    [self savePlayHistory];
+}
+
+- (void)loadSavedItems {
+    _savedItems = [NSMutableArray array];
+    NSData *data = [NSData dataWithContentsOfURL:self.likedURL];
+    if (!data.length) return;
+    id raw = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    NSDictionary *dict = [raw isKindOfClass:NSDictionary.class] ? raw : nil;
+    id version = dict[@"version"], profile = dict[@"profile"], rawEntries = dict[@"entries"];
+    BOOL valid = dict && [version isKindOfClass:NSNumber.class] && [version unsignedLongLongValue] == 1 &&
+        [profile isKindOfClass:NSString.class] && [profile isEqualToString:@"guest"] &&
+        [rawEntries isKindOfClass:NSArray.class];
+    NSMutableArray<NSDictionary *> *parsed = [NSMutableArray array];
+    NSMutableSet<NSString *> *mediaKeys = [NSMutableSet set];
+    if (valid) {
+        for (id entry in (NSArray *)rawEntries) {
+            NSDictionary *item = [self validatedItem:entry];
+            NSString *key = item ? [self mediaIdentity:item[@"media"]] : @"";
+            if (!item || !key.length || [mediaKeys containsObject:key]) {
+                valid = NO;
+                break;
+            }
+            [mediaKeys addObject:key];
+            [parsed addObject:item];
+        }
+    }
+    if (!valid) {
+        [NSFileManager.defaultManager removeItemAtURL:self.likedURL error:NULL];
+        return;
+    }
+    _savedItems = parsed;
+}
+
+- (void)saveSavedItems {
+    NSDictionary *payload = @{@"version": @1, @"profile": @"guest", @"entries": _savedItems ?: @[]};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!data.length) return;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:self.applicationDataDirectoryURL
+                                                withIntermediateDirectories:YES attributes:nil error:NULL]) return;
+    [data writeToURL:self.likedURL options:NSDataWritingAtomic error:NULL];
+}
+
+- (BOOL)isItemSaved:(NSDictionary *)item {
+    NSString *key = [self mediaIdentity:item[@"media"]];
+    if (!key.length) return NO;
+    for (NSDictionary *saved in _savedItems) {
+        if ([[self mediaIdentity:saved[@"media"]] isEqualToString:key]) return YES;
+    }
+    return NO;
+}
+
+- (void)toggleSavedItem:(NSDictionary *)item {
+    NSDictionary *validated = [self validatedItem:item];
+    if (!validated) return;
+    NSString *key = [self mediaIdentity:validated[@"media"]];
+    NSMutableArray<NSDictionary *> *updated = [NSMutableArray array];
+    BOOL removed = NO;
+    for (NSDictionary *saved in _savedItems) {
+        if ([[self mediaIdentity:saved[@"media"]] isEqualToString:key]) {
+            removed = YES;
+            continue;
+        }
+        [updated addObject:saved];
+    }
+    if (!removed) [updated insertObject:validated atIndex:0];
+    _savedItems = updated;
+    [self saveSavedItems];
+    if ([_detailRoute[@"kind"] isEqualToString:@"liked"]) {
+        _detailRevision++;
+        [self rebuildDetailContent];
+    } else {
+        [self refreshDetailActions];
+    }
+    [self refreshCounts];
+}
+
+- (NSArray<NSDictionary *> *)allKnownItems {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSMutableArray<id> *sources = [NSMutableArray array];
+    if (_songs) [sources addObjectsFromArray:_songs];
+    if (_playHistory) [sources addObjectsFromArray:_playHistory];
+    if (_searchRawResults) [sources addObjectsFromArray:_searchRawResults];
+    if (_savedItems) [sources addObjectsFromArray:_savedItems];
+    for (id raw in sources) {
+        NSDictionary *item = [self validatedItem:raw];
+        if (!item) continue;
+        NSString *key = [self mediaIdentity:item[@"media"]];
+        if (!key.length || [seen containsObject:key]) continue;
+        [seen addObject:key];
+        [out addObject:item];
+    }
+    return out;
+}
+
+- (NSArray<NSDictionary *> *)artistCatalog {
+    NSMutableDictionary<NSString *, NSDictionary *> *byKey = [NSMutableDictionary dictionary];
+    for (NSDictionary *item in [self allKnownItems]) {
+        NSDictionary *track = item[@"track"];
+        NSString *name = [self artistForSong:track];
+        NSString *key = [self artistKeyForTrack:track];
+        if (!name.length || !key.length) continue;
+        NSDictionary *existing = byKey[key];
+        NSInteger count = existing ? [existing[@"count"] integerValue] + 1 : 1;
+        NSString *album = track[@"album"];
+        NSMutableSet<NSString *> *albums = existing ? [existing[@"albums"] mutableCopy] : [NSMutableSet set];
+        NSString *albumKey = [self albumKeyForTrack:track];
+        if (albumKey.length && [album isKindOfClass:NSString.class] && album.length) [albums addObject:albumKey];
+        byKey[key] = @{@"key": key, @"title": name, @"count": @(count), @"albums": albums};
+    }
+    NSArray<NSString *> *keys = [byKey.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSString *key in keys) {
+        NSDictionary *entry = byKey[key];
+        NSString *title = entry[@"title"];
+        if (![title isKindOfClass:NSString.class] || !title.length) continue;
+        [out addObject:@{
+            @"key": key,
+            @"title": title,
+            @"subtitle": [NSString stringWithFormat:@"%ld lagu · %lu album",
+                          (long)[entry[@"count"] integerValue], (unsigned long)[entry[@"albums"] count]]
+        }];
+    }
+    return [out sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"title"] localizedCaseInsensitiveCompare:b[@"title"]];
+    }];
+}
+
+- (NSArray<NSDictionary *> *)albumCatalogFromItems:(NSArray<NSDictionary *> *)items {
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *byKey = [NSMutableDictionary dictionary];
+    for (NSDictionary *item in items) {
+        NSDictionary *track = item[@"track"];
+        NSString *album = track[@"album"];
+        NSString *key = [self albumKeyForTrack:track];
+        if (![album isKindOfClass:NSString.class] || !album.length || !key.length) continue;
+        NSMutableDictionary *entry = byKey[key];
+        if (!entry) {
+            entry = [@{@"key": key, @"title": album, @"count": @0, @"artist": [self artistForSong:track]} mutableCopy];
+            byKey[key] = entry;
+        }
+        entry[@"count"] = @([entry[@"count"] integerValue] + 1);
+    }
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSString *key in [byKey.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
+        NSDictionary *entry = byKey[key];
+        [out addObject:@{
+            @"key": key,
+            @"title": entry[@"title"],
+            @"subtitle": [NSString stringWithFormat:@"%@ · %ld lagu",
+                          entry[@"artist"], (long)[entry[@"count"] integerValue]]
+        }];
+    }
+    return [out sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"title"] localizedCaseInsensitiveCompare:b[@"title"]];
+    }];
+}
+
+- (NSArray<NSDictionary *> *)sortedByDiscAndTrack:(NSArray<NSDictionary *> *)items {
+    NSMutableArray<NSDictionary *> *decorated = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSUInteger i = 0; i < items.count; i++) {
+        [decorated addObject:@{@"item": items[i], @"index": @(i)}];
+    }
+    [decorated sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSDictionary *ta = a[@"item"][@"track"], *tb = b[@"item"][@"track"];
+        uint64_t da = [ta[@"disc_no"] isKindOfClass:NSNumber.class] ? [ta[@"disc_no"] unsignedLongLongValue] : 0;
+        uint64_t db = [tb[@"disc_no"] isKindOfClass:NSNumber.class] ? [tb[@"disc_no"] unsignedLongLongValue] : 0;
+        if (da != db) return da < db ? NSOrderedAscending : NSOrderedDescending;
+        uint64_t na = [ta[@"track_no"] isKindOfClass:NSNumber.class] ? [ta[@"track_no"] unsignedLongLongValue] : 0;
+        uint64_t nb = [tb[@"track_no"] isKindOfClass:NSNumber.class] ? [tb[@"track_no"] unsignedLongLongValue] : 0;
+        if (na != nb) return na < nb ? NSOrderedAscending : NSOrderedDescending;
+        return [a[@"index"] compare:b[@"index"]];
+    }];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:decorated.count];
+    for (NSDictionary *wrapper in decorated) [out addObject:wrapper[@"item"]];
+    return out;
+}
+
+- (NSArray<NSArray<NSString *> *> *)moodKeywords {
+    return @[
+        @[],
+        @[@"senja", @"akustik", @"acoustic", @"sunset"],
+        @[@"fokus", @"focus", @"instrumental", @"lofi", @"lo-fi", @"study"],
+        @[@"jazz", @"malam", @"night", @"blues", @"soul"],
+        @[@"indie", @"lokal", @"local"]
+    ];
+}
+
+- (NSString *)moodTitleAtIndex:(NSInteger)index {
+    NSArray<NSString *> *titles = @[@"Semua", @"Senja akustik", @"Fokus", @"Jazz malam", @"Indie lokal"];
+    return index >= 0 && index < (NSInteger)titles.count ? titles[index] : @"Semua";
+}
+
+- (BOOL)entry:(NSDictionary *)entry matchesMoodIndex:(NSInteger)index {
+    if (index <= 0) return YES;
+    NSDictionary *track = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
+    NSString *text = [NSString stringWithFormat:@"%@ %@ %@ %@",
+        [self titleForSong:track], [self artistForSong:track], track[@"album"] ?: @"", track[@"kind"] ?: @""].lowercaseString;
+    NSArray<NSString *> *keywords = [self moodKeywords][MIN(index, 4)];
+    for (NSString *keyword in keywords) {
+        if ([text rangeOfString:keyword].location != NSNotFound) return YES;
+    }
+    if (index == 4) {
+        NSDictionary *media = entry[@"media"];
+        if ([media[@"source"] isKindOfClass:NSString.class] && [media[@"source"] isEqualToString:@"local"]) return YES;
+    }
+    return NO;
+}
+
+- (void)loadMoreHistory {
+    _historyVisibleLimit += 12;
+    [self rebuildHome];
+}
+
 - (void)clearStack:(UIStackView *)stack {
     while (stack.arrangedSubviews.count) {
         UIView *view = stack.arrangedSubviews.firstObject;
@@ -1226,25 +2242,38 @@ static const uint64_t BWListSearch = 2;
     if (!_homeCardsStack || !_quickStack) return;
     [self clearStack:_homeCardsStack];
     [self clearStack:_quickStack];
-    BOOL empty = _songs.count == 0;
-    _homeEmptyView.hidden = !empty;
-    _listenHeader.hidden = empty;
-    _homeCardsScroll.hidden = empty;
-    _quickHeader.hidden = empty;
-    _quickStack.hidden = empty;
-    if (empty) return;
-    for (NSUInteger i = 0; i < _songs.count; i++) {
-        NSDictionary *entry = _songs[i];
+    NSArray<NSDictionary *> *history = _playHistory ?: @[];
+    NSMutableArray<NSDictionary *> *quick = [NSMutableArray array];
+    for (NSDictionary *entry in _songs) {
+        if ([self entry:entry matchesMoodIndex:_moodIndex]) [quick addObject:entry];
+    }
+    BOOL hasHistory = history.count > 0;
+    BOOL hasQuick = quick.count > 0;
+    _listenHeader.hidden = !hasHistory;
+    _homeCardsScroll.hidden = !hasHistory;
+    _quickHeader.hidden = !hasQuick;
+    _quickSourceLabel.hidden = !hasQuick;
+    _quickStack.hidden = !hasQuick;
+    _homeEmptyView.hidden = hasHistory || hasQuick;
+    if (_quickSourceLabel) {
+        _quickSourceLabel.text = [NSString stringWithFormat:@"Sumber: Antrean · Filter: %@", [self moodTitleAtIndex:_moodIndex]];
+    }
+    if (!hasHistory && !hasQuick) return;
+    NSString *currentKey = [self mediaIdentity:[self entryAtIndex:_index][@"media"]];
+    NSUInteger visibleLimit = MAX(_historyVisibleLimit, (NSUInteger)1);
+    for (NSUInteger i = 0; i < history.count && i < visibleLimit; i++) {
+        NSDictionary *entry = history[i];
         NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
         NSString *title = [self titleForSong:song];
         NSString *artist = [self artistForSong:song];
-        BOOL active = (NSInteger)i == _index;
+        NSString *key = [self mediaIdentity:entry[@"media"]];
+        BOOL active = currentKey.length && [currentKey isEqualToString:key];
         BWRowTarget *rowTarget = [BWRowTarget new];
-        rowTarget.listId = BWListQueue;
-        rowTarget.revision = _queueRevision;
+        rowTarget.listId = BWListHistory;
+        rowTarget.revision = _historyRevision;
         rowTarget.entryId = [entry[@"entry_id"] unsignedLongLongValue];
         rowTarget.index = i;
-        // Kartu Dengarkan lagi 166 × 216
+        rowTarget.mediaKey = key;
         UIView *card = [UIView new];
         card.translatesAutoresizingMaskIntoConstraints = NO;
         [card.widthAnchor constraintEqualToConstant:166].active = YES;
@@ -1262,9 +2291,19 @@ static const uint64_t BWListSearch = 2;
         BWTargetButton *cardTap = [[BWTargetButton alloc] initWithFrame:CGRectZero];
         cardTap.rowTarget = rowTarget;
         cardTap.accessibilityLabel = artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
-        [cardTap addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [cardTap addTarget:self action:@selector(historyCardTapped:) forControlEvents:UIControlEventTouchUpInside];
         cardTap.translatesAutoresizingMaskIntoConstraints = NO;
         [card addSubview:cardTap];
+        BWTargetButton *menu = [[BWTargetButton alloc] initWithFrame:CGRectZero];
+        menu.rowTarget = rowTarget;
+        [menu setImage:[self symbol:@"ellipsis" pointSize:16 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
+        menu.tintColor = BWHex(@"FAF8F8");
+        menu.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+        menu.layer.cornerRadius = 18;
+        menu.accessibilityLabel = @"Opsi lainnya";
+        [menu addTarget:self action:@selector(historyMenu:) forControlEvents:UIControlEventTouchUpInside];
+        menu.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:menu];
         [NSLayoutConstraint activateConstraints:@[
             [cardStack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
             [cardStack.topAnchor constraintEqualToAnchor:card.topAnchor],
@@ -1273,10 +2312,32 @@ static const uint64_t BWListSearch = 2;
             [cardTap.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
             [cardTap.topAnchor constraintEqualToAnchor:card.topAnchor],
             [cardTap.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
-            [cardTap.bottomAnchor constraintEqualToAnchor:card.bottomAnchor]
+            [cardTap.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+            [menu.topAnchor constraintEqualToAnchor:card.topAnchor constant:6],
+            [menu.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-6],
+            [menu.widthAnchor constraintEqualToConstant:36],
+            [menu.heightAnchor constraintEqualToConstant:36]
         ]];
         [_homeCardsStack addArrangedSubview:card];
-        // Baris Pilihan cepat 60 pt
+    }
+    if (history.count > visibleLimit) {
+        UIButton *more = [self pillButton:@"Muat lagi" image:nil action:@selector(loadMoreHistory)
+                              background:BWHex(@"302D31") foreground:BWHex(@"FAF8F8")];
+        [_homeCardsStack addArrangedSubview:more];
+    }
+    for (NSUInteger i = 0; i < quick.count; i++) {
+        NSDictionary *entry = quick[i];
+        NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : @{};
+        NSString *title = [self titleForSong:song];
+        NSString *artist = [self artistForSong:song];
+        NSString *key = [self mediaIdentity:entry[@"media"]];
+        BOOL active = currentKey.length && [currentKey isEqualToString:key];
+        BWRowTarget *rowTarget = [BWRowTarget new];
+        rowTarget.listId = BWListQueue;
+        rowTarget.revision = _queueRevision;
+        rowTarget.entryId = [entry[@"entry_id"] unsignedLongLongValue];
+        rowTarget.index = i;
+        rowTarget.mediaKey = key;
         UIView *row = [UIView new];
         row.translatesAutoresizingMaskIntoConstraints = NO;
         [row.heightAnchor constraintEqualToConstant:60].active = YES;
@@ -1342,27 +2403,25 @@ static const uint64_t BWListSearch = 2;
         artistCounts[artist] = @(artistCounts[artist].integerValue + 1);
     }
     NSString *countText = [NSString stringWithFormat:@"%lu lagu", (unsigned long)count];
-    if (_libraryLikedDetail) _libraryLikedDetail.text = countText;
+    if (_libraryLikedDetail) _libraryLikedDetail.text = [NSString stringWithFormat:@"%lu lagu", (unsigned long)_savedItems.count];
     if (_libraryPlaylistDetail) _libraryPlaylistDetail.text = countText;
     if (_libraryDeviceDetail) _libraryDeviceDetail.text = countText;
-    if (_libraryRecentDetail) _libraryRecentDetail.text = countText;
-    if (_libraryAlbumsDetail) _libraryAlbumsDetail.text = countText;
+    if (_libraryRecentDetail) _libraryRecentDetail.text = [NSString stringWithFormat:@"%lu lagu", (unsigned long)_playHistory.count];
+    if (_libraryAlbumsDetail) _libraryAlbumsDetail.text = [NSString stringWithFormat:@"%lu album", (unsigned long)[self albumCatalogFromItems:[self allKnownItems]].count];
     if (_libraryArtistsDetail) {
-        _libraryArtistsDetail.text = [NSString stringWithFormat:@"%lu artis", (unsigned long)artists.count];
+        _libraryArtistsDetail.text = [NSString stringWithFormat:@"%lu artis", (unsigned long)[self artistCatalog].count];
     }
     if (_deviceCountLabel) _deviceCountLabel.text = countText;
     if (_deviceEmptyLabel) _deviceEmptyLabel.hidden = count > 0;
     if (_queueEmptyLabel) _queueEmptyLabel.hidden = count > 0;
-    if (_detailSubtitle) {
+    if (_detailSubtitle && !_detailRoute) {
         if (!count) _detailSubtitle.text = @"Belum ada lagu";
         else if ([_detailKind isEqualToString:@"artists"])
             _detailSubtitle.text = [NSString stringWithFormat:@"%lu artis · %lu lagu",
                                     (unsigned long)artists.count, (unsigned long)count];
-        else if ([_detailKind isEqualToString:@"albums"])
-            _detailSubtitle.text = countText;
         else _detailSubtitle.text = countText;
     }
-    if (_detailEmptyLabel) _detailEmptyLabel.hidden = count > 0;
+    if (_detailEmptyLabel && !_detailRoute) _detailEmptyLabel.hidden = count > 0;
     if (_recapLabel && _recapDetailLabel) {
         if (!count) {
             _recapLabel.text = @"0";
@@ -1544,17 +2603,8 @@ static const uint64_t BWListSearch = 2;
         if (!media) return nil;
         id origin = entry[@"origin"];
         if (![origin isKindOfClass:NSString.class] || ![origin length]) return nil;
-        id rawTrack = entry[@"track"];
-        if (![rawTrack isKindOfClass:NSDictionary.class]) return nil;
-        NSDictionary *trackDict = (NSDictionary *)rawTrack;
-        for (NSString *key in @[@"video_id", @"title", @"artist", @"album"]) {
-            if (![trackDict[key] isKindOfClass:NSString.class]) return nil;
-        }
-        id duration = trackDict[@"duration_ms"];
-        if (![duration isKindOfClass:NSNumber.class]) return nil;
-        double durationValue = [duration doubleValue];
-        if (!isfinite(durationValue) || durationValue < 0) return nil;
-        NSDictionary *track = [self normalizedTrack:trackDict];
+        NSDictionary *track = [self validatedTrack:entry[@"track"]];
+        if (!track) return nil;
         [entries addObject:@{
             @"entry_id": @(entryId),
             @"media": media,
@@ -1653,6 +2703,18 @@ static const uint64_t BWListSearch = 2;
     _searchSuggestions = [NSMutableArray array];
     _searchFilter = @"Semua";
     _searchShowingSuggestions = NO;
+    _playHistory = [NSMutableArray array];
+    _historyPaused = NO;
+    _historyRecordedKey = nil;
+    _historyRevision++;
+    _historyVisibleLimit = 12;
+    _savedItems = [NSMutableArray array];
+    _detailRows = [NSMutableArray array];
+    _detailStack = [NSMutableArray array];
+    _detailRoute = nil;
+    _detailRevision++;
+    _detailOriginSection = BWSectionLibrary;
+    _detailOriginScrollY = 0;
     _index = -1;
     _repeatMode = @"off";
     _shuffled = NO;
@@ -1667,6 +2729,8 @@ static const uint64_t BWListSearch = 2;
     [fm removeItemAtURL:self.snapshotURL error:NULL];
     [fm removeItemAtURL:self.localFilesDirectoryURL error:NULL];
     [fm removeItemAtURL:self.searchHistoryURL error:NULL];
+    [fm removeItemAtURL:self.playHistoryURL error:NULL];
+    [fm removeItemAtURL:self.likedURL error:NULL];
     [self refreshSearchFilterButtons];
     [self refreshSearchSuggestions];
     [self refreshRepeatButton];
@@ -1714,6 +2778,13 @@ static const uint64_t BWListSearch = 2;
     _searchFilters = @[@"Semua", @"Lagu", @"Video", @"Album", @"Artis", @"Playlist", @"Podcast", @"Episode"];
     _searchFilter = @"Semua";
     [self loadSearchHistory];
+    _historyVisibleLimit = 12;
+    _savedItems = [NSMutableArray array];
+    _detailRows = [NSMutableArray array];
+    _detailStack = [NSMutableArray array];
+    _detailOriginSection = BWSectionLibrary;
+    [self loadPlayHistory];
+    [self loadSavedItems];
     _durationCache = [NSMutableDictionary dictionary];
     _repeatMode = @"off";
     _nextEntryId = 1;
@@ -1968,7 +3039,8 @@ static const uint64_t BWListSearch = 2;
     UILabel *listenTitle = [self makeLabel:@"Dengarkan lagi"
         font:[UIFont systemFontOfSize:23 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
     UIButton *queueLink = [self linkButton:@"Antrean" action:@selector(openQueue)];
-    _listenHeader = [self horizontalStack:@[listenTitle, [self spacerView], queueLink] spacing:12];
+    UIButton *clearHistoryLink = [self linkButton:@"Hapus" action:@selector(clearPlayHistory)];
+    _listenHeader = [self horizontalStack:@[listenTitle, [self spacerView], clearHistoryLink, queueLink] spacing:8];
     ((UIStackView *)_listenHeader).alignment = UIStackViewAlignmentCenter;
     _homeCardsScroll = [UIScrollView new];
     _homeCardsScroll.showsHorizontalScrollIndicator = NO;
@@ -1989,6 +3061,8 @@ static const uint64_t BWListSearch = 2;
     UIButton *quickSearchLink = [self linkButton:@"Cari lagu" action:@selector(showSearchTab)];
     _quickHeader = [self horizontalStack:@[quickTitleLabel, [self spacerView], quickSearchLink] spacing:12];
     ((UIStackView *)_quickHeader).alignment = UIStackViewAlignmentCenter;
+    _quickSourceLabel = [self makeLabel:@"Sumber: Antrean · Filter: Semua"
+        font:[UIFont systemFontOfSize:13 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
     _quickStack = [self verticalStack:@[] spacing:6];
     _quickStack.alignment = UIStackViewAlignmentFill;
     UILabel *emptyTitle = [self makeLabel:@"Belum ada lagu"
@@ -2015,12 +3089,13 @@ static const uint64_t BWListSearch = 2;
     ]];
     _homeEmptyView = emptyContainer;
     UIStackView *homeStack = [self verticalStack:@[homeHeader, moodScroll, _listenHeader, _homeCardsScroll,
-                                                   _quickHeader, _quickStack, _homeEmptyView] spacing:0];
+                                                   _quickHeader, _quickSourceLabel, _quickStack, _homeEmptyView] spacing:0];
     [homeStack setCustomSpacing:13 afterView:homeHeader];
     [homeStack setCustomSpacing:9 afterView:moodScroll];
     [homeStack setCustomSpacing:3 afterView:_listenHeader];
     [homeStack setCustomSpacing:18 afterView:_homeCardsScroll];
     [homeStack setCustomSpacing:3 afterView:_quickHeader];
+    [homeStack setCustomSpacing:10 afterView:_quickSourceLabel];
     [_homeSection addSubview:homeStack];
     [NSLayoutConstraint activateConstraints:@[
         [homeStack.topAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.topAnchor constant:18],
@@ -2239,7 +3314,7 @@ static const uint64_t BWListSearch = 2;
     _detailSection.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:_detailSection];
     UILabel *detailTitleLabel = nil;
-    UIStackView *detailHeader = [self headerWithBackAction:@selector(backToLibrary) title:@"Lagu Disukai"
+    UIStackView *detailHeader = [self headerWithBackAction:@selector(detailBack) title:@"Lagu Disukai"
                                               rightButton:nil];
     // header helper mengembalikan baris; label judulnya diambil dari baris yang diatur.
     detailTitleLabel = (UILabel *)detailHeader.arrangedSubviews[1];
@@ -2251,18 +3326,36 @@ static const uint64_t BWListSearch = 2;
     _detailEmptyLabel = [self makeLabel:@"Belum ada lagu"
         font:[UIFont systemFontOfSize:17 weight:UIFontWeightSemibold] color:BWHex(@"BDB9BC") lines:1];
     _detailEmptyLabel.textAlignment = NSTextAlignmentCenter;
+    _detailActionsScroll = [UIScrollView new];
+    _detailActionsScroll.showsHorizontalScrollIndicator = NO;
+    _detailActionsScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    _detailActionStack = [self horizontalStack:@[] spacing:8];
+    _detailActionStack.alignment = UIStackViewAlignmentCenter;
+    [_detailActionsScroll addSubview:_detailActionStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [_detailActionStack.topAnchor constraintEqualToAnchor:_detailActionsScroll.contentLayoutGuide.topAnchor],
+        [_detailActionStack.bottomAnchor constraintEqualToAnchor:_detailActionsScroll.contentLayoutGuide.bottomAnchor],
+        [_detailActionStack.leadingAnchor constraintEqualToAnchor:_detailActionsScroll.contentLayoutGuide.leadingAnchor constant:20],
+        [_detailActionStack.trailingAnchor constraintEqualToAnchor:_detailActionsScroll.contentLayoutGuide.trailingAnchor constant:-20],
+        [_detailActionStack.heightAnchor constraintEqualToAnchor:_detailActionsScroll.frameLayoutGuide.heightAnchor],
+        [_detailActionsScroll.heightAnchor constraintEqualToConstant:48]
+    ]];
     [_detailSection addSubview:detailHeader];
     [_detailSection addSubview:_detailSubtitle];
+    [_detailSection addSubview:_detailActionsScroll];
     [_detailSection addSubview:_detailList];
     [_detailSection addSubview:_detailEmptyLabel];
     [NSLayoutConstraint activateConstraints:@[
         [detailHeader.topAnchor constraintEqualToAnchor:_detailSection.topAnchor constant:12],
         [detailHeader.leadingAnchor constraintEqualToAnchor:_detailSection.leadingAnchor constant:20],
         [detailHeader.trailingAnchor constraintEqualToAnchor:_detailSection.trailingAnchor constant:-20],
-        [_detailSubtitle.topAnchor constraintEqualToAnchor:detailHeader.bottomAnchor constant:12],
+        [_detailSubtitle.topAnchor constraintEqualToAnchor:detailHeader.bottomAnchor constant:8],
         [_detailSubtitle.leadingAnchor constraintEqualToAnchor:_detailSection.leadingAnchor constant:20],
         [_detailSubtitle.trailingAnchor constraintEqualToAnchor:_detailSection.trailingAnchor constant:-20],
-        [_detailList.topAnchor constraintEqualToAnchor:_detailSubtitle.bottomAnchor constant:12],
+        [_detailActionsScroll.topAnchor constraintEqualToAnchor:_detailSubtitle.bottomAnchor constant:8],
+        [_detailActionsScroll.leadingAnchor constraintEqualToAnchor:_detailSection.leadingAnchor],
+        [_detailActionsScroll.trailingAnchor constraintEqualToAnchor:_detailSection.trailingAnchor],
+        [_detailList.topAnchor constraintEqualToAnchor:_detailActionsScroll.bottomAnchor constant:8],
         [_detailList.leadingAnchor constraintEqualToAnchor:_detailSection.leadingAnchor],
         [_detailList.trailingAnchor constraintEqualToAnchor:_detailSection.trailingAnchor],
         [_detailList.bottomAnchor constraintEqualToAnchor:_detailSection.bottomAnchor],
@@ -3464,6 +4557,7 @@ static const uint64_t BWListSearch = 2;
 
 - (void)clear {
     _generation++;
+    _historyRecordedKey = nil;
     [_task cancel];
     _task = nil;
     [self pause];
@@ -3888,6 +4982,7 @@ static const uint64_t BWListSearch = 2;
 
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
     if (table == _list) return _searchShowingSuggestions ? _searchSuggestions.count : _searchResults.count;
+    if (table == _detailList) return _detailRows.count;
     return _songs.count;
 }
 
@@ -3933,6 +5028,35 @@ static const uint64_t BWListSearch = 2;
         menu.accessibilityLabel = @"Opsi lainnya";
         [menu addTarget:self action:@selector(searchMenu:) forControlEvents:UIControlEventTouchUpInside];
         cell.accessoryView = menu;
+    } else if (table == _detailList) {
+        NSDictionary *row = path.row < (NSInteger)_detailRows.count ? _detailRows[path.row] : @{};
+        cell.textLabel.text = row[@"title"] ?: @"";
+        cell.detailTextLabel.text = [row[@"subtitle"] length] ? row[@"subtitle"] : nil;
+        cell.textLabel.textColor = BWHex(@"FAF8F8");
+        if ([row[@"row_type"] isEqualToString:@"track"]) {
+            NSString *key = row[@"mediaKey"] ?: @"";
+            NSString *currentKey = [self mediaIdentity:[self entryAtIndex:_index][@"media"]];
+            if (key.length && [key isEqualToString:currentKey]) cell.textLabel.textColor = BWHex(@"FF7184");
+            BWRowTarget *target = [BWRowTarget new];
+            target.listId = BWListDetail;
+            target.revision = _detailRevision;
+            target.entryId = 0;
+            target.index = path.row;
+            target.mediaKey = key;
+            BWTargetButton *menu = [[BWTargetButton alloc] initWithFrame:CGRectMake(0, 0, 48, 48)];
+            menu.rowTarget = target;
+            [menu setImage:[self symbol:@"ellipsis" pointSize:18 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
+            menu.tintColor = BWHex(@"BDB9BC");
+            menu.accessibilityLabel = @"Opsi lainnya";
+            [menu addTarget:self action:@selector(detailMenu:) forControlEvents:UIControlEventTouchUpInside];
+            cell.accessoryView = menu;
+        } else {
+            UIImageView *chevron = [[UIImageView alloc] initWithImage:[self symbol:@"chevron.right" pointSize:14]];
+            chevron.tintColor = BWHex(@"BDB9BC");
+            chevron.contentMode = UIViewContentModeCenter;
+            chevron.frame = CGRectMake(0, 0, 48, 48);
+            cell.accessoryView = chevron;
+        }
     } else {
         NSDictionary *track = [self trackAt:path.row];
         NSString *title = [self titleForSong:track];
@@ -3958,6 +5082,10 @@ static const uint64_t BWListSearch = 2;
             return;
         }
         if (path.row < (NSInteger)_searchResults.count) [self playSearchItemAtIndex:path.row];
+        return;
+    }
+    if (table == _detailList) {
+        [self detailRowSelectedAtIndex:path.row];
         return;
     }
     NSDictionary *entry = [self entryAtIndex:path.row];
@@ -4057,6 +5185,7 @@ static const uint64_t BWListSearch = 2;
     [_player play];
     [self syncPlayControl:YES];
     [self setPlaybackStatus:@"Diputar"];
+    [self recordCurrentPlaybackIfNeeded];
 }
 
 - (void)toggle {
