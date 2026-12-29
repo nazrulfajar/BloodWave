@@ -14,6 +14,28 @@ fn load_resolved(info: StreamInfo) -> Option<bloodwave.audiofile.PcmSource> need
     if info.kind == 1 {
         return load_hls_pcm(info.manifest_url)?
     }
+    if info.size > 0 && info.size <= MAX_STREAM_BYTES {
+        let buf: Vec<u8> = []
+        let start = 0u64
+        while start < info.size {
+            let chunk_opt = download_chunk(info.url.clone(), start, info.size)?
+            let chunk = match chunk_opt {
+                .Some(c) => c,
+                .None => return .None,
+            }
+            if chunk.is_empty() {
+                return .None
+            }
+            for b in chunk {
+                buf.push(b)
+            }
+            start += chunk.len()
+        }
+        if buf.len() != info.size {
+            return .None
+        }
+        return decode_webm(buf)
+    }
     let bytes_opt = download(info.url, MAX_STREAM_BYTES)?
     let bytes = match bytes_opt {
         .Some(b) => b,
