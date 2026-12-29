@@ -1,0 +1,194 @@
+namespace bloodwave
+
+test "desktop search tabs map contract filters" {
+    let tabs = search_filter_labels()
+    assert tabs == ["Semua", "Lagu", "Video", "Album", "Artis", "Playlist", "Podcast", "Episode"]
+    assert bloodwave.search.parse_filter("SEMUA") == .All
+    assert bloodwave.search.parse_filter("lagu") == .Tracks
+    assert bloodwave.search.parse_filter("Video") == .Videos
+    assert bloodwave.search.parse_filter("album") == .Albums
+    assert bloodwave.search.parse_filter("ARTIS") == .Artists
+    assert bloodwave.search.parse_filter("playlist") == .Playlists
+    assert bloodwave.search.parse_filter("Podcast") == .Podcasts
+    assert bloodwave.search.parse_filter("episode") == .Episodes
+    assert bloodwave.search.parse_filter("tidak dikenal") == .All
+}
+
+test "desktop search filter tabs keep valid indices and exclude unsupported kinds" {
+    let s = initial_state()
+    s.search_results = [
+        bloodwave.track.Track { video_id: "a", title: "A", artist: "Artist", album: "Album", duration_ms: 1000 },
+        bloodwave.track.Track { video_id: "b", title: "B", artist: "", album: "", duration_ms: 1000 },
+        bloodwave.track.Track { video_id: "c", title: "C", artist: "Other", album: "", duration_ms: 1000 },
+    ]
+    s.search_tab = "Semua"
+    assert search_visible_indices(s) == [0, 1, 2]
+    s.search_tab = "Lagu"
+    assert search_visible_indices(s) == [0, 1, 2]
+    s.search_tab = "Album"
+    assert search_visible_indices(s) == [0]
+    s.search_tab = "Artis"
+    assert search_visible_indices(s) == [0, 2]
+    s.search_tab = "Video"
+    assert search_visible_indices(s).is_empty()
+    s.search_tab = "Playlist"
+    assert search_visible_indices(s).is_empty()
+    s.search_tab = "Podcast"
+    assert search_visible_indices(s).is_empty()
+    s.search_tab = "Episode"
+    assert search_visible_indices(s).is_empty()
+    s.search_tab = "Aneh"
+    assert search_visible_indices(s) == [0, 1, 2]
+}
+
+test "desktop suggestions filter history by prefix case insensitively with unicode" {
+    let history: Vec<str> = ["Musik Malam", "musim hujan", "Lagu Tubuh", "  ", "MUSIK pagi"]
+    let all3: Vec<str> = ["Musik Malam", "musim hujan", "Lagu Tubuh"]
+    let mus: Vec<str> = ["Musik Malam", "musim hujan", "MUSIK pagi"]
+    let lag: Vec<str> = ["Lagu Tubuh"]
+    let unicode_history: Vec<str> = ["café", "CAFÉ sore"]
+    let unicode_hit: Vec<str> = ["café"]
+    let unicode_both: Vec<str> = ["café", "CAFÉ sore"]
+    assert suggestions_for_history(history.clone(), "", 3) == all3
+    assert suggestions_for_history(history.clone(), "mus", 8) == mus
+    assert suggestions_for_history(history.clone(), "  LAG", 8) == lag
+    assert suggestions_for_history(history.clone(), "tidak", 8).is_empty()
+    assert suggestions_for_history(unicode_history.clone(), "café", 8) == unicode_hit
+    assert suggestions_for_history(unicode_history, "CAF", 8) == unicode_both
+    assert suggestions_for_history(history, "", 0).is_empty()
+}
+
+test "desktop query changes update suggestions without network and debounce stale ticks" {
+    let s = initial_state()
+    s.search_history = ["alpha", "album", "beta"]
+    s.search_results = [demo_track("x", "X", "Artist", 1000)]
+    s.search_revision = 5
+    s.query = "al"
+    s.search_input_seq += 1
+    let first_seq = s.search_input_seq
+    refresh_search_suggestions(mut s)
+    assert s.search_suggestions == ["alpha", "album"]
+    assert s.search_results.len() == 1 && s.search_revision == 5
+    s.query = "alp"
+    s.search_input_seq += 1
+    refresh_search_suggestions(mut s)
+    assert s.search_suggestions == ["alpha"]
+    s.search_suggestions = ["beta"]
+    assert !apply_debounced_query(mut s, first_seq)
+    assert s.search_suggestions == ["beta"]
+    assert apply_debounced_query(mut s, s.search_input_seq)
+    assert s.search_suggestions == ["alpha"]
+    assert s.search_history == ["alpha", "album", "beta"]
+}
+
+test "desktop url paste classifies track playlist artist and invalid links" {
+    let (track_kind, track_media) = classify_search_query("  https://youtu.be/abcDEF_123-456  ")
+    assert track_kind == "media"
+    match track_media {
+        .Some(m) => assert m.source == "youtube_music" && m.kind == "track" && m.id == "abcDEF_123-456",
+        .None => assert false,
+    }
+    let (playlist_kind, playlist_media) = classify_search_query("https://music.youtube.com/playlist?list=PL123")
+    assert playlist_kind == "media"
+    match playlist_media {
+        .Some(m) => assert m.kind == "playlist" && m.id == "PL123",
+        .None => assert false,
+    }
+    let (artist_kind, artist_media) = classify_search_query("https://www.youtube.com/channel/UC123")
+    assert artist_kind == "media"
+    match artist_media {
+        .Some(m) => assert m.kind == "artist" && m.id == "UC123",
+        .None => assert false,
+    }
+    let (bad_scheme, bad_scheme_media) = classify_search_query("http://music.youtube.com/watch?v=abc")
+    assert bad_scheme == "invalid_url" && bad_scheme_media.is_none()
+    let (bad_host, bad_host_media) = classify_search_query("https://example.com/watch?v=abc")
+    assert bad_host == "invalid_url" && bad_host_media.is_none()
+    let (bad_album, bad_album_media) = classify_search_query("https://music.youtube.com/album/MPRE123")
+    assert bad_album == "invalid_url" && bad_album_media.is_none()
+    let (query_kind, query_media) = classify_search_query("lofi beats")
+    assert query_kind == "query" && query_media.is_none()
+    let (empty_kind, empty_media) = classify_search_query("   ")
+    assert empty_kind == "empty" && empty_media.is_none()
+    assert looks_like_url("youtube.com/watch?v=x")
+    assert !looks_like_url("lagu malam")
+}
+
+test "desktop url destination validates playlist artist and rejects unknown kinds" {
+    let s = initial_state()
+    s.page = Page.Home
+    s.search_results = [demo_track("vid1", "Real Title", "Real Artist", 1000)]
+    let playlist = bloodwave.media.MediaRef { source: "youtube_music", kind: "playlist", id: "PL9" }
+    assert apply_url_destination(mut s, playlist)
+    assert s.page == Page.SearchPage && s.search_tab == "Playlist" && s.query == "PL9"
+    assert !s.search_status.is_empty() && s.search_status.contains("PL9")
+    let artist = bloodwave.media.MediaRef { source: "youtube_music", kind: "artist", id: "UC7" }
+    assert apply_url_destination(mut s, artist)
+    assert s.search_tab == "Artis" && s.query == "UC7" && s.search_status.contains("UC7")
+    let track = bloodwave.media.MediaRef { source: "youtube_music", kind: "track", id: "vid1" }
+    let existing = url_destination_track(s, track)
+    assert existing.title == "Real Title" && existing.artist == "Real Artist"
+    let unknown_track = bloodwave.media.MediaRef { source: "youtube_music", kind: "track", id: "vid2" }
+    let fallback = url_destination_track(s, unknown_track)
+    assert fallback.video_id == "vid2" && fallback.title == "vid2" && fallback.artist == "YouTube Music"
+    let bad = bloodwave.media.MediaRef { source: "youtube_music", kind: "album", id: "X" }
+    assert !apply_url_destination(mut s, bad)
+    assert s.search_status.contains("tidak didukung")
+    assert s.search_results.len() == 1
+}
+
+test "desktop failed provider search preserves results revision and history" {
+    let s = initial_state()
+    s.search_results = [demo_track("a", "A", "Artist", 1000)]
+    s.search_revision = 7
+    s.search_history = ["lofi", "jazz"]
+    s.search_tab = "Lagu"
+    s.search_status = "1 hasil"
+    apply_search_failure(mut s, "Pencarian gagal. Coba lagi.")
+    assert s.search_results.len() == 1 && s.search_revision == 7
+    assert s.search_history == ["lofi", "jazz"]
+    assert s.search_tab == "Lagu"
+    assert s.search_status.contains("gagal")
+    let row = search_row_target(s, 0)
+    assert validate_row_target(s, row)
+}
+
+test "desktop history file names are profile scoped and corrupt data resets" {
+    assert history_file_name("guest") == "guest.history.json"
+    assert history_file_name("a b") == "a_b.history.json"
+    assert history_file_name("../evil") == "___evil.history.json"
+    let h = bloodwave.search.SearchHistory.new()
+    assert h.add("lagu satu")
+    assert h.add("日本語")
+    assert h.add("lagu satu")
+    assert h.entries == ["lagu satu", "日本語"]
+    let encoded = bloodwave.search.SearchHistory.encode(h)
+    assert encoded.contains("日本語")
+    let raw: Vec<u8> = text_to_bytes(encoded)
+    let decoded = decode_search_history_text(raw)
+    assert decoded.entries == ["lagu satu", "日本語"]
+    let corrupt = decode_search_history_text(text_to_bytes("{broken"))
+    assert corrupt.entries.is_empty()
+    let huge = decode_search_history_text([123, 34, 101])
+    assert huge.entries.is_empty()
+    let empty = decode_search_history_text([])
+    assert empty.entries.is_empty()
+}
+
+test "desktop history dedupe newest first limits twenty and supports remove clear" {
+    let h = bloodwave.search.SearchHistory.new()
+    for i in 0..25 {
+        let _ok = h.add("query-${i}")
+    }
+    assert h.entries.len() == 20
+    assert h.entries[0] == "query-24"
+    assert h.entries[19] == "query-5"
+    assert h.add("query-10")
+    assert h.entries[0] == "query-10" && h.entries[1] == "query-24"
+    assert h.remove("query-10")
+    assert !h.entries.contains("query-10")
+    assert h.remove_at(0)
+    assert h.entries[0] == "query-23"
+    h.clear()
+    assert h.entries.is_empty()
+}

@@ -118,24 +118,27 @@ fn load_state_snapshot(profile: str) -> Option<bloodwave.queue.Player> needs { s
     bloodwave.session.decode_player(profile, text)
 }
 
+fn try_restore_snapshot(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let path = snapshot_path(s.profile.clone())
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return }
+    if raw.is_empty() || raw.len() > SNAPSHOT_MAX_BYTES {
+        return
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return }
+    let _ok = restore_state_from_text(mut s, text)
+}
+
 fn initial_persistent_state() -> State needs { std.sys.Env, std.sys.Fs } {
     let s = initial_state()
-    let path = snapshot_path(s.profile.clone())
-    let raw = try { std.sys.Fs.read(path)? } catch { e => return s }
-    if raw.is_empty() || raw.len() > SNAPSHOT_MAX_BYTES {
-        return s
-    }
-    let text = try { std.text.from_utf8(raw)? } catch { e => return s }
-    let _ok = restore_state_from_text(mut s, text)
+    try_restore_snapshot(mut s)
+    let history = load_search_history(s.profile.clone())
+    s.search_history = history.entries.clone()
+    refresh_search_suggestions(mut s)
     s
 }
 
 fn clear_profile_data(profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let path = snapshot_path(profile)
-    try {
-        std.sys.Fs.remove(path)?
-        true
-    } catch {
-        e => false,
-    }
+    let snapshot_gone = try { std.sys.Fs.remove(snapshot_path(profile.clone()))?; true } catch { e => false }
+    let history_gone = try { std.sys.Fs.remove(history_file_path(profile.clone()))?; true } catch { e => false }
+    snapshot_gone || history_gone
 }

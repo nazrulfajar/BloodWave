@@ -13,7 +13,9 @@ import android.media.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.*;
 import android.view.inputmethod.*;
 import android.widget.*;
@@ -67,6 +69,9 @@ public final class PlayerActivity extends Activity {
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final ArrayList<Song> queue = new ArrayList<>();
     private final ArrayList<Song> searchResults = new ArrayList<>();
+    private final ArrayList<Song> searchAllResults = new ArrayList<>();
+    private final ArrayList<String> searchHistory = new ArrayList<>();
+    private static final String[] SEARCH_FILTERS = {"Semua", "Lagu", "Video", "Album", "Artis", "Playlist", "Podcast", "Episode"};
     private static final long QUEUE_LIST_ID = 2, SEARCH_LIST_ID = 1;
     private int index = -1, generation, searchGeneration, searchRevision;
     private long queueRevision, nextEntryId = 1, shuffleSeed = 22222, nextSongEntry = -1;
@@ -82,6 +87,8 @@ public final class PlayerActivity extends Activity {
     private Button toggle, miniToggle;
     private SeekBar position;
     private ArrayAdapter<Song> searchRows;
+    private LinearLayout searchHistoryBox;
+    private boolean showHistorySuggestions = true;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private Button shuffleButton, repeatButton, playlistShuffle;
@@ -373,6 +380,134 @@ public final class PlayerActivity extends Activity {
         if (context == null) return false;
         String name = safeProfile(profile);
         File file = profileFile(context, name);
+        File temp = new File(file.getParentFile(), file.getName() + ".tmp");
+        boolean removed = deleteSearchHistoryFile(context, name);
+        if (file.exists()) removed = file.delete() || removed;
+        if (temp.exists()) removed = temp.delete() || removed;
+        return removed;
+    }
+
+    static File searchHistoryFile(Context context, String profile) {
+        String safe = safeProfile(profile);
+        return new File(new File(context.getFilesDir(), "profiles"), safe + ".history.json");
+    }
+
+    private static String cleanHistoryQuery(String raw) {
+        if (raw == null) return "";
+        String text = raw.trim();
+        return text.length() > 256 ? text.substring(0, 256) : text;
+    }
+
+    static ArrayList<String> addSearchHistory(List<String> entries, String query) {
+        ArrayList<String> out = new ArrayList<>();
+        String text = cleanHistoryQuery(query);
+        if (text.isEmpty()) {
+            if (entries != null) {
+                for (String raw : entries) {
+                    String item = cleanHistoryQuery(raw);
+                    if (!item.isEmpty() && !out.contains(item)) out.add(item);
+                }
+            }
+            return out;
+        }
+        out.add(text);
+        if (entries != null) {
+            for (String raw : entries) {
+                String item = cleanHistoryQuery(raw);
+                if (item.isEmpty() || out.contains(item)) continue;
+                out.add(item);
+                if (out.size() >= 20) break;
+            }
+        }
+        return out;
+    }
+
+    private static ArrayList<String> decodeSearchHistory(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        try {
+            JSONArray array = new JSONArray(raw);
+            ArrayList<String> out = new ArrayList<>();
+            for (int i = 0; i < array.length(); i++) {
+                Object value = array.opt(i);
+                if (!(value instanceof String)) return null;
+                String item = cleanHistoryQuery((String)value);
+                if (item.isEmpty() || out.contains(item)) return null;
+                out.add(item);
+            }
+            if (out.size() > 20) return null;
+            return out;
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static ArrayList<String> parseSearchHistory(String raw) {
+        ArrayList<String> parsed = decodeSearchHistory(raw);
+        return parsed == null ? new ArrayList<>() : parsed;
+    }
+
+    static String encodeSearchHistory(List<String> entries) {
+        JSONArray array = new JSONArray();
+        if (entries != null) {
+            LinkedHashSet<String> seen = new LinkedHashSet<>();
+            for (String raw : entries) {
+                String item = cleanHistoryQuery(raw);
+                if (!item.isEmpty() && seen.size() < 20) seen.add(item);
+            }
+            for (String item : seen) array.put(item);
+        }
+        return array.toString();
+    }
+
+    static ArrayList<String> loadSearchHistory(Context context, String profile) {
+        if (context == null) return new ArrayList<>();
+        String name = safeProfile(profile);
+        File file = searchHistoryFile(context, name);
+        if (!file.exists()) return new ArrayList<>();
+        try {
+            ArrayList<String> parsed = decodeSearchHistory(readSnapshotFile(file));
+            if (parsed == null) {
+                deleteSearchHistoryFile(context, name);
+                return new ArrayList<>();
+            }
+            return parsed;
+        } catch (Exception failure) {
+            deleteSearchHistoryFile(context, name);
+            return new ArrayList<>();
+        }
+    }
+
+    static boolean saveSearchHistory(Context context, String profile, List<String> entries) {
+        if (context == null) return false;
+        String name = safeProfile(profile);
+        File file = searchHistoryFile(context, name);
+        File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return false;
+        File temp = new File(dir, file.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(encodeSearchHistory(entries).getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            try { out.getFD().sync(); } catch (IOException ignored) { }
+        } catch (Exception failure) {
+            temp.delete();
+            return false;
+        }
+        if (!temp.renameTo(file)) {
+            if (file.exists() && !file.delete()) {
+                temp.delete();
+                return false;
+            }
+            if (!temp.renameTo(file)) {
+                temp.delete();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean deleteSearchHistoryFile(Context context, String profile) {
+        if (context == null) return false;
+        File file = searchHistoryFile(context, profile);
         File temp = new File(file.getParentFile(), file.getName() + ".tmp");
         boolean removed = false;
         if (file.exists()) removed = file.delete() || removed;
@@ -1471,6 +1606,9 @@ public final class PlayerActivity extends Activity {
         tlp.setMargins(UiKit.dp(this, 16), 0, UiKit.dp(this, 16), UiKit.dp(this, 2));
         root.addView(tabBar, tlp);
         setContentView(root);
+        searchHistory.clear();
+        searchHistory.addAll(loadSearchHistory(this, PROFILE_GUEST));
+        updateSearchSuggestions();
         restoreSession();
         rebuildLists();
         syncNow();
@@ -1575,6 +1713,7 @@ public final class PlayerActivity extends Activity {
         heading.setGravity(Gravity.CENTER_VERTICAL);
         s.addView(heading);
         buildSearchBar(s);
+        buildSearchHistoryBox(s);
         buildSearchFilters(s);
         searchStatus = UiKit.label(this, "", 14, SECONDARY, 400);
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1615,6 +1754,20 @@ public final class PlayerActivity extends Activity {
         query.setPadding(UiKit.dp(this, 12), 0, UiKit.dp(this, 8), 0);
         query.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         query.setOnEditorActionListener((v, id, event) -> { search(); return true; });
+        query.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                showHistorySuggestions = true;
+                updateSearchSuggestions();
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+        query.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) {
+                showHistorySuggestions = true;
+                updateSearchSuggestions();
+            }
+        });
         fieldBox.addView(query, new LinearLayout.LayoutParams(0, UiKit.dp(this, 48), 1));
         TextView cari = pillLabel("Cari", 15, 0xffffffff, 600, RED, false, 48, 0);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 72), UiKit.dp(this, 48));
@@ -1628,6 +1781,62 @@ public final class PlayerActivity extends Activity {
         return UiKit.pillStroke(this, CONTROL, LINE, 1);
     }
 
+    private void buildSearchHistoryBox(LinearLayout s) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        searchHistoryBox = box;
+        s.addView(box, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void updateSearchSuggestions() {
+        if (searchHistoryBox == null) return;
+        searchHistoryBox.removeAllViews();
+        if (!showHistorySuggestions) return;
+        String prefix = query == null ? "" : query.getText().toString().trim().toLowerCase(Locale.ROOT);
+        ArrayList<String> shown = new ArrayList<>();
+        for (String item : searchHistory) {
+            if (prefix.isEmpty() || item.toLowerCase(Locale.ROOT).startsWith(prefix)) shown.add(item);
+            if (shown.size() >= 6) break;
+        }
+        if (shown.isEmpty()) return;
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48));
+        hlp.topMargin = UiKit.dp(this, 8);
+        searchHistoryBox.addView(header, hlp);
+        TextView title = UiKit.label(this, prefix.isEmpty() ? "Pencarian terakhir" : "Saran pencarian", 13, SECONDARY, 600);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView clear = pillLabel("Hapus riwayat", 12, ACCENT, 600, CONTROL, true, 40, 10);
+        clear.setTag("search.history.clear");
+        clear.setContentDescription("Hapus riwayat pencarian");
+        clear.setOnClickListener(v -> {
+            searchHistory.clear();
+            deleteSearchHistoryFile(this, PROFILE_GUEST);
+            updateSearchSuggestions();
+        });
+        header.addView(clear);
+        for (String item : shown) {
+            TextView row = UiKit.label(this, item, 15, TEXT, 500);
+            row.setSingleLine(true);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(UiKit.dp(this, 44));
+            row.setPadding(UiKit.dp(this, 12), 0, UiKit.dp(this, 12), 0);
+            row.setBackground(UiKit.rounded(this, CONTROL, 12));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setContentDescription("Cari " + item);
+            row.setOnClickListener(v -> {
+                query.setText(item);
+                query.setSelection(item.length());
+                search();
+            });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 44));
+            rlp.topMargin = UiKit.dp(this, 6);
+            searchHistoryBox.addView(row, rlp);
+        }
+    }
+
     private void buildSearchFilters(LinearLayout s) {
         HorizontalScrollView filterScroll = new HorizontalScrollView(this);
         filterScroll.setHorizontalScrollBarEnabled(false);
@@ -1637,8 +1846,8 @@ public final class PlayerActivity extends Activity {
         LinearLayout filterRow = new LinearLayout(this);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
         filterScroll.addView(filterRow, new HorizontalScrollView.LayoutParams(-2, UiKit.dp(this, 48)));
-        String[] labels = {"Semua", "Lagu", "Album", "Playlist", "Artis", "Pengguna"};
-        int[] widths = {65, 52, 62, 70, 50, 85};
+        String[] labels = SEARCH_FILTERS;
+        int[] widths = {64, 54, 58, 64, 56, 72, 78, 72};
         for (int i = 0; i < labels.length; i++) {
             final int pos = i;
             LinearLayout tab = new LinearLayout(this);
@@ -1668,6 +1877,7 @@ public final class PlayerActivity extends Activity {
                     ct.setTypeface(UiKit.font(on ? 700 : 500));
                     cl.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
                 }
+                applySearchFilter(true);
             });
             LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(UiKit.dp(this, widths[i]), UiKit.dp(this, 48));
             filterRow.addView(tab, tabLp);
@@ -3212,22 +3422,176 @@ public final class PlayerActivity extends Activity {
         saveSession();
     }
 
-    private void setSearchResults(ArrayList<Song> found, String message) {
+    private void setSearchStatus(String message) {
+        if (searchStatus != null) searchStatus.setText(message);
+    }
+
+    static String searchErrorMessage(Throwable failure) {
+        String message = failure == null || failure.getMessage() == null ? "" : failure.getMessage().toLowerCase(Locale.ROOT);
+        if (message.contains("forbidden") || message.contains("private") || message.contains("401") || message.contains("403")
+                || message.contains("region") || message.contains("country") || message.contains("not available")) {
+            return "Konten mungkin privat atau tidak tersedia di wilayah Anda.";
+        }
+        if (message.contains("unavailable") || message.contains("timeout") || message.contains("timed out")
+                || message.contains("connect") || message.contains("network") || message.contains("host")) {
+            return "Layanan tidak tersedia atau koneksi bermasalah. Coba lagi.";
+        }
+        if (message.contains("invalid")) return "Permintaan pencarian tidak valid.";
+        if (message.contains("playable")) return "Tidak ada sumber yang dapat diputar untuk item ini.";
+        return "Pencarian gagal. Coba lagi atau buka file audio.";
+    }
+
+    private static String looksLikeUrl(String text) {
+        if (text == null) return "";
+        String lower = text.trim().toLowerCase(Locale.ROOT);
+        if (lower.contains("://") || lower.startsWith("youtu.be") || lower.startsWith("youtube.com")
+                || lower.startsWith("music.youtube.com") || lower.startsWith("www.youtube.com")
+                || lower.startsWith("m.youtube.com")) return lower;
+        return "";
+    }
+
+    private static Song songFromTrack(JSONObject track, String mediaId) {
+        if (track == null) return null;
+        String id = mediaId == null ? "" : mediaId;
+        if (id.isEmpty()) id = track.optString("video_id", "");
+        if (id.isEmpty()) return null;
+        String name = track.optString("title", "");
+        if (name.isEmpty()) name = id;
+        String artist = track.optString("artist", "");
+        String album = track.optString("album", "");
+        long durationMs = 0;
+        Object rawDuration = track.opt("duration_ms");
+        if (rawDuration instanceof Number) durationMs = ((Number)rawDuration).longValue();
+        if (durationMs < 0) durationMs = 0;
+        return new Song(name, artist, album, durationMs, id, null, 0, "search");
+    }
+
+    private ArrayList<Song> filterSearchTracks(ArrayList<Song> source, String filter) {
+        ArrayList<Song> out = new ArrayList<>();
+        if (source == null || source.isEmpty()) return out;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("filter", filter);
+            JSONArray tracks = new JSONArray();
+            for (Song song : source) {
+                JSONObject track = new JSONObject();
+                track.put("video_id", song.id);
+                track.put("title", song.name);
+                track.put("artist", song.artist);
+                track.put("album", song.album);
+                track.put("duration_ms", song.durationMs);
+                tracks.put(track);
+            }
+            payload.put("tracks", tracks);
+            Object result = Catalog.call("search.filter_tracks", payload);
+            if (result instanceof JSONArray) {
+                JSONArray filtered = (JSONArray)result;
+                for (int i = 0; i < filtered.length(); i++) {
+                    Song song = songFromTrack(filtered.optJSONObject(i), "");
+                    if (song != null) out.add(song);
+                }
+                return out;
+            }
+        } catch (Exception ignored) { }
+        String label = filter == null ? "" : filter.trim().toLowerCase(Locale.ROOT);
+        boolean known = "album".equals(label) || "artis".equals(label) || "video".equals(label)
+                || "playlist".equals(label) || "podcast".equals(label) || "episode".equals(label);
+        for (Song song : source) {
+            boolean keep;
+            if (!known) keep = true;
+            else if ("album".equals(label)) keep = !song.album.isEmpty();
+            else if ("artis".equals(label)) keep = !song.artist.isEmpty();
+            else keep = false;
+            if (keep) out.add(song);
+        }
+        return out;
+    }
+
+    private void updateSearchHeading() {
+        if (searchHeading != null) {
+            searchHeading.setText(searchResults.isEmpty() ? "Hasil pencarian" : "Hasil pencarian \u00b7 " + searchResults.size());
+        }
+    }
+
+    private void applySearchFilter(boolean announce) {
+        int selected = Math.max(0, Math.min(searchFilterSelected, SEARCH_FILTERS.length - 1));
         searchResults.clear();
-        searchResults.addAll(found);
+        searchResults.addAll(filterSearchTracks(searchAllResults, SEARCH_FILTERS[selected]));
         searchRevision++;
         if (searchRows != null) searchRows.notifyDataSetChanged();
-        if (searchHeading != null) searchHeading.setText(searchResults.isEmpty() ? "Hasil pencarian" : "Hasil pencarian \u00b7 " + searchResults.size());
-        if (searchStatus != null) searchStatus.setText(message);
+        updateSearchHeading();
+        if (announce && searchStatus != null && !searchAllResults.isEmpty()) {
+            if (searchResults.isEmpty()) searchStatus.setText("Filter " + SEARCH_FILTERS[selected] + " belum memiliki hasil.");
+            else searchStatus.setText(searchResults.size() + " dari " + searchAllResults.size() + " hasil ditampilkan.");
+        }
+    }
+
+    private void recordSearch(String text) {
+        searchHistory.clear();
+        searchHistory.addAll(addSearchHistory(searchHistory, text));
+        saveSearchHistory(this, PROFILE_GUEST, searchHistory);
+        updateSearchSuggestions();
+    }
+
+    private void setSearchResults(ArrayList<Song> found, String message) {
+        searchAllResults.clear();
+        searchAllResults.addAll(found);
+        applySearchFilter(false);
+        setSearchStatus(message);
+    }
+
+    private void openUrlTrack(String videoId) {
+        Song song = new Song(videoId, "YouTube Music", "", 0, videoId, null, 0, "url");
+        ArrayList<Song> tracks = new ArrayList<>();
+        tracks.add(song);
+        playContext(tracks, 0);
+        setSearchStatus("Memutar lagu dari tautan YouTube Music.");
     }
 
     private void search() {
         String text = query.getText().toString().trim();
         if (text.isEmpty()) return;
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(query.getWindowToken(), 0);
+        showHistorySuggestions = false;
+        updateSearchSuggestions();
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        if (imm != null) imm.hideSoftInputFromWindow(query.getWindowToken(), 0);
         final int token = ++searchGeneration;
-        if (searchStatus != null) searchStatus.setText("Mencari\u2026");
+        setSearchStatus("Mencari\u2026");
+        final String urlLike = looksLikeUrl(text);
         worker.execute(() -> {
+            JSONObject parsedMedia = null;
+            try {
+                Object parsed = Catalog.call("search.parse_url", new JSONObject().put("text", text));
+                if (parsed instanceof JSONObject) parsedMedia = (JSONObject)parsed;
+            } catch (Exception ignored) { }
+            if (parsedMedia != null) {
+                String kind = parsedMedia.optString("kind", "");
+                final String mediaId = parsedMedia.optString("id", "");
+                if ("track".equals(kind) && !mediaId.isEmpty()) {
+                    main.post(() -> {
+                        if (token != searchGeneration) return;
+                        recordSearch(text);
+                        openUrlTrack(mediaId);
+                    });
+                    return;
+                }
+                if ("playlist".equals(kind) || "artist".equals(kind)) {
+                    final String label = "playlist".equals(kind) ? "playlist" : "artis";
+                    main.post(() -> {
+                        if (token != searchGeneration) return;
+                        recordSearch(text);
+                        setSearchStatus("Tautan " + label + " dikenali (" + mediaId + "). Buka di YouTube Music untuk melihat isinya.");
+                    });
+                    return;
+                }
+            }
+            if (!urlLike.isEmpty()) {
+                main.post(() -> {
+                    if (token != searchGeneration) return;
+                    setSearchStatus("Tautan YouTube tidak valid atau tidak didukung. Periksa kembali tautan.");
+                });
+                return;
+            }
             try {
                 JSONObject page = Catalog.searchPage(text);
                 JSONArray items = page.optJSONArray("items");
@@ -3238,32 +3602,20 @@ public final class PlayerActivity extends Activity {
                         if (item == null) continue;
                         JSONObject media = item.optJSONObject("media");
                         JSONObject track = item.optJSONObject("track");
-                        if (track == null) continue;
-                        String id = media != null ? media.optString("id", "") : "";
-                        if (id.isEmpty()) id = track.optString("video_id", "");
-                        if (id.isEmpty()) continue;
-                        String name = track.optString("title", "");
-                        if (name.isEmpty()) name = id;
-                        String artist = track.optString("artist", "");
-                        String album = track.optString("album", "");
-                        long durationMs = 0;
-                        Object rawDuration = track.opt("duration_ms");
-                        if (rawDuration instanceof Number) durationMs = ((Number)rawDuration).longValue();
-                        if (durationMs < 0) durationMs = 0;
-                        songs.add(new Song(name, artist, album, durationMs, id, null, 0, "search"));
+                        Song song = songFromTrack(track, media != null ? media.optString("id", "") : "");
+                        if (song != null) songs.add(song);
                     }
                 }
                 final ArrayList<Song> found = songs;
                 main.post(() -> {
                     if (token != searchGeneration) return;
+                    recordSearch(text);
                     if (found.isEmpty()) setSearchResults(new ArrayList<>(), "Tidak ada lagu ditemukan.");
                     else setSearchResults(found, found.size() + " lagu ditemukan.");
                 });
             } catch (Exception failure) {
                 main.post(() -> {
-                    if (token == searchGeneration && searchStatus != null) {
-                        searchStatus.setText("Pencarian gagal. Coba lagi atau buka file audio.");
-                    }
+                    if (token == searchGeneration) setSearchStatus(searchErrorMessage(failure));
                 });
             }
         });
@@ -3336,7 +3688,7 @@ public final class PlayerActivity extends Activity {
                 Uri uri = Uri.parse(Catalog.fetch(true, id));
                 main.post(() -> { if (token == generation) prepare(uri, startAt); });
             } catch (Exception failure) {
-                main.post(() -> { if (token == generation) failed(); });
+                main.post(() -> { if (token == generation) failed(failure); });
             }
         });
     }
@@ -3473,9 +3825,13 @@ public final class PlayerActivity extends Activity {
     }
 
     private void failed() {
+        failed(null);
+    }
+
+    private void failed(Throwable failure) {
         clear();
         syncNow();
-        if (playerState != null) playerState.setText("Lagu tidak tersedia. Pilih lagu lain.");
+        if (playerState != null) playerState.setText(failure == null ? "Lagu tidak tersedia. Pilih lagu lain." : searchErrorMessage(failure));
     }
 
     int sessionQueueSize() { return queue.size(); }

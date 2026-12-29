@@ -211,7 +211,12 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
             true
         }
         .SearchTabPicked(tab) => {
-            s.search_tab = tab
+            if tab == "__history_clear" {
+                let _cleared = clear_search_history(mut s)
+            } else {
+                s.search_tab = tab
+            }
+            s.menu_target = .None
             true
         }
         .TrackMenu(row) => {
@@ -403,6 +408,10 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .QueryChanged(text) => {
             s.query = text
+            s.search_input_seq += 1
+            let seq = s.search_input_seq
+            refresh_search_suggestions(mut s)
+            cmds.after(std.time.millis(180), .SearchTabPicked("__debounce:${seq}"))
         }
         .PathChanged(text) => {
             s.path = text
@@ -413,8 +422,25 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .Search => {
-            let found = try { bloodwave.ytmusic.search(s.query.clone())? } catch { e => bloodwave.ytmusic.empty_tracks() }
-            apply_search_results(mut s, found)
+            let _submitted = submit_search(mut s, mut cmds)
+        }
+        .SearchTabPicked(tab) => {
+            if tab == "__history_clear" {
+                let _cleared = clear_search_history(mut s)
+                s.menu_target = .None
+            } else if tab.starts_with("__suggest:") {
+                let text = tab[10..tab.len()].clone()
+                s.query = text.clone()
+                s.search_input_seq += 1
+                refresh_search_suggestions(mut s)
+                let _submitted = submit_search(mut s, mut cmds)
+            } else if tab.starts_with("__debounce:") {
+                let seq = bloodwave.track.parse_u64_or(tab[11..tab.len()].clone(), std.u64.MAX)
+                let _applied = apply_debounced_query(mut s, seq)
+            } else {
+                s.search_tab = tab
+                s.menu_target = .None
+            }
         }
         .Tick(generation) => {
             if tick_allowed(s, generation) {

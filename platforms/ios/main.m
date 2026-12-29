@@ -59,7 +59,14 @@ static const uint64_t BWListSearch = 2;
     BOOL _shuffled;
     NSArray<NSNumber *> *_shuffleOriginalIds;
     NSString *_repeatMode;
-    NSMutableArray<NSDictionary *> *_searchResults;
+    NSMutableArray<NSDictionary *> *_searchResults, *_searchRawResults;
+    NSMutableArray<NSString *> *_searchHistory, *_searchSuggestions;
+    NSArray<NSString *> *_searchFilters;
+    NSMutableArray<UIButton *> *_filterButtons;
+    NSString *_searchFilter;
+    BOOL _searchShowingSuggestions;
+    UISearchBar *_searchBar;
+    UIButton *_clearHistoryButton;
     NSMutableDictionary<NSNumber *, NSString *> *_durationCache;
     NSArray<NSDictionary *> *_undoSongs;
     NSArray<NSNumber *> *_undoShuffleOriginalIds;
@@ -580,7 +587,13 @@ static const uint64_t BWListSearch = 2;
 }
 
 - (void)showHomeTab { [self showSection:BWSectionHome]; }
-- (void)showSearchTab { [self showSection:BWSectionSearch]; }
+- (void)showSearchTab {
+    [self showSection:BWSectionSearch];
+    if (![_searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+        _searchShowingSuggestions = YES;
+        [self refreshSearchSuggestions];
+    }
+}
 - (void)showLibraryTab { [self showSection:BWSectionLibrary]; }
 - (void)backToLibrary { [self showSection:BWSectionLibrary]; }
 
@@ -1442,6 +1455,10 @@ static const uint64_t BWListSearch = 2;
     return [self.applicationDataDirectoryURL URLByAppendingPathComponent:@"guest.json"];
 }
 
+- (NSURL *)searchHistoryURL {
+    return [self.applicationDataDirectoryURL URLByAppendingPathComponent:@"guest-search-history.json"];
+}
+
 - (NSURL *)localFilesDirectoryURL {
     return [self.applicationDataDirectoryURL URLByAppendingPathComponent:@"Local" isDirectory:YES];
 }
@@ -1630,7 +1647,12 @@ static const uint64_t BWListSearch = 2;
     [self invalidateQueueUndo];
     _songs = [NSMutableArray array];
     _searchResults = [NSMutableArray array];
+    _searchRawResults = [NSMutableArray array];
     _searchRevision++;
+    _searchHistory = [NSMutableArray array];
+    _searchSuggestions = [NSMutableArray array];
+    _searchFilter = @"Semua";
+    _searchShowingSuggestions = NO;
     _index = -1;
     _repeatMode = @"off";
     _shuffled = NO;
@@ -1644,6 +1666,9 @@ static const uint64_t BWListSearch = 2;
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm removeItemAtURL:self.snapshotURL error:NULL];
     [fm removeItemAtURL:self.localFilesDirectoryURL error:NULL];
+    [fm removeItemAtURL:self.searchHistoryURL error:NULL];
+    [self refreshSearchFilterButtons];
+    [self refreshSearchSuggestions];
     [self refreshRepeatButton];
     [self refreshShuffleButton];
     _status.text = @"";
@@ -1683,6 +1708,12 @@ static const uint64_t BWListSearch = 2;
     _index = -1;
     _songs = [NSMutableArray array];
     _searchResults = [NSMutableArray array];
+    _searchRawResults = [NSMutableArray array];
+    _searchHistory = [NSMutableArray array];
+    _searchSuggestions = [NSMutableArray array];
+    _searchFilters = @[@"Semua", @"Lagu", @"Video", @"Album", @"Artis", @"Playlist", @"Podcast", @"Episode"];
+    _searchFilter = @"Semua";
+    [self loadSearchHistory];
     _durationCache = [NSMutableDictionary dictionary];
     _repeatMode = @"off";
     _nextEntryId = 1;
@@ -1719,6 +1750,8 @@ static const uint64_t BWListSearch = 2;
 
     _homeSection = [self buildHomeSection:content];
     _searchSection = [self buildSearchSection:content];
+    [self refreshSearchFilterButtons];
+    [self refreshSearchSuggestions];
     _librarySection = [self buildLibrarySection:content];
     _detailSection = [self buildDetailSection:content];
     _deviceSection = [self buildDeviceSection:content];
@@ -2000,16 +2033,39 @@ static const uint64_t BWListSearch = 2;
 
 #pragma mark - Build Search
 
+- (UIButton *)filterChip:(NSString *)title index:(NSInteger)index {
+    UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
+    cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
+        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]}];
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 14);
+    cfg.baseForegroundColor = BWHex(@"FAF8F8");
+    cfg.background.backgroundColor = BWHex(@"222124");
+    cfg.background.cornerRadius = 18;
+    cfg.background.strokeColor = [UIColor colorWithWhite:1 alpha:0.13];
+    cfg.background.strokeWidth = 1;
+    UIButton *button = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    button.tag = index;
+    [button addTarget:self action:@selector(searchFilterTapped:) forControlEvents:UIControlEventTouchUpInside];
+    button.accessibilityLabel = title;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:40].active = YES;
+    return button;
+}
+
 - (UIView *)buildSearchSection:(UIView *)content {
-    // MARK: Cari (search bar + _list existing dipertahankan)
     _searchSection = [UIView new];
     _searchSection.backgroundColor = UIColor.clearColor;
     _searchSection.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:_searchSection];
     UILabel *searchTitle = [self makeLabel:@"Cari"
         font:[UIFont systemFontOfSize:34 weight:UIFontWeightBold] color:BWHex(@"FAF8F8") lines:1];
+    UIButton *clearHistory = [self linkButton:@"Hapus riwayat" action:@selector(clearSearchHistory)];
+    _clearHistoryButton = clearHistory;
+    UIStackView *header = [self horizontalStack:@[searchTitle, [self spacerView], clearHistory] spacing:8];
+    header.alignment = UIStackViewAlignmentCenter;
     UISearchBar *search = [UISearchBar new];
-    search.placeholder = @"Cari lagu, artis, atau album";
+    _searchBar = search;
+    search.placeholder = @"Cari lagu, artis, album, atau tautan";
     search.searchBarStyle = UISearchBarStyleMinimal;
     search.tintColor = BWHex(@"FF7184");
     search.searchTextField.backgroundColor = BWHex(@"302D31");
@@ -2017,24 +2073,49 @@ static const uint64_t BWListSearch = 2;
     search.searchTextField.tintColor = BWHex(@"FF7184");
     search.delegate = self;
     search.translatesAutoresizingMaskIntoConstraints = NO;
+    NSMutableArray<UIButton *> *chips = [NSMutableArray arrayWithCapacity:_searchFilters.count];
+    for (NSUInteger i = 0; i < _searchFilters.count; i++) {
+        [chips addObject:[self filterChip:_searchFilters[i] index:(NSInteger)i]];
+    }
+    _filterButtons = chips;
+    UIStackView *filterStack = [[UIStackView alloc] initWithArrangedSubviews:_filterButtons];
+    filterStack.axis = UILayoutConstraintAxisHorizontal;
+    filterStack.spacing = 8;
+    filterStack.translatesAutoresizingMaskIntoConstraints = NO;
+    UIScrollView *filterScroll = [UIScrollView new];
+    filterScroll.showsHorizontalScrollIndicator = NO;
+    filterScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [filterScroll addSubview:filterStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [filterStack.leadingAnchor constraintEqualToAnchor:filterScroll.contentLayoutGuide.leadingAnchor constant:20],
+        [filterStack.trailingAnchor constraintEqualToAnchor:filterScroll.contentLayoutGuide.trailingAnchor constant:-20],
+        [filterStack.topAnchor constraintEqualToAnchor:filterScroll.contentLayoutGuide.topAnchor],
+        [filterStack.bottomAnchor constraintEqualToAnchor:filterScroll.contentLayoutGuide.bottomAnchor],
+        [filterStack.heightAnchor constraintEqualToAnchor:filterScroll.frameLayoutGuide.heightAnchor],
+        [filterScroll.heightAnchor constraintEqualToConstant:40]
+    ]];
     _status = [self label:UIFontTextStyleSubheadline];
     _status.translatesAutoresizingMaskIntoConstraints = NO;
     _status.textColor = BWHex(@"BDB9BC");
-    _status.text = @"Search for a song or open an audio file.";
+    _status.text = @"Ketik lagu, artis, album, atau tempel tautan YouTube Music.";
     _list = [self makeTable];
     _list.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
-    [_searchSection addSubview:searchTitle];
+    [_searchSection addSubview:header];
     [_searchSection addSubview:search];
+    [_searchSection addSubview:filterScroll];
     [_searchSection addSubview:_status];
     [_searchSection addSubview:_list];
     [NSLayoutConstraint activateConstraints:@[
-        [searchTitle.topAnchor constraintEqualToAnchor:_searchSection.topAnchor constant:12],
-        [searchTitle.leadingAnchor constraintEqualToAnchor:_searchSection.leadingAnchor constant:20],
-        [searchTitle.trailingAnchor constraintEqualToAnchor:_searchSection.trailingAnchor constant:-20],
-        [search.topAnchor constraintEqualToAnchor:searchTitle.bottomAnchor constant:8],
+        [header.topAnchor constraintEqualToAnchor:_searchSection.topAnchor constant:12],
+        [header.leadingAnchor constraintEqualToAnchor:_searchSection.leadingAnchor constant:20],
+        [header.trailingAnchor constraintEqualToAnchor:_searchSection.trailingAnchor constant:-20],
+        [search.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:8],
         [search.leadingAnchor constraintEqualToAnchor:_searchSection.leadingAnchor constant:16],
         [search.trailingAnchor constraintEqualToAnchor:_searchSection.trailingAnchor constant:-16],
-        [_status.topAnchor constraintEqualToAnchor:search.bottomAnchor constant:8],
+        [filterScroll.topAnchor constraintEqualToAnchor:search.bottomAnchor constant:8],
+        [filterScroll.leadingAnchor constraintEqualToAnchor:_searchSection.leadingAnchor],
+        [filterScroll.trailingAnchor constraintEqualToAnchor:_searchSection.trailingAnchor],
+        [_status.topAnchor constraintEqualToAnchor:filterScroll.bottomAnchor constant:8],
         [_status.leadingAnchor constraintEqualToAnchor:_searchSection.leadingAnchor constant:20],
         [_status.trailingAnchor constraintEqualToAnchor:_searchSection.trailingAnchor constant:-20],
         [_list.topAnchor constraintEqualToAnchor:_status.bottomAnchor constant:8],
@@ -3070,6 +3151,65 @@ static const uint64_t BWListSearch = 2;
         [catalogItem[@"track"][@"duration_ms"] unsignedLongLongValue] != 185000 ||
         ![[self durationTextForTrack:catalogItem[@"track"]] isEqualToString:@"3:05"]) abort();
 
+    NSString *urlError = nil;
+    id parsedMedia = ApiCall(@"search.parse_url", @{@"text": @" https://music.youtube.com/watch?v=abc123_- "}, &urlError);
+    if (![parsedMedia isKindOfClass:NSDictionary.class] ||
+        ![parsedMedia[@"source"] isEqualToString:@"youtube_music"] ||
+        ![parsedMedia[@"kind"] isEqualToString:@"track"] ||
+        ![parsedMedia[@"id"] isEqualToString:@"abc123_-"]) abort();
+    parsedMedia = ApiCall(@"search.parse_url", @{@"text": @"https://youtu.be/abc123"}, NULL);
+    if (![parsedMedia isKindOfClass:NSDictionary.class] ||
+        ![parsedMedia[@"kind"] isEqualToString:@"track"] ||
+        ![parsedMedia[@"id"] isEqualToString:@"abc123"]) abort();
+    parsedMedia = ApiCall(@"search.parse_url", @{@"text": @"https://music.youtube.com/playlist?list=PL123"}, NULL);
+    if (![parsedMedia isKindOfClass:NSDictionary.class] ||
+        ![parsedMedia[@"kind"] isEqualToString:@"playlist"] ||
+        ![parsedMedia[@"id"] isEqualToString:@"PL123"]) abort();
+    parsedMedia = ApiCall(@"search.parse_url", @{@"text": @"https://music.youtube.com/channel/UC123"}, NULL);
+    if (![parsedMedia isKindOfClass:NSDictionary.class] ||
+        ![parsedMedia[@"kind"] isEqualToString:@"artist"] ||
+        ![parsedMedia[@"id"] isEqualToString:@"UC123"]) abort();
+    urlError = nil;
+    if (ApiCall(@"search.parse_url", @{@"text": @"http://youtube.com/watch?v=abc123"}, &urlError) != nil ||
+        ![urlError isEqualToString:@"invalidData"]) abort();
+    if (ApiCall(@"search.parse_url", @{@"text": @"https://evil.example/watch?v=abc123"}, NULL) != nil) abort();
+
+    NSArray *filterTracks = @[
+        @{@"video_id": @"v1", @"title": @"Satu", @"artist": @"Artis", @"album": @"Album", @"duration_ms": @185000},
+        @{@"video_id": @"v2", @"title": @"Dua", @"artist": @"", @"album": @"", @"duration_ms": @0}
+    ];
+    id filtered = ApiCall(@"search.filter_tracks", @{@"filter": @"Semua", @"tracks": filterTracks}, NULL);
+    if (![filtered isKindOfClass:NSArray.class] || [filtered count] != 2) abort();
+    filtered = ApiCall(@"search.filter_tracks", @{@"filter": @"lagu", @"tracks": filterTracks}, NULL);
+    if (![filtered isKindOfClass:NSArray.class] || [filtered count] != 2) abort();
+    filtered = ApiCall(@"search.filter_tracks", @{@"filter": @"Album", @"tracks": filterTracks}, NULL);
+    if (![filtered isKindOfClass:NSArray.class] || [filtered count] != 1 ||
+        ![filtered[0][@"video_id"] isEqualToString:@"v1"]) abort();
+    filtered = ApiCall(@"search.filter_tracks", @{@"filter": @"artis", @"tracks": filterTracks}, NULL);
+    if (![filtered isKindOfClass:NSArray.class] || [filtered count] != 1 ||
+        ![filtered[0][@"video_id"] isEqualToString:@"v1"]) abort();
+    filtered = ApiCall(@"search.filter_tracks", @{@"filter": @"Video", @"tracks": filterTracks}, NULL);
+    if (![filtered isKindOfClass:NSArray.class] || [filtered count] != 0) abort();
+    filtered = ApiCall(@"search.filter_tracks", @{@"filter": @"Podcast", @"tracks": filterTracks}, NULL);
+    if (![filtered isKindOfClass:NSArray.class] || [filtered count] != 0) abort();
+    filtered = ApiCall(@"search.filter_tracks", @{@"filter": @"Episode", @"tracks": filterTracks}, NULL);
+    if (![filtered isKindOfClass:NSArray.class] || [filtered count] != 0) abort();
+
+    [self clearSearchHistory];
+    for (NSUInteger i = 0; i < 22; i++)
+        [self recordSearchQuery:[NSString stringWithFormat:@"q%lu", (unsigned long)i]];
+    if (_searchHistory.count != 20 || ![_searchHistory[0] isEqualToString:@"q21"] ||
+        ![_searchHistory[19] isEqualToString:@"q2"]) abort();
+    [self recordSearchQuery:@"q10"];
+    if (_searchHistory.count != 20 || ![_searchHistory[0] isEqualToString:@"q10"]) abort();
+    if (![NSFileManager.defaultManager fileExistsAtPath:self.searchHistoryURL.path]) abort();
+    _searchHistory = [NSMutableArray array];
+    [self loadSearchHistory];
+    if (_searchHistory.count != 20 || ![_searchHistory[0] isEqualToString:@"q10"] ||
+        ![_searchHistory[1] isEqualToString:@"q21"]) abort();
+    [self clearSearchHistory];
+    if (_searchHistory.count != 0 || [NSFileManager.defaultManager fileExistsAtPath:self.searchHistoryURL.path]) abort();
+
     NSArray<NSNumber *> *ids = @[@1, @2, @3];
     NSDictionary *decision = ApiCall(@"queue.next", @{@"ids": ids, @"current": @3, @"repeat": @"off", @"natural": @0}, NULL);
     if (![decision[@"action"] isEqualToString:@"stop"]) abort();
@@ -3151,6 +3291,15 @@ static const uint64_t BWListSearch = 2;
     if (_searchResults.count != 1 || _queueRevision != queueRevision || [self currentEntryId] != queueEntryId ||
         _index != indexSnapshot || _songs.count != 3) abort();
     if (![[self durationTextForTrack:_searchResults[0][@"track"]] isEqualToString:@"3:05"]) abort();
+    _searchFilter = @"Video";
+    [self refreshSearchFilterButtons];
+    [self applyCurrentSearchFilter];
+    if (_searchResults.count != 0 || _queueRevision != queueRevision || [self currentEntryId] != queueEntryId ||
+        _index != indexSnapshot || _songs.count != 3) abort();
+    _searchFilter = @"Semua";
+    [self refreshSearchFilterButtons];
+    [self applyCurrentSearchFilter];
+    if (_searchResults.count != 1 || _songs.count != 3) abort();
     NSUInteger staleRevision = _searchRevision;
     [self applySearchPage:catalogPage token:searchToken - 1];
     if (_searchRevision != staleRevision) abort();
@@ -3158,7 +3307,7 @@ static const uint64_t BWListSearch = 2;
     if (_songs.count != 4 || _index != indexSnapshot || [self currentEntryId] != queueEntryId ||
         ![_songs[indexSnapshot + 1][@"media"][@"id"] isEqualToString:@"abc"]) abort();
     [self applySearchFailureForToken:searchToken];
-    if (_songs.count != 4 || [self currentEntryId] != queueEntryId) abort();
+    if (_searchResults.count != 1 || _songs.count != 4 || [self currentEntryId] != queueEntryId) abort();
 
     [_shuffleButton sendActionsForControlEvents:UIControlEventTouchUpInside];
     if (!_shuffleButton.selected || [self queuePosition] != 0 || [self nextSongIndex] < 0) abort();
@@ -3358,15 +3507,241 @@ static const uint64_t BWListSearch = 2;
     [self saveSnapshot];
 }
 
-- (void)applySearchFailureForToken:(NSUInteger)token {
+- (void)refreshSearchFilterButtons {
+    for (NSUInteger i = 0; i < _filterButtons.count; i++) {
+        UIButton *button = _filterButtons[i];
+        BOOL selected = i < _searchFilters.count && [_searchFilters[i] isEqualToString:_searchFilter];
+        UIButtonConfiguration *cfg = button.configuration;
+        cfg.baseForegroundColor = selected ? BWHex(@"FAF8F8") : BWHex(@"BDB9BC");
+        cfg.background.backgroundColor = selected ? BWHex(@"DC1F3A") : BWHex(@"222124");
+        cfg.background.strokeColor = selected ? UIColor.clearColor : [UIColor colorWithWhite:1 alpha:0.13];
+        cfg.background.strokeWidth = selected ? 0 : 1;
+        button.configuration = cfg;
+        button.accessibilityTraits = selected ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
+                                              : UIAccessibilityTraitButton;
+    }
+}
+
+- (void)loadSearchHistory {
+    _searchHistory = [NSMutableArray array];
+    NSData *data = [NSData dataWithContentsOfURL:self.searchHistoryURL];
+    if (!data.length) return;
+    id raw = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![raw isKindOfClass:NSDictionary.class]) return;
+    id entries = ((NSDictionary *)raw)[@"entries"];
+    if (![entries isKindOfClass:NSArray.class] || [(NSArray *)entries count] > 20) return;
+    NSMutableArray<NSString *> *parsed = [NSMutableArray array];
+    for (id item in (NSArray *)entries) {
+        if (![item isKindOfClass:NSString.class]) return;
+        NSString *query = (NSString *)item;
+        if (!query.length || query.length > 4096 ||
+            ![query isEqualToString:[query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]] ||
+            [parsed containsObject:query]) return;
+        [parsed addObject:query];
+    }
+    _searchHistory = parsed;
+}
+
+- (void)saveSearchHistory {
+    NSDictionary *payload = @{@"entries": _searchHistory ?: @[]};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!data.length) return;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:self.applicationDataDirectoryURL
+                                                withIntermediateDirectories:YES attributes:nil error:NULL]) return;
+    [data writeToURL:self.searchHistoryURL options:NSDataWritingAtomic error:NULL];
+}
+
+- (void)refreshSearchSuggestions {
+    if (!_searchSuggestions) _searchSuggestions = [NSMutableArray array];
+    [_searchSuggestions removeAllObjects];
+    NSString *text = _searchBar ? [_searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+    if (!text.length) {
+        [_searchSuggestions addObjectsFromArray:_searchHistory ?: @[]];
+    } else {
+        NSString *lower = text.lowercaseString;
+        for (NSString *entry in _searchHistory) {
+            if ([entry.lowercaseString hasPrefix:lower]) [_searchSuggestions addObject:entry];
+        }
+    }
+    _clearHistoryButton.enabled = _searchHistory.count > 0;
+    _clearHistoryButton.alpha = _searchHistory.count > 0 ? 1.0 : 0.35;
+    if (_searchShowingSuggestions) {
+        _status.text = _searchHistory.count ? @"Riwayat pencarian" : @"Ketik lagu, artis, album, atau tempel tautan YouTube Music.";
+        [_list reloadData];
+    }
+}
+
+- (void)recordSearchQuery:(NSString *)text {
+    NSString *query = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!query.length) return;
+    if (!_searchHistory) _searchHistory = [NSMutableArray array];
+    [_searchHistory removeObject:query];
+    [_searchHistory insertObject:query atIndex:0];
+    while (_searchHistory.count > 20) [_searchHistory removeLastObject];
+    [self saveSearchHistory];
+    [self refreshSearchSuggestions];
+}
+
+- (void)clearSearchHistory {
+    [_searchHistory removeAllObjects];
+    [_searchSuggestions removeAllObjects];
+    [NSFileManager.defaultManager removeItemAtURL:self.searchHistoryURL error:NULL];
+    [self refreshSearchSuggestions];
+}
+
+- (void)searchFilterTapped:(UIButton *)sender {
+    NSInteger index = sender.tag;
+    if (index < 0 || index >= (NSInteger)_searchFilters.count) return;
+    NSString *filter = _searchFilters[index];
+    if ([filter isEqualToString:_searchFilter]) return;
+    _searchFilter = filter;
+    [self refreshSearchFilterButtons];
+    [self applyCurrentSearchFilter];
+}
+
+- (void)applyCurrentSearchFilter {
+    NSArray<NSDictionary *> *raw = _searchRawResults ?: @[];
+    NSMutableArray<NSDictionary *> *visible = [NSMutableArray array];
+    if ([_searchFilter isEqualToString:@"Semua"] || [_searchFilter isEqualToString:@"Lagu"]) {
+        [visible addObjectsFromArray:raw];
+    } else if (raw.count) {
+        NSMutableArray *tracks = [NSMutableArray arrayWithCapacity:raw.count];
+        for (NSDictionary *item in raw) {
+            if ([item[@"track"] isKindOfClass:NSDictionary.class]) [tracks addObject:item[@"track"]];
+        }
+        NSString *error = nil;
+        id filtered = ApiCall(@"search.filter_tracks", @{@"filter": _searchFilter ?: @"Semua", @"tracks": tracks}, &error);
+        if ([filtered isKindOfClass:NSArray.class]) {
+            NSUInteger cursor = 0;
+            for (id candidate in (NSArray *)filtered) {
+                if (![candidate isKindOfClass:NSDictionary.class]) continue;
+                for (NSUInteger i = cursor; i < raw.count; i++) {
+                    if ([raw[i][@"track"] isEqualToDictionary:candidate]) {
+                        [visible addObject:raw[i]];
+                        cursor = i + 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    _searchResults = visible;
+    _searchRevision++;
+    if (_searchShowingSuggestions) return;
+    [_list reloadData];
+    if (!raw.count) _status.text = @"Tidak ada lagu ditemukan.";
+    else if (!visible.count) _status.text = [NSString stringWithFormat:@"Tidak ada hasil untuk filter %@.", _searchFilter];
+    else if (visible.count != raw.count) _status.text = [NSString stringWithFormat:@"%lu dari %lu hasil",
+        (unsigned long)visible.count, (unsigned long)raw.count];
+    else _status.text = [NSString stringWithFormat:@"%lu hasil", (unsigned long)visible.count];
+}
+
+- (BOOL)looksLikeURL:(NSString *)text {
+    NSString *lower = text.lowercaseString;
+    if ([lower rangeOfString:@"://"].location != NSNotFound || [lower hasPrefix:@"youtu.be/"] ||
+        [lower hasPrefix:@"youtube.com/"] || [lower hasPrefix:@"www.youtube.com/"] ||
+        [lower hasPrefix:@"music.youtube.com/"] || [lower hasPrefix:@"m.youtube.com/"]) return YES;
+    return [lower rangeOfString:@"youtube.com"].location != NSNotFound ||
+        [lower rangeOfString:@"youtu.be"].location != NSNotFound;
+}
+
+- (void)openExternalMedia:(NSDictionary *)media {
+    NSString *kind = media[@"kind"];
+    NSString *ident = media[@"id"];
+    NSString *label = [kind isEqualToString:@"playlist"] ? @"Playlist" : @"Artis";
+    NSString *urlString = [kind isEqualToString:@"playlist"]
+        ? [NSString stringWithFormat:@"https://music.youtube.com/playlist?list=%@", ident]
+        : [NSString stringWithFormat:@"https://music.youtube.com/channel/%@", ident];
+    _status.text = [NSString stringWithFormat:@"%@ dikenali. Buka di YouTube Music untuk melanjutkan.", label];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:label
+        message:[NSString stringWithFormat:@"Halaman %@ belum dapat dimuat langsung di BloodWave. Buka di YouTube Music?", label.lowercaseString]
+        preferredStyle:UIAlertControllerStyleAlert];
+    NSURL *url = [NSURL URLWithString:urlString];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Buka di YouTube Music" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Tutup" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)handleParsedMedia:(NSDictionary *)media {
+    if ([media[@"kind"] isEqualToString:@"track"]) {
+        NSString *videoId = media[@"id"];
+        NSDictionary *track = [self normalizedTrack:@{@"video_id": videoId, @"title": videoId}];
+        _status.text = [NSString stringWithFormat:@"Memutar tautan %@", videoId];
+        [self playContext:@[@{@"media": media, @"track": track}] atIndex:0 origin:@"url"];
+        return;
+    }
+    [self openExternalMedia:media];
+}
+
+- (void)runSearchForText:(NSString *)text {
+    NSString *query = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!query.length) return;
+    [self recordSearchQuery:query];
+    [_searchTask cancel];
+    _searchTask = nil;
+    NSString *urlError = nil;
+    id media = ApiCall(@"search.parse_url", @{@"text": query}, &urlError);
+    if ([media isKindOfClass:NSDictionary.class]) {
+        NSDictionary *normalized = [self normalizedMedia:media];
+        if (normalized) {
+            _searchShowingSuggestions = NO;
+            ++_searchGeneration;
+            [self handleParsedMedia:normalized];
+            return;
+        }
+    }
+    if ([self looksLikeURL:query]) {
+        _searchShowingSuggestions = NO;
+        ++_searchGeneration;
+        _status.text = @"Tautan tidak valid. Gunakan tautan https YouTube Music atau YouTube yang publik dan didukung.";
+        [_list reloadData];
+        return;
+    }
+    NSUInteger token = ++_searchGeneration;
+    _searchShowingSuggestions = NO;
+    _status.text = @"Mencari…";
+    [_list reloadData];
+    __weak PlayerController *owner = self;
+    _searchTask = FetchCatalog(query, ^(id page, NSString *error) {
+        PlayerController *s = owner;
+        if (!s || token != s->_searchGeneration) return;
+        s->_searchTask = nil;
+        if (error) [s applySearchFailureForToken:token reason:error];
+        else [s applySearchPage:page token:token];
+    });
+}
+
+- (void)submitSuggestionAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_searchSuggestions.count) return;
+    NSString *query = _searchSuggestions[index];
+    _searchBar.text = query;
+    _searchShowingSuggestions = NO;
+    [_searchBar resignFirstResponder];
+    [self runSearchForText:query];
+}
+
+- (void)applySearchFailureForToken:(NSUInteger)token reason:(NSString *)reason {
     if (token != _searchGeneration) return;
-    _status.text = @"Pencarian gagal. Coba lagi atau buka file audio.";
+    _searchShowingSuggestions = NO;
+    if ([reason isEqualToString:@"network"]) {
+        _status.text = @"Pencarian gagal. Periksa koneksi lalu coba lagi; tautan rusak, privat, atau dibatasi wilayah dapat dibuka di YouTube Music. Hasil sebelumnya tetap tersedia.";
+    } else {
+        _status.text = @"Pencarian gagal. Data tidak valid atau tautan rusak, privat, atau dibatasi wilayah; coba lagi, buka file audio, atau buka di YouTube Music. Hasil sebelumnya tetap tersedia.";
+    }
+    [_list reloadData];
+}
+
+- (void)applySearchFailureForToken:(NSUInteger)token {
+    [self applySearchFailureForToken:token reason:nil];
 }
 
 - (void)applySearchPage:(id)page token:(NSUInteger)token {
     if (token != _searchGeneration) return;
     if (![page isKindOfClass:NSDictionary.class] || ![page[@"items"] isKindOfClass:NSArray.class]) {
-        [self applySearchFailureForToken:token];
+        [self applySearchFailureForToken:token reason:@"invalidData"];
         return;
     }
     NSArray *items = page[@"items"];
@@ -3378,29 +3753,39 @@ static const uint64_t BWListSearch = 2;
             [entry[@"media"] isKindOfClass:NSDictionary.class])
             [normalized addObject:@{@"media": entry[@"media"], @"track": entry[@"track"]}];
     }
-    _searchResults = normalized;
-    _searchRevision++;
-    [_list reloadData];
-    if (!normalized.count) _status.text = @"Tidak ada lagu ditemukan.";
-    else _status.text = [NSString stringWithFormat:@"%lu hasil", (unsigned long)normalized.count];
+    _searchRawResults = normalized;
+    _searchShowingSuggestions = NO;
+    [self applyCurrentSearchFilter];
 }
 
 - (void)searchBarSearchButtonClicked:(UISearchBar *)search {
     [search resignFirstResponder];
-    NSString *text = [search.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!text.length) return;
-    [_searchTask cancel];
-    _searchTask = nil;
-    NSUInteger token = ++_searchGeneration;
-    _status.text = @"Mencari…";
-    __weak PlayerController *owner = self;
-    _searchTask = FetchCatalog(text, ^(id page, NSString *error) {
-        PlayerController *s = owner;
-        if (!s || token != s->_searchGeneration) return;
-        s->_searchTask = nil;
-        if (error) [s applySearchFailureForToken:token];
-        else [s applySearchPage:page token:token];
-    });
+    [self runSearchForText:search.text];
+}
+
+- (void)searchBarTextDidBeginEditing:(UISearchBar *)searchBar {
+    if (![searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+        _searchShowingSuggestions = YES;
+        [self refreshSearchSuggestions];
+    }
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    NSString *trimmed = [searchText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    _searchShowingSuggestions = trimmed.length == 0;
+    if (_searchShowingSuggestions) {
+        [self refreshSearchSuggestions];
+    } else {
+        [_searchSuggestions removeAllObjects];
+        [_list reloadData];
+    }
+}
+
+- (void)searchBarCancelButtonClicked:(UISearchBar *)searchBar {
+    searchBar.text = @"";
+    [searchBar resignFirstResponder];
+    _searchShowingSuggestions = YES;
+    [self refreshSearchSuggestions];
 }
 
 - (void)openAudio {
@@ -3470,21 +3855,23 @@ static const uint64_t BWListSearch = 2;
     [self saveSnapshot];
 }
 
-- (void)playSearchItemAtIndex:(NSInteger)index {
-    if (index < 0 || index >= (NSInteger)_searchResults.count) return;
+- (void)playContext:(NSArray *)items atIndex:(NSInteger)index origin:(NSString *)origin {
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
     uint64_t next = 1;
-    for (NSDictionary *item in _searchResults) {
-        NSDictionary *entry = [self entryFromItem:item entryId:next origin:@"search"];
+    NSInteger target = -1;
+    for (id item in items) {
+        NSDictionary *entry = [self entryFromItem:item entryId:next origin:origin];
         if (!entry) continue;
+        if ((NSInteger)entries.count == index) target = (NSInteger)entries.count;
         [entries addObject:entry];
         next++;
     }
     if (!entries.count) return;
+    if (target < 0) target = MIN(MAX(index, 0), (NSInteger)entries.count - 1);
     [self invalidateQueueUndo];
     _songs = entries;
     _nextEntryId = next;
-    _index = MIN(index, (NSInteger)_songs.count - 1);
+    _index = target;
     _shuffled = NO;
     _shuffleOriginalIds = nil;
     _queueRevision++;
@@ -3494,8 +3881,13 @@ static const uint64_t BWListSearch = 2;
     [self selectEntryAtIndex:_index];
 }
 
+- (void)playSearchItemAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_searchResults.count) return;
+    [self playContext:_searchResults atIndex:index origin:@"search"];
+}
+
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (table == _list) return _searchResults.count;
+    if (table == _list) return _searchShowingSuggestions ? _searchSuggestions.count : _searchResults.count;
     return _songs.count;
 }
 
@@ -3508,6 +3900,15 @@ static const uint64_t BWListSearch = 2;
     cell.detailTextLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     if (table == _list) {
+        if (_searchShowingSuggestions) {
+            NSString *suggestion = path.row < (NSInteger)_searchSuggestions.count ? _searchSuggestions[path.row] : @"";
+            cell.textLabel.text = suggestion;
+            cell.detailTextLabel.text = @"Riwayat pencarian";
+            cell.textLabel.textColor = BWHex(@"FAF8F8");
+            cell.accessibilityLabel = [NSString stringWithFormat:@"Cari %@", suggestion];
+            cell.accessoryView = nil;
+            return cell;
+        }
         NSDictionary *item = [self searchItemAtIndex:path.row];
         NSDictionary *track = [item[@"track"] isKindOfClass:NSDictionary.class] ? item[@"track"] : @{};
         NSString *title = [self titleForSong:track];
@@ -3552,6 +3953,10 @@ static const uint64_t BWListSearch = 2;
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [self.view endEditing:YES];
     if (table == _list) {
+        if (_searchShowingSuggestions) {
+            [self submitSuggestionAtIndex:path.row];
+            return;
+        }
         if (path.row < (NSInteger)_searchResults.count) [self playSearchItemAtIndex:path.row];
         return;
     }

@@ -468,3 +468,79 @@ test "queue.move reorders ids and keeps current" {
     assert call_raw(envelope(72, "queue.move", "[]")) == bad
     assert call_raw(envelope(72, "move.queue", "{\"ids\":[1],\"current\":1,\"entry\":1,\"to\":0}")) == "{\"v\":1,\"id\":72,\"ok\":false,\"error\":\"unsupported\"}"
 }
+
+test "search.parse_url returns validated media references" {
+    let req = envelope(81, "search.parse_url", "{\"text\":\"https://music.youtube.com/watch?v=dQw4w9WgXcQ\"}")
+    assert call_raw(req.clone()) == "{\"v\":1,\"id\":81,\"ok\":true,\"result\":{\"source\":\"youtube_music\",\"kind\":\"track\",\"id\":\"dQw4w9WgXcQ\"}}"
+    let r = result_or_empty(envelope(81, "search.parse_url", "{\"text\":\"  https://youtu.be/abc_D-1?si=xyz  \"}"))
+    assert text_field(r.clone(), "source") == "youtube_music" && text_field(r.clone(), "kind") == "track" && text_field(r, "id") == "abc_D-1"
+    let p = result_or_empty(envelope(81, "search.parse_url", "{\"text\":\"https://www.youtube.com/playlist?list=PL_1-2\"}"))
+    assert text_field(p.clone(), "kind") == "playlist" && text_field(p, "id") == "PL_1-2"
+    let a = result_or_empty(envelope(81, "search.parse_url", "{\"text\":\"https://music.youtube.com/channel/UC123\"}"))
+    assert text_field(a.clone(), "kind") == "artist" && text_field(a, "id") == "UC123"
+    let bad = "{\"v\":1,\"id\":81,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(81, "search.parse_url", "{}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "{\"text\":123}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "{\"text\":\"\"}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "{\"text\":\"http://music.youtube.com/watch?v=x\"}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "{\"text\":\"https://music.youtube.com/album/MPRE\"}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "{\"text\":\"https://user@music.youtube.com/watch?v=x\"}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "{\"text\":\"https://music.youtube.com:443/watch?v=x\"}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "{\"text\":\"https://music.youtube.com/watch?v=bad id\"}")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "[]")) == bad
+    assert call_raw(envelope(81, "search.parse_url", "null")) == bad
+    let full = call_raw(req)
+    let small = Vec.filled<u8>(5, 170)
+    let n = bw_api(req, mut small)
+    assert n == full.len()
+    for i in 0..5 {
+        assert small[i] == 170
+    }
+}
+
+test "search.filter_tracks maps labels and keeps track metadata" {
+    let tracks = "[{\"video_id\":\"dup✓\",\"title\":\"Judul ✓\",\"artist\":\"Artis\",\"album\":\"Album ✓\",\"duration_ms\":185000},{\"video_id\":\"b\",\"title\":\"Solo\",\"artist\":\"\",\"album\":\"\",\"duration_ms\":0},{\"video_id\":\"dup✓\",\"title\":\"Judul ✓\",\"artist\":\"Artis\",\"album\":\"Album ✓\",\"duration_ms\":185000}]"
+    let all_payload = "{\"filter\":\"Semua\",\"tracks\":${tracks}}"
+    let all = result_or_empty(envelope(82, "search.filter_tracks", all_payload))
+    assert list_len(all.clone()) == 3
+    let row0 = list_at(all.clone(), 0)
+    let row1 = list_at(all.clone(), 1)
+    let row2 = list_at(all, 2)
+    assert text_field(row0.clone(), "video_id") == "dup✓" && text_field(row0.clone(), "title") == "Judul ✓" && text_field(row0.clone(), "artist") == "Artis" && text_field(row0.clone(), "album") == "Album ✓" && num_field(row0, "duration_ms") == 185000
+    assert text_field(row1.clone(), "title") == "Solo" && text_field(row1, "artist").is_empty()
+    assert text_field(row2.clone(), "video_id") == "dup✓" && text_field(row2, "title") == "Judul ✓"
+    let lagu = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"LAGU\",\"tracks\":${tracks}}"))
+    assert list_len(lagu) == 3
+    let album = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"Album\",\"tracks\":${tracks}}"))
+    assert list_len(album.clone()) == 2 && text_field(list_at(album, 1), "title") == "Judul ✓"
+    let artis = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"aRtIs\",\"tracks\":${tracks}}"))
+    assert list_len(artis) == 2
+    let unknown = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"lain\",\"tracks\":${tracks}}"))
+    assert list_len(unknown) == 3
+    let video = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"Video\",\"tracks\":${tracks}}"))
+    let podcast = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"Podcast\",\"tracks\":${tracks}}"))
+    let episode = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"Episode\",\"tracks\":${tracks}}"))
+    let playlist = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"Playlist\",\"tracks\":${tracks}}"))
+    assert list_len(video) == 0 && list_len(podcast) == 0 && list_len(episode) == 0 && list_len(playlist) == 0
+    let empty = result_or_empty(envelope(82, "search.filter_tracks", "{\"filter\":\"Semua\",\"tracks\":[]}"))
+    assert list_len(empty) == 0
+    let bad = "{\"v\":1,\"id\":83,\"ok\":false,\"error\":\"invalidData\"}"
+    assert call_raw(envelope(83, "search.filter_tracks", "{}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"tracks\":[]}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"filter\":\"Semua\"}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"filter\":1,\"tracks\":[]}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"filter\":\"Semua\",\"tracks\":\"x\"}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"filter\":\"Semua\",\"tracks\":[1]}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"filter\":\"Semua\",\"tracks\":[{\"video_id\":\"a\",\"title\":\"t\",\"artist\":\"\",\"album\":\"\"}]}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"filter\":\"Semua\",\"tracks\":[{\"video_id\":\"a\",\"title\":\"t\",\"artist\":\"\",\"album\":\"\",\"duration_ms\":\"185000\"}]}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "{\"filter\":\"Semua\",\"tracks\":[{\"video_id\":\"a\",\"title\":\"t\",\"artist\":\"\",\"album\":\"\",\"duration_ms\":-1}]}")) == bad
+    assert call_raw(envelope(83, "search.filter_tracks", "[]")) == bad
+    let req = envelope(82, "search.filter_tracks", all_payload)
+    let full = call_raw(req)
+    let small = Vec.filled<u8>(4, 170)
+    let n = bw_api(req, mut small)
+    assert n == full.len()
+    for i in 0..4 {
+        assert small[i] == 170
+    }
+}

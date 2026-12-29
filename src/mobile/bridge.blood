@@ -293,6 +293,64 @@ fn api_queue_repeat(payload: std.json.Value) -> Option<str> {
     return .Some(std.json.encode<str>(next))
 }
 
+fn api_req_text(payload: std.json.Value, key: str) -> Option<str> {
+    match api_field(payload, key) {
+        .Some(v) => api_as_text(v),
+        .None => .None,
+    }
+}
+
+fn api_parse_tracks(v: std.json.Value) -> Option<Vec<bloodwave.track.Track>> {
+    match v {
+        .List { items } => {
+            let out: Vec<bloodwave.track.Track> = []
+            for i in 0..items.len() {
+                let item = items.get(i).clone()
+                if api_object_len(item.clone()).is_none() {
+                    return .None
+                }
+                let video_id = api_req_text(item.clone(), "video_id")?
+                let title = api_req_text(item.clone(), "title")?
+                let artist = api_req_text(item.clone(), "artist")?
+                let album = api_req_text(item.clone(), "album")?
+                let duration_ms = api_req_u64(item, "duration_ms")?
+                out.push(bloodwave.track.Track {
+                    video_id: video_id,
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    duration_ms: duration_ms,
+                })
+            }
+            .Some(out)
+        }
+        _ => .None,
+    }
+}
+
+fn api_search_parse_url(payload: std.json.Value) -> Option<str> {
+    if api_object_len(payload.clone()).is_none() {
+        return .None
+    }
+    let text = api_req_text(payload, "text")?
+    let media = bloodwave.media.parse_media_url(text)?
+    .Some(std.json.encode<bloodwave.media.MediaRef>(media))
+}
+
+fn api_search_filter_tracks(payload: std.json.Value) -> Option<str> {
+    if api_object_len(payload.clone()).is_none() {
+        return .None
+    }
+    let filter = api_req_text(payload.clone(), "filter")?
+    let tracks_value = match api_field(payload, "tracks") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let tracks = api_parse_tracks(tracks_value)?
+    let filtered = bloodwave.search.filter_tracks_label(filter, tracks)
+    .Some(std.json.encode<Vec<bloodwave.track.Track>>(filtered))
+}
+
 fn api_req_ids_named(payload: std.json.Value, key: str) -> Option<Vec<u64>> {
     match api_field(payload, key) {
         .Some(v) => api_ids(v),
@@ -369,7 +427,7 @@ fn api_response(input: [u8]) -> str {
         },
         .None => return api_fail(id, "invalidData"),
     }
-    let known = op == "media.format_duration" || op == "catalog.search.parse" || op == "queue.shuffle" || op == "queue.next" || op == "queue.previous" || op == "queue.repeat" || op == "queue.remove" || op == "queue.move"
+    let known = op == "media.format_duration" || op == "catalog.search.parse" || op == "queue.shuffle" || op == "queue.next" || op == "queue.previous" || op == "queue.repeat" || op == "queue.remove" || op == "queue.move" || op == "search.parse_url" || op == "search.filter_tracks"
     if !known {
         return api_fail(id, "unsupported")
     }
@@ -391,8 +449,12 @@ fn api_response(input: [u8]) -> str {
         api_queue_repeat(payload)
     } else if op == "queue.remove" {
         api_queue_remove(payload)
-    } else {
+    } else if op == "queue.move" {
         api_queue_move(payload)
+    } else if op == "search.parse_url" {
+        api_search_parse_url(payload)
+    } else {
+        api_search_filter_tracks(payload)
     }
     match result {
         .Some(r) => api_ok(id, r),

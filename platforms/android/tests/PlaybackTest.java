@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
@@ -382,6 +383,147 @@ public final class PlaybackTest extends Instrumentation {
         }
     }
 
+
+    private static JSONObject trackPayload(String videoId, String title, String artist, String album, long durationMs) throws Exception {
+        return new JSONObject()
+            .put("video_id", videoId)
+            .put("title", title)
+            .put("artist", artist)
+            .put("album", album)
+            .put("duration_ms", durationMs);
+    }
+
+    private static void expectApiError(String op, Object payload) throws Exception {
+        try {
+            Catalog.call(op, payload);
+        } catch (Exception expected) {
+            return;
+        }
+        throw new AssertionError("Expected API error for " + op + ": " + payload);
+    }
+
+    private static void checkSearchNavigation(Context context) throws Exception {
+        Object parsed = Catalog.call("search.parse_url", new JSONObject().put("text", "  https://music.youtube.com/watch?v=abc_123  "));
+        if (!(parsed instanceof JSONObject)) throw new AssertionError("parse_url track result");
+        JSONObject media = (JSONObject)parsed;
+        if (!"youtube_music".equals(media.optString("source"))
+                || !"track".equals(media.optString("kind"))
+                || !"abc_123".equals(media.optString("id"))) {
+            throw new AssertionError("parse_url track: " + media);
+        }
+        parsed = Catalog.call("search.parse_url", new JSONObject().put("text", "https://youtu.be/xyz-9"));
+        if (!(parsed instanceof JSONObject) || !"track".equals(((JSONObject)parsed).optString("kind"))
+                || !"xyz-9".equals(((JSONObject)parsed).optString("id"))) {
+            throw new AssertionError("parse_url short: " + parsed);
+        }
+        parsed = Catalog.call("search.parse_url", new JSONObject().put("text", "https://www.youtube.com/playlist?list=PL123"));
+        if (!(parsed instanceof JSONObject) || !"playlist".equals(((JSONObject)parsed).optString("kind"))
+                || !"PL123".equals(((JSONObject)parsed).optString("id"))) {
+            throw new AssertionError("parse_url playlist: " + parsed);
+        }
+        parsed = Catalog.call("search.parse_url", new JSONObject().put("text", "https://music.youtube.com/channel/UC123"));
+        if (!(parsed instanceof JSONObject) || !"artist".equals(((JSONObject)parsed).optString("kind"))
+                || !"UC123".equals(((JSONObject)parsed).optString("id"))) {
+            throw new AssertionError("parse_url artist: " + parsed);
+        }
+        String[] badUrls = {"http://youtu.be/abc", "https://evil.example/watch?v=abc",
+            "https://user@youtu.be/abc", "https://youtu.be:443/abc", "https://youtu.be/",
+            "https://youtu.be/bad$id", "https://music.youtube.com/album/MPREb_x", "bukan url"};
+        for (String bad : badUrls) {
+            expectApiError("search.parse_url", new JSONObject().put("text", bad));
+        }
+        JSONArray tracks = new JSONArray();
+        tracks.put(trackPayload("a", "Lagu A", "Artis A", "Album A", 185000));
+        tracks.put(trackPayload("b", "Lagu B", "Artis B", "", 0));
+        tracks.put(trackPayload("c", "Lagu C", "", "", 0));
+        Object filtered = Catalog.call("search.filter_tracks",
+            new JSONObject().put("filter", "Semua").put("tracks", tracks));
+        if (!(filtered instanceof JSONArray) || ((JSONArray)filtered).length() != 3) {
+            throw new AssertionError("filter Semua: " + filtered);
+        }
+        JSONArray allTracks = (JSONArray)Catalog.call("search.filter_tracks",
+            new JSONObject().put("filter", "lagu").put("tracks", tracks));
+        if (allTracks.length() != 3) throw new AssertionError("filter lagu");
+        JSONArray albumTracks = (JSONArray)Catalog.call("search.filter_tracks",
+            new JSONObject().put("filter", "aLbUm").put("tracks", tracks));
+        if (albumTracks.length() != 1 || !"a".equals(albumTracks.getJSONObject(0).optString("video_id"))) {
+            throw new AssertionError("filter Album: " + albumTracks);
+        }
+        JSONArray artistTracks = (JSONArray)Catalog.call("search.filter_tracks",
+            new JSONObject().put("filter", "Artis").put("tracks", tracks));
+        if (artistTracks.length() != 2) throw new AssertionError("filter Artis: " + artistTracks);
+        for (String filter : new String[]{"Video", "Playlist", "Podcast", "Episode"}) {
+            JSONArray empty = (JSONArray)Catalog.call("search.filter_tracks",
+                new JSONObject().put("filter", filter).put("tracks", tracks));
+            if (empty.length() != 0) throw new AssertionError("filter " + filter + ": " + empty);
+        }
+        JSONArray unknownTracks = (JSONArray)Catalog.call("search.filter_tracks",
+            new JSONObject().put("filter", "Aneh").put("tracks", tracks));
+        if (unknownTracks.length() != 3) throw new AssertionError("filter unknown: " + unknownTracks);
+        ArrayList<String> history = new ArrayList<>();
+        history = PlayerActivity.addSearchHistory(history, "  satu  ");
+        history = PlayerActivity.addSearchHistory(history, "dua");
+        history = PlayerActivity.addSearchHistory(history, "satu");
+        history = PlayerActivity.addSearchHistory(history, "   ");
+        if (history.size() != 2 || !"satu".equals(history.get(0)) || !"dua".equals(history.get(1))) {
+            throw new AssertionError("history dedupe: " + history);
+        }
+        history = PlayerActivity.addSearchHistory(history, "Sore \u2603 \u65e5\u672c");
+        String encoded = PlayerActivity.encodeSearchHistory(history);
+        ArrayList<String> decoded = PlayerActivity.parseSearchHistory(encoded);
+        if (decoded.size() != 3 || !"Sore \u2603 \u65e5\u672c".equals(decoded.get(0))
+                || !"satu".equals(decoded.get(1))) {
+            throw new AssertionError("history roundtrip: " + decoded);
+        }
+        for (int i = 0; i < 25; i++) history = PlayerActivity.addSearchHistory(history, "q" + i);
+        if (history.size() != 20 || !"q24".equals(history.get(0)) || !"q5".equals(history.get(19))) {
+            throw new AssertionError("history limit: " + history);
+        }
+        if (!PlayerActivity.parseSearchHistory("{bad").isEmpty()
+                || !PlayerActivity.parseSearchHistory("[\"a\",\"a\"]").isEmpty()
+                || !PlayerActivity.parseSearchHistory("[\"a\",5]").isEmpty()
+                || !PlayerActivity.parseSearchHistory(null).isEmpty()) {
+            throw new AssertionError("history corrupt accepted");
+        }
+        String unavailable = PlayerActivity.searchErrorMessage(new java.io.IOException("Service unavailable"));
+        String forbidden = PlayerActivity.searchErrorMessage(new java.io.IOException("forbidden private"));
+        if (!unavailable.contains("koneksi") || !forbidden.contains("privat")) {
+            throw new AssertionError("search error messages: " + unavailable + " / " + forbidden);
+        }
+        String profile = "history-test";
+        PlayerActivity.deleteSearchHistoryFile(context, profile);
+        File historyFile = PlayerActivity.searchHistoryFile(context, profile);
+        if (!historyFile.getPath().startsWith(context.getFilesDir().getPath())) {
+            throw new AssertionError("history path: " + historyFile);
+        }
+        ArrayList<String> stored = new ArrayList<>();
+        stored.add("Sore \u2603");
+        stored.add("lagu lama");
+        if (!PlayerActivity.saveSearchHistory(context, profile, stored) || !historyFile.isFile()) {
+            throw new AssertionError("history save");
+        }
+        ArrayList<String> loaded = PlayerActivity.loadSearchHistory(context, profile);
+        if (loaded.size() != 2 || !"Sore \u2603".equals(loaded.get(0)) || !"lagu lama".equals(loaded.get(1))) {
+            throw new AssertionError("history load: " + loaded);
+        }
+        try (FileOutputStream out = new FileOutputStream(historyFile)) {
+            out.write("{corrupt".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.loadSearchHistory(context, profile).isEmpty() || historyFile.exists()) {
+            throw new AssertionError("history corrupt not reset");
+        }
+        File marker = new File(context.getCacheDir(), "history-original.wav");
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write("keep".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.saveSearchHistory(context, profile, stored)
+                || !PlayerActivity.clearProfileData(context, profile)
+                || historyFile.exists() || !marker.isFile()) {
+            throw new AssertionError("history clear profile");
+        }
+        marker.delete();
+    }
+
     @Override public void onStart() {
         File wav = new File(getTargetContext().getCacheDir(), "test tone.wav");
         Bundle result = new Bundle();
@@ -399,6 +541,7 @@ public final class PlaybackTest extends Instrumentation {
             checkBloodContract();
             checkSnapshotContract();
             checkSnapshotStorage(getTargetContext());
+            checkSearchNavigation(getTargetContext());
             PlayerActivity app = (PlayerActivity)startActivitySync(
                 new Intent(getTargetContext(), PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             CountDownLatch rendered = new CountDownLatch(1);

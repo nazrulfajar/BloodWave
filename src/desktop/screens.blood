@@ -10,7 +10,8 @@ fn queue_row(mut v: ui.View<Msg>, st: DesignStyles, s: State, list_id: u64, i: u
 }
 
 fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    let tabs: Vec<str> = ["Semua", "Lagu", "Album", "Playlist", "Artis", "Pengguna"]
+    let tabs = search_filter_labels()
+    let visible = search_visible_indices(s)
     v.col("searchpage", ui.Box { gap: 18.0 }) { mut v =>
         v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
             for j in 0..tabs.len() {
@@ -18,17 +19,42 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 v.button_box("tab${j}", label.clone(), .Fixed(96.0), .Fixed(38.0), if s.search_tab == label { st.btn_ghost_on } else { st.btn_ghost }, Msg.SearchTabPicked(label.clone()))
             }
         }
+        if !s.search_history.is_empty() || !s.search_suggestions.is_empty() {
+            v.col("historypanel", ui.Box { style: st.panel, gap: 4.0 }) { mut v =>
+                v.row("histhead", ui.Box { align: .Center }) { mut v =>
+                    v.text_box("histtitle", if s.query.trim().is_empty() { "Riwayat pencarian" } else { "Saran riwayat" }, .Fill, .Fixed(22.0), st.txt_section24)
+                    if !s.search_history.is_empty() {
+                        v.button_box("histclear", "Hapus riwayat", .Fixed(132.0), .Fixed(34.0), st.btn_ghost, Msg.SearchTabPicked("__history_clear"))
+                    }
+                }
+                if s.search_suggestions.is_empty() {
+                    v.text_box("histnone", "Tidak ada saran riwayat untuk kueri ini.", .Fill, .Fixed(18.0), st.txt_muted14)
+                } else {
+                    for i in 0..s.search_suggestions.len() {
+                        let label = match s.search_suggestions.get_cloned(i) { .Some(x) => x, .None => "" }
+                        v.row_ix(i, ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.SearchTabPicked("__suggest:${label}"))
+                            v.text_box("sugg", label, .Fill, .Fixed(20.0), st.txt_card)
+                            v.text_box("suggo", "Cari", .Fixed(48.0), .Fixed(18.0), st.txt_accent14)
+                        }
+                    }
+                }
+            }
+        }
         if !s.search_status.is_empty() {
             v.text_box("searchstatus", s.search_status.clone(), .Fill, .Fixed(20.0), st.txt_muted14)
         }
         if s.search_results.is_empty() {
             bw_empty(mut v, st, "Tidak ada hasil", "Cari lagu, artis, atau album, atau buka file audio lokal.")
+        } else if visible.is_empty() {
+            v.text_box("none", "Tidak ada hasil ${s.search_tab} untuk kueri ini.", .Fill, .Fixed(22.0), st.txt_muted16)
         } else {
+            let first_idx = match visible.get_cloned(0) { .Some(x) => x, .None => 0 }
             v.row("searchcols", ui.Box { gap: 28.0 }) { mut v =>
                 v.col("left", ui.Box { w: .Fixed(420.0), gap: 12.0 }) { mut v =>
                     v.text_box("toptitle", "Hasil teratas", .Fill, .Fixed(30.0), st.txt_section24)
-                    let top = track_at(s.search_results, 0)
-                    let top_row = search_row_target(s, 0)
+                    let top = track_at(s.search_results, first_idx)
+                    let top_row = search_row_target(s, first_idx)
                     v.col("topcard", ui.Box { style: st.panel, h: .Fixed(190.0), gap: 6.0 }) { mut v =>
                         v.on_click(Msg.TrackPicked(top_row))
                         v.describe_click_label(bw_track_pick_label(top.title))
@@ -37,10 +63,11 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                         v.spacer("tsp", .Fill, .Fill)
                         v.text_box("adetail", if top.album.is_empty() { top.title.clone() } else { "Album · ${top.album}" }, .Fill, .Fixed(20.0), st.txt_muted14)
                     }
-                    let nmini = std.num.min(4u64, s.search_results.len())
-                    for i in 1..nmini {
-                        let tr = track_at(s.search_results, i)
-                        bw_track_row(mut v, st, search_row_target(s, i), tr, false, true)
+                    let nmini = std.num.min(4u64, visible.len())
+                    for k in 1..nmini {
+                        let idx = match visible.get_cloned(k) { .Some(x) => x, .None => 0 }
+                        let tr = track_at(s.search_results, idx)
+                        bw_track_row(mut v, st, search_row_target(s, idx), tr, false, true)
                     }
                 }
                 v.col("right", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
@@ -87,9 +114,10 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     } else if s.search_tab == "Playlist" || s.search_tab == "Pengguna" {
                         v.text_box("none", "Tidak ada hasil ${s.search_tab} untuk kueri ini.", .Fill, .Fixed(22.0), st.txt_muted16)
                     } else {
-                        for i in 0..s.search_results.len() {
-                            let tr = track_at(s.search_results, i)
-                            bw_track_row(mut v, st, search_row_target(s, i), tr, false, true)
+                        for k in 0..visible.len() {
+                            let idx = match visible.get_cloned(k) { .Some(x) => x, .None => 0 }
+                            let tr = track_at(s.search_results, idx)
+                            bw_track_row(mut v, st, search_row_target(s, idx), tr, false, true)
                         }
                     }
                 }
@@ -97,7 +125,6 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         }
     }
 }
-
 fn bw_library(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("library", ui.Box { gap: 20.0 }) { mut v =>
         v.row("libtop", ui.Box { gap: 20.0 }) { mut v =>
