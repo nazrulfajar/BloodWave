@@ -5,8 +5,8 @@ pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } 
     let req = http.ClientRequest.post(PLAYER_URL)
         .with_header("Content-Type", "application/json")?
         .with_header("User-Agent", UA)?
-        .with_header("X-YouTube-Client-Name", "101")?
-        .with_header("X-YouTube-Client-Version", "1.02")?
+        .with_header("X-YouTube-Client-Name", "5")?
+        .with_header("X-YouTube-Client-Version", "20.10.4")?
         .with_header("Origin", "https://www.youtube.com")?
     let payload: Vec<u8> = std.bytes.of_str(player_body(video_id))
     let req = req.with_bytes_body(payload)

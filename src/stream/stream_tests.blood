@@ -1,5 +1,10 @@
 namespace bloodwave.stream
 
+test "player request uses ios client that returns stream urls" {
+    assert bloodwave.stream.player_body("abc").contains("IOS")
+    assert bloodwave.stream.player_body("abc").contains("20.10.4")
+}
+
 test "resolver picks the opus format from a stubbed player response" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[{\"itag\":140,\"url\":\"https://example.com/aac\",\"contentLength\":\"123\"},{\"itag\":251,\"url\":\"https://example.com/opus\",\"contentLength\":\"456\"}]}}")
