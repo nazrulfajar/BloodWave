@@ -1,8 +1,36 @@
 namespace bloodwave.stream
 
-test "player request uses ios client that returns stream urls" {
-    assert bloodwave.stream.player_body("abc").contains("IOS")
-    assert bloodwave.stream.player_body("abc").contains("20.10.4")
+test "player request uses visionos client for full range stream urls" {
+    assert bloodwave.stream.player_body("abc").contains("VISIONOS")
+    assert bloodwave.stream.player_body("abc").contains("1.02")
+    assert bloodwave.stream.player_body("abc").contains("HTML5_PREF_WANTS")
+}
+
+test "mobile player request keeps ios client" {
+    assert bloodwave.stream.ios_player_body("abc").contains("IOS")
+    assert bloodwave.stream.ios_player_body("abc").contains("20.10.4")
+    assert bloodwave.stream.IOS_UA.contains("com.google.ios.youtube")
+}
+
+test "player response exposes visitor data for retry" {
+    let root = std.json.Value.parse("{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\"},\"responseContext\":{\"visitorData\":\"visitor123\"}}")?
+    assert response_visitor(root.clone()) == "visitor123"
+    assert !player_status_ok(root)
+}
+
+test "resolver falls back to lower opus bitrate" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[{\"itag\":250,\"url\":\"https://example.com/opus250\",\"contentLength\":\"789\"}]}}")
+        let info = resolve_audio("videoid123")?
+        match info {
+            .Some(i) => {
+                assert i.itag == 250
+                assert i.url == "https://example.com/opus250"
+                assert i.size == 789
+            }
+            .None => assert false,
+        }
+    }
 }
 
 test "resolver picks the opus format from a stubbed player response" {

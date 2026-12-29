@@ -167,9 +167,9 @@ fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.s
                 }
             }
             .None => {
-                let too_large = s.dl_total > 1048576
+                let too_large = s.dl_total > bloodwave.stream.MAX_STREAM_BYTES
                 reset_loading(mut s)
-                s.status = if too_large { "Stream ditolak YouTube (batas 1 MiB tanpa otorisasi). Coba lagu lebih pendek atau file lokal." } else { "Download failed" }
+                s.status = if too_large { "Stream gagal: lagu terlalu besar (batas 64 MiB)" } else { "Download failed" }
             }
         }
     } else if s.phase == .Hls {

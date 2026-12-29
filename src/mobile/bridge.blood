@@ -4,10 +4,10 @@ namespace bloodwave.mobile
 // UTF-8; a zero result indicates failure. No borrowed pointers escape a call.
 fn request(player: bool, value: str) -> str {
     let endpoint = if player { bloodwave.stream.PLAYER_URL } else { bloodwave.ytmusic.SEARCH_URL }
-    let agent = if player { bloodwave.stream.UA } else { bloodwave.ytmusic.SEARCH_UA }
+    let agent = if player { bloodwave.stream.IOS_UA } else { bloodwave.ytmusic.SEARCH_UA }
     let client = if player { "5" } else { "21" }
     let version = if player { "20.10.4" } else { "9.50.51" }
-    let body = if player { bloodwave.stream.player_body(value) } else { bloodwave.ytmusic.search_body(value) }
+    let body = if player { bloodwave.stream.ios_player_body(value) } else { bloodwave.ytmusic.search_body(value) }
     "{\"url\":\"${endpoint}\",\"agent\":\"${agent}\",\"client\":\"${client}\",\"version\":\"${version}\",\"body\":${body}}"
 }
 
