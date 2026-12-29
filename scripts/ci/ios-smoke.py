@@ -20,8 +20,21 @@ uid = phone["udid"]
 try:
     sim("bootstatus", uid, "-b", timeout=240)
     sim("install", uid, sys.argv[1])
-    sim("launch", uid, "com.nazrulfajar.bloodwave", timeout=60,
-        stdout=subprocess.DEVNULL)
+    launched = False
+    for attempt in range(3):
+        try:
+            sim("launch", uid, "com.nazrulfajar.bloodwave", timeout=90,
+                stdout=subprocess.DEVNULL)
+            launched = True
+            break
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                break
+            subprocess.run(["xcrun", "simctl", "terminate", uid, "com.nazrulfajar.bloodwave"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(5)
+    if not launched:
+        raise SystemExit("Simulator did not launch app after retries")
     time.sleep(3)
     sim("io", uid, "screenshot", "ui-mobile-home-ios.png")
     sim("terminate", uid, "com.nazrulfajar.bloodwave")
