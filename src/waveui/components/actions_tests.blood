@@ -4,6 +4,7 @@ namespace bloodwave
 struct ActionsProbe {
     link: u64 = 0
     icon: u64 = 0
+    icon_play: u64 = 0
     primary: u64 = 0
     primary_icon: u64 = 0
     secondary: u64 = 0
@@ -22,7 +23,7 @@ struct ActionsProbe {
 }
 
 fn actions_probe_total(s: ActionsProbe) -> u64 {
-    s.link + s.icon + s.primary + s.primary_icon + s.secondary + s.secondary_icon
+    s.link + s.icon + s.icon_play + s.primary + s.primary_icon + s.secondary + s.secondary_icon
         + s.play_paused + s.play_playing + s.play_loading + s.circle + s.circle_on
         + s.music_on + s.music_off + s.collection + s.collection_plain
         + s.artist_desktop + s.artist_mobile
@@ -56,7 +57,7 @@ fn actions_probe_on(mut s: ActionsProbe, move msg: Msg, move cmds: ui.Cmds<Msg>)
     match msg {
         .ToggleQueue => { s.link += 1 }
         .Next => { s.icon += 1 }
-        .PageBack => { s.icon += 1 }
+        .PageBack => { s.icon_play += 1 }
         .ToggleShuffle => { s.primary_icon += 1 }
         .OpenLocal => { s.secondary += 1 }
         .Prev => { s.secondary_icon += 1 }
@@ -106,7 +107,7 @@ test "action components emit their messages on activate" {
         assert actions_probe_total(s) == i + 1
     }
 
-    assert s.link == 1 && s.icon == 1 && s.primary == 1 && s.primary_icon == 1
+    assert s.link == 1 && s.icon == 1 && s.icon_play == 1 && s.primary == 1 && s.primary_icon == 1
     assert s.secondary == 1 && s.secondary_icon == 1
     assert s.play_paused == 1 && s.play_playing == 1 && s.play_loading == 1
     assert s.circle == 1 && s.circle_on == 1

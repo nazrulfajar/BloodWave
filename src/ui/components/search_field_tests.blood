@@ -33,20 +33,20 @@ test "search field renders empty focused and filled states with input and option
     let base = ui.key("root").child("search")
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
     assert scene.node_count() > 0
-    assert scene.rect_of(base.child("input")).is_some()
+    assert scene.rect_of(base.child("sfield")).is_some()
     assert scene.rect_of(base.child("clear")).is_none()
 
     s.focused = true
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
-    assert scene.rect_of(base.child("input")).is_some()
+    assert scene.rect_of(base.child("sfield")).is_some()
     assert scene.rect_of(base.child("clear")).is_none()
 
     s.focused = false
     s.query = "indie indonesia"
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
-    assert scene.rect_of(base.child("input")).is_some()
+    assert scene.rect_of(base.child("sfield")).is_some()
     assert scene.rect_of(base.child("clear")).is_some()
     assert s.changes == 0
 }
