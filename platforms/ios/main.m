@@ -1157,8 +1157,7 @@ static const uint64_t BWListDetail = 4;
                 NSString *title = [self titleForSong:track];
                 [lines addObject:line.length ? [NSString stringWithFormat:@"%@ - %@", title, line] : title];
             }
-            NSString *text = [lines componentsJoinedByString:@"
-"];
+            NSString *text = [lines componentsJoinedByString:@"\n"];
             if (text.length) [shareItems addObject:text];
         }
     }
