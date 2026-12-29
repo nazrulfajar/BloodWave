@@ -406,6 +406,7 @@ fn bw_settings(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 bw_switch_row(mut v, st, "sw-autoplay", "Putar otomatis", s.set_autoplay, Msg.SwitchSetting(0))
                 bw_switch_row(mut v, st, "sw-volume", "Samakan volume", s.set_volume, Msg.SwitchSetting(1))
                 bw_switch_row(mut v, st, "sw-transition", "Transisi lagu", s.set_transition, Msg.SwitchSetting(2))
+                bw_switch_row(mut v, st, "sw-bitperfect", "Bit perfect (audio eksklusif)", s.set_bitperfect, Msg.SwitchSetting(6))
             }
             v.text_box("st2", "Tampilan", .Fill, .Fixed(30.0), st.txt_section24)
             v.col("spanel2", ui.Box { style: st.panel, gap: 2.0 }) { mut v =>

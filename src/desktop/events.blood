@@ -347,6 +347,10 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
                 let _saved = host_persist_library(mut s)
             } else if ix == 5 {
                 s.set_yearly_recap = !s.set_yearly_recap
+            } else if ix == 6 {
+                s.set_bitperfect = !s.set_bitperfect
+                let _saved = save_bit_perfect(s.profile.clone(), s.set_bitperfect)
+                s.status = if s.set_bitperfect { "Bit perfect aktif (berlaku saat mulai putar)" } else { "Bit perfect nonaktif" }
             }
             true
         }

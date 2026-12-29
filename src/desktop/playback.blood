@@ -101,7 +101,8 @@ fn next_live_segment(mut s: State) -> LiveResult needs { http.Client, bloodwave.
 fn open_device(mut s: State) -> bool needs { bloodwave.audioengine.BwAudio } {
     let h = 0u64
     let is_float = if s.pcm.is_float { 1u64 } else { 0u64 }
-    let rc = bloodwave.audioengine.BwAudio.open(s.pcm.sample_rate, s.pcm.channels, s.pcm.bits, is_float, mut h)
+    let bit_perfect = if s.set_bitperfect { 1u64 } else { 0u64 }
+    let rc = bloodwave.audioengine.BwAudio.open(s.pcm.sample_rate, s.pcm.channels, s.pcm.bits, is_float, bit_perfect, mut h)
     if rc != 0 {
         return false
     }

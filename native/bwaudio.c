@@ -123,6 +123,7 @@ static void bw_ring_close(BwRing *r) {
 typedef struct BwAudio {
     int backend;
     int bitperfect;
+    int started;
     uint32_t rate, channels, bits;
     int is_float;
 #if defined(_WIN32)
@@ -239,9 +240,10 @@ static int32_t bw_aa_callback(void *stream, void *ctx, BwAABuffer *buf) {
 }
 #endif
 
-int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uint64_t is_float_u, uint64_t *out_handle) {
+int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uint64_t is_float_u, uint64_t bit_perfect_u, uint64_t *out_handle) {
     uint32_t rate = (uint32_t)rate_u, channels = (uint32_t)channels_u, bits = (uint32_t)bits_u;
     int is_float = is_float_u != 0;
+    int want_bitperfect = bit_perfect_u != 0;
     if (!out_handle || !bw_valid_params(rate, channels, bits, is_float)) return -1;
     BwAudio *a = (BwAudio *)calloc(1, sizeof(BwAudio));
     if (!a) return -2;
@@ -269,18 +271,26 @@ int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uin
     hr = dev->lpVtbl->Activate(dev, &BW_IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&a->client);
     dev->lpVtbl->Release(dev);
     if (FAILED(hr)) { free(a); return -6; }
-    /* Exclusive mode, no event, engine-owned half-second buffer floor. */
-    REFERENCE_TIME period = 10000000LL; /* 1 second in 100ns units, period hint */
-    hr = a->client->lpVtbl->Initialize(a->client, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, period, period, &fmt, NULL);
-    if (FAILED(hr)) { a->client->lpVtbl->Release(a->client); free(a); return -7; }
+    REFERENCE_TIME period = 10000000LL;
+    if (want_bitperfect) {
+        hr = a->client->lpVtbl->Initialize(a->client, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, period, period, &fmt, NULL);
+    } else {
+        hr = E_FAIL;
+    }
+    if (want_bitperfect && SUCCEEDED(hr)) {
+        a->bitperfect = 1;
+    } else {
+        const DWORD shared_flags = 0x80000000u | 0x08000000u;
+        hr = a->client->lpVtbl->Initialize(a->client, AUDCLNT_SHAREMODE_SHARED, shared_flags, 5000000LL, 0, &fmt, NULL);
+        if (FAILED(hr)) { a->client->lpVtbl->Release(a->client); free(a); return -7; }
+        a->bitperfect = 0;
+    }
     hr = a->client->lpVtbl->GetBufferSize(a->client, &a->buf_frames);
     if (FAILED(hr)) { a->client->lpVtbl->Release(a->client); free(a); return -8; }
     hr = a->client->lpVtbl->GetService(a->client, &BW_IID_IAudioRenderClient, (void **)&a->render);
     if (FAILED(hr)) { a->client->lpVtbl->Release(a->client); free(a); return -8; }
-    hr = a->client->lpVtbl->Start(a->client);
-    if (FAILED(hr)) { a->render->lpVtbl->Release(a->render); a->client->lpVtbl->Release(a->client); free(a); return -9; }
+    a->started = 0;
     a->backend = BW_BACKEND_WASAPI;
-    a->bitperfect = 1;
 
 #elif defined(__APPLE__) && !TARGET_OS_IPHONE
     a->device = kAudioObjectUnknown;
@@ -292,7 +302,7 @@ int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uin
     pid_t self = getpid();
     AudioObjectPropertyAddress hog = {kAudioDevicePropertyHogMode, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
     a->hog_pid = 0;
-    if (AudioObjectHasProperty(a->device, &hog) &&
+    if (want_bitperfect && AudioObjectHasProperty(a->device, &hog) &&
         AudioObjectSetPropertyData(a->device, &hog, 0, NULL, sizeof(pid_t), &self) == noErr) {
         a->hog_pid = self;
     }
@@ -375,7 +385,9 @@ int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uin
     a->bitperfect = 0; /* AAudio shared output may resample */
 
 #elif defined(__linux__)
-    const char *candidates[] = {"hw:0,0", "hw:1,0", "default", NULL};
+    const char *candidates_bitperfect[] = {"hw:0,0", "hw:1,0", "default", NULL};
+    const char *candidates_shared[] = {"default", NULL};
+    const char **candidates = want_bitperfect ? candidates_bitperfect : candidates_shared;
     snd_pcm_format_t fmt = SND_PCM_FORMAT_S16_LE;
     if (is_float) fmt = SND_PCM_FORMAT_FLOAT_LE;
     else if (bits == 24) fmt = SND_PCM_FORMAT_S24_3LE;
@@ -399,7 +411,7 @@ int64_t bw_audio_open(uint64_t rate_u, uint64_t channels_u, uint64_t bits_u, uin
         if (snd_pcm_prepare(pcm) < 0) { snd_pcm_close(pcm); continue; }
         a->pcm = pcm;
         a->backend = BW_BACKEND_ALSA;
-        a->bitperfect = (i < 2) ? 1 : 0; /* hw: is direct, default may mix */
+        a->bitperfect = (want_bitperfect && i < 2) ? 1 : 0;
         opened = 1;
     }
     if (!opened) { free(a); return -3; }
@@ -440,6 +452,11 @@ int64_t bw_audio_write(uint64_t handle_u, const uint8_t *data, uint64_t len_u) {
         hr = a->render->lpVtbl->ReleaseBuffer(a->render, frames, 0);
         if (FAILED(hr)) return -4;
         off += (size_t)frames * frame_bytes;
+        if (!a->started) {
+            hr = a->client->lpVtbl->Start(a->client);
+            if (FAILED(hr)) return -9;
+            a->started = 1;
+        }
     }
     return (int64_t)len;
 
@@ -472,7 +489,7 @@ int64_t bw_audio_close(uint64_t handle_u) {
     if (!a) return -1;
 #if defined(_WIN32)
     if (a->client) {
-        a->client->lpVtbl->Stop(a->client);
+        if (a->started) a->client->lpVtbl->Stop(a->client);
         if (a->render) a->render->lpVtbl->Release(a->render);
         a->client->lpVtbl->Release(a->client);
     }

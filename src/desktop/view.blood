@@ -56,6 +56,7 @@ struct State {
     set_big_lyrics: bool = false
     set_save_history: bool = true
     set_yearly_recap: bool = true
+    set_bitperfect: bool = false
     library: bloodwave.library.Library,
     lib_tab: str = "Lagu",
     lib_query: str = "",
@@ -109,6 +110,7 @@ fn initial_state() -> State {
         set_big_lyrics: false,
         set_save_history: true,
         set_yearly_recap: true,
+        set_bitperfect: false,
         library: bloodwave.library.Library.new("guest"),
         lib_tab: "Lagu",
         lib_query: "",

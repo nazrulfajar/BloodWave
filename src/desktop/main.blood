@@ -133,7 +133,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 match try { bloodwave.stream.load_stream_pcm(vid.clone())? } catch { e => .None } {
                     .Some(src) => {
                         let eng = bloodwave.audioengine.Engine.new(src)
-                        eng.play_device()
+                        eng.play_device(false)
                     }
                     .None => bloodwave.audioengine.PlayResult { code: -11, backend: 0, bitperfect: false, bytes_written: 0 },
                 }

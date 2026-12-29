@@ -88,7 +88,7 @@ pub fn play_live(video_id: str) -> i64 needs { http.Client, BwOpus, BwAac, blood
             .None => return -4,
         }
         let eng = bloodwave.audioengine.Engine.new(src)
-        let r = eng.play_device()
+        let r = eng.play_device(false)
         return r.code
     }
     let manifest_url = info.manifest_url.clone()
@@ -130,7 +130,7 @@ fn play_segments(manifest_url: str, mut device: u64) -> i64 needs { http.Client,
                         if device == 0 {
                             rate = src.sample_rate
                             channels = src.channels
-                            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, 0, mut device)
+                            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, 0, 0, mut device)
                             if rc != 0 {
                                 return -8
                             }
