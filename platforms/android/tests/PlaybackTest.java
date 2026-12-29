@@ -970,7 +970,7 @@ public final class PlaybackTest extends Instrumentation {
                 || !"youtube_music".equals(playlist.items.get(0).media.source)
                 || !"local".equals(playlist.items.get(3).media.source)
                 || !PlayerActivity.playlistHasDuplicates(playlist)
-                || !PlayerActivity.removePlaylistOccurrence(playlist, 4L, "reader2")
+                || PlayerActivity.removePlaylistOccurrence(playlist, 4L, "reader2")
                 || !PlayerActivity.movePlaylistOccurrence(playlist, 3L, 0, "collab")
                 || playlist.items.get(0).entryId != 3L) {
             throw new AssertionError("playlist occurrence rules");

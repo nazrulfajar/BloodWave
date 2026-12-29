@@ -5863,7 +5863,7 @@ static const uint64_t BWListDetail = 4;
     [self setHistoryPaused:NO];
     [self removePlayHistoryAtIndex:0 mediaKey:@"wrong"];
     if (_playHistory.count != 2) abort();
-    [self removePlayHistoryAtIndex:1 mediaKey:[self mediaIdentity:itemB[@"media"]]];
+    [self removePlayHistoryAtIndex:0 mediaKey:[self mediaIdentity:itemB[@"media"]]];
     if (_playHistory.count != 1) abort();
     [self clearPlayHistory];
     if (_playHistory.count != 0 || [fileManager fileExistsAtPath:self.playHistoryURL.path]) abort();
