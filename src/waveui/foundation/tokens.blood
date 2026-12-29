@@ -1,0 +1,96 @@
+namespace bloodwave
+
+// Design tokens shared by desktop and mobile WaveUI components.
+// Values follow DESIGN.md and the BloodWave FigCraft component page.
+
+const BW_TOUCH: f32 = 48.0
+
+// Content margins in logical units.
+const BW_MARGIN_DESKTOP: f32 = 32.0
+const BW_MARGIN_TABLET: f32 = 24.0
+const BW_MARGIN_MOBILE: f32 = 20.0
+const BW_MARGIN_COMPACT: f32 = 16.0
+
+// Navigation and panel widths.
+const BW_SIDEBAR_W: f32 = 248.0
+const BW_RAIL_W: f32 = 72.0
+const BW_QUEUE_W: f32 = 352.0
+
+// Spacing scale used by the component library.
+const BW_S0: f32 = 0.0
+const BW_S2: f32 = 2.0
+const BW_S4: f32 = 4.0
+const BW_S6: f32 = 6.0
+const BW_S8: f32 = 8.0
+const BW_S10: f32 = 10.0
+const BW_S12: f32 = 12.0
+const BW_S14: f32 = 14.0
+const BW_S16: f32 = 16.0
+const BW_S18: f32 = 18.0
+const BW_S20: f32 = 20.0
+const BW_S22: f32 = 22.0
+const BW_S24: f32 = 24.0
+const BW_S32: f32 = 32.0
+
+// Corner radii from FigCraft. Use .Circle for avatars and round icon buttons.
+const BW_R_BAR: f32 = 2.0
+const BW_R_INDICATOR: f32 = 1.5
+const BW_R_LINE: f32 = 1.5
+const BW_R_COVER_XS: f32 = 12.0
+const BW_R_COVER_SM: f32 = 16.0
+const BW_R_COVER_MD: f32 = 16.0
+const BW_R_COVER_LG: f32 = 22.0
+const BW_R_CHIP: f32 = 11.0
+const BW_R_TILE: f32 = 12.0
+const BW_R_NAV: f32 = 13.0
+const BW_R_PANEL: f32 = 16.0
+const BW_R_MOOD: f32 = 18.0
+const BW_R_MINI: f32 = 20.0
+const BW_R_RECAP: f32 = 22.0
+const BW_R_LIKED: f32 = 17.0
+const BW_R_PILL: f32 = 24.0
+const BW_R_TAB: f32 = 28.0
+const BW_R_PLAYER: f32 = 30.0
+const BW_R_TABBAR: f32 = 33.0
+
+// Control sizes from FigCraft.
+const BW_SWITCH_HIT_W: f32 = 60.0
+const BW_SWITCH_HIT_H: f32 = 48.0
+const BW_SWITCH_W: f32 = 54.0
+const BW_SWITCH_H: f32 = 32.0
+const BW_SWITCH_KNOB: f32 = 26.0
+const BW_CHIP_H: f32 = 48.0
+const BW_CHIP_PILL_H: f32 = 40.0
+const BW_SEARCH_H: f32 = 48.0
+const BW_BUTTON_H: f32 = 48.0
+const BW_ROW_QUICK_H: f32 = 60.0
+const BW_ROW_SONG_H: f32 = 68.0
+const BW_ROW_LIBRARY_H: f32 = 64.0
+const BW_MINI_PLAYER_H: f32 = 64.0
+const BW_TAB_H: f32 = 56.0
+const BW_TABBAR_H: f32 = 66.0
+
+// Cover corner radii follow the size used in the FigCraft screens.
+fn bw_cover_radius(size: f32) -> f32 {
+    if size >= 280.0 {
+        BW_R_COVER_LG
+    } else if size >= 160.0 {
+        BW_R_COVER_SM
+    } else if size >= 64.0 {
+        BW_R_COVER_MD
+    } else {
+        BW_R_COVER_XS
+    }
+}
+
+fn bw_margin_for(width: f32) -> f32 {
+    if width <= 320.0 {
+        BW_MARGIN_COMPACT
+    } else if width <= 480.0 {
+        BW_MARGIN_MOBILE
+    } else if width < 1000.0 {
+        BW_MARGIN_TABLET
+    } else {
+        BW_MARGIN_DESKTOP
+    }
+}

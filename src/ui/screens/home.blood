@@ -33,7 +33,7 @@ fn bw_moods(mut v: ui.View<Msg>, st: DesignStyles, mood: str, width: f32) {
 fn bw_home(mut v: ui.View<Msg>, st: DesignStyles, entries: Vec<bloodwave.media.QueueEntry>, current: u64, mood: str, width: f32, list_id: u64, revision: u64) {
     let cards = bw_card_grid(width)
     let quick = bw_quick_grid(width)
-    let section = if width < 480.0 { st.txt_section24 } else { st.txt_section }
+    let section = if width < 480.0 { st.txt_section_mobile } else { st.txt_section }
     let action_w = if width < 480.0 { 98.0 } else { 122.0 }
     v.col("home", ui.Box { gap: 0.0 }) { mut v =>
         bw_moods(mut v, st, mood, width)

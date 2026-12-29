@@ -1,8 +1,12 @@
 namespace bloodwave
 
+@derive(Copy, Eq)
+enum BwButtonKind { Primary, Secondary }
+
 fn bw_link_action<M>(mut v: ui.View<M>, key: str, label: str, w: f32, st: DesignStyles, move msg: M) {
-    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(48.0), pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 }, gap: 0.0, align: .Center }) { mut v =>
-        v.text_box("label", label, .Fixed(w - 15.0), .Fixed(18.0), st.txt_link)
+    let width = if w < BW_TOUCH { BW_TOUCH } else { w }
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(BW_BUTTON_H), pad: ui.Insets { left: 0.0, top: 0.0, right: BW_S8, bottom: 0.0 }, gap: 13.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed(width - 28.0), .Fixed(18.0), st.txt_link)
         bw_icon_sized(mut v, "chev", BwIcon.ChevronRight, 7.0, 14.0, bw_accent())
     }
     v.on_click(move msg)
@@ -10,9 +14,119 @@ fn bw_link_action<M>(mut v: ui.View<M>, key: str, label: str, w: f32, st: Design
 }
 
 fn bw_icon_button<M>(mut v: ui.View<M>, key: str, icon_key: str, icon: BwIcon, size: f32, box_st: ui.StyleId, move msg: M, label: str) {
-    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: box_st, align: .Center, justify: .Center }) { mut v =>
+    let side = if size < BW_TOUCH { BW_TOUCH } else { size }
+    v.col(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: box_st, align: .Center, justify: .Center }) { mut v =>
         bw_icon(mut v, icon_key, icon, bw_text())
     }
     v.on_click(move msg)
     v.describe_click_label(label)
+}
+
+fn bw_button<M>(mut v: ui.View<M>, key: str, label: str, width: f32, kind: BwButtonKind, icon: Option<BwIcon>, st: DesignStyles, move msg: M) {
+    let w = if width < BW_TOUCH { BW_TOUCH } else { width }
+    let primary = match kind {
+        .Primary => true
+        .Secondary => false
+    }
+    let box_st = if primary { st.btn_red } else { st.btn_ghost }
+    match icon {
+        .None => {
+            v.button_box(key, label, .Fixed(w), .Fixed(BW_BUTTON_H), box_st, move msg)
+            v.describe_click_label(label)
+        }
+        .Some(ic) => {
+            let text_st = if primary {
+                v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), text_align: .Some(.Center), text_trim: ui.TextTrim.Cap })
+            } else {
+                v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM), text_align: .Some(.Center), text_trim: ui.TextTrim.Cap })
+            }
+            v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(BW_BUTTON_H), style: box_st, gap: BW_S8, align: .Center, pad: ui.Insets { left: BW_S18, top: 0.0, right: BW_S18, bottom: 0.0 } }) { mut v =>
+                v.col("ic", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+                    bw_icon(mut v, "g", ic, bw_text())
+                }
+                v.text_box("label", label, .Fill, .Fixed(20.0), text_st)
+            }
+            v.on_click(move msg)
+            v.describe_click_label(label)
+        }
+    }
+}
+
+fn bw_play_button<M>(mut v: ui.View<M>, key: str, size: f32, playing: bool, loading: bool, label: str, st: DesignStyles, move msg: M) {
+    let icon = if loading { BwIcon.Stop } else if playing { BwIcon.Pause } else { BwIcon.Play }
+    let iw = if loading { 14.0 } else if playing { 14.0 } else { 15.0 }
+    let ih = if loading { 14.0 } else if playing { 18.0 } else { 19.0 }
+    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: st.btn_play, align: .Center, justify: .Center }) { mut v =>
+        bw_icon_sized(mut v, "g", icon, iw, ih, bw_text())
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn bw_circle_button<M>(mut v: ui.View<M>, key: str, icon: BwIcon, active: bool, label: str, st: DesignStyles, move msg: M) {
+    let disc_st = if active { st.btn_circle_on } else { st.btn_circle }
+    v.stack(key, ui.Box { w: .Fixed(BW_TOUCH), h: .Fixed(BW_TOUCH), pad: ui.Insets.all(1.0) }) { mut v =>
+        v.col("disc", ui.Box { w: .Fixed(46.0), h: .Fixed(46.0), style: disc_st, align: .Center, justify: .Center }) { mut v =>
+            bw_icon_center(mut v, "ic", icon, 46.0, 46.0, bw_text())
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn bw_music_action<M>(mut v: ui.View<M>, key: str, label: str, icon: BwIcon, width: f32, primary: bool, st: DesignStyles, move msg: M) {
+    let w = if width < BW_TOUCH { BW_TOUCH } else { width }
+    let frame_st = if primary { st.btn_red } else { st.btn_ghost }
+    let text_st = v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), text_align: .Some(.Center), text_trim: ui.TextTrim.Cap })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(BW_BUTTON_H), style: frame_st, gap: BW_S10, align: .Center, justify: .Center }) { mut v =>
+        v.col("ic", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+            bw_icon(mut v, "g", icon, bw_text())
+        }
+        v.text_box("label", label, .Hug, .Fixed(20.0), text_st)
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn bw_collection_action<M>(mut v: ui.View<M>, key: str, label: str, icon: BwIcon, width: f32, show_divider: bool, st: DesignStyles, move msg: M) {
+    let w = if width < BW_TOUCH { BW_TOUCH } else { width }
+    let bg_st = v.style(ui.Style { bg: .Some(bw_surface()), clip_children: true })
+    let text_st = v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(17.0, ui.FACE_MEDIUM), text_align: .Some(.Left), text_trim: ui.TextTrim.Cap })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(54.0), style: bg_st }) { mut v =>
+        v.row("content", ui.Box { w: .Fixed(w), h: .Fill, align: .Center, gap: BW_S16, pad: ui.Insets { left: 19.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            v.col("ic", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+                bw_icon(mut v, "g", icon, bw_accent())
+            }
+            v.text_box("label", label, .Fill, .Fixed(21.0), text_st)
+        }
+        if show_divider {
+            v.row("divider_wrap", ui.Box { w: .Fixed(w), h: .Fixed(1.0), pad: ui.Insets { left: 55.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                v.col("divider", ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
+            }
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn bw_artist_link<M>(mut v: ui.View<M>, key: str, name: str, width: f32, mobile: bool, st: DesignStyles, move msg: M) {
+    let w = if width < BW_TOUCH { BW_TOUCH } else { width }
+    let text_st = if mobile {
+        v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), text_align: .Some(.Center), text_trim: ui.TextTrim.Cap })
+    } else {
+        v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), text_align: .Some(.Center), text_trim: ui.TextTrim.Cap })
+    }
+    let text_h = if mobile { 22.0 } else { 24.0 }
+    let chev_right = if mobile { 30.0 } else { 24.0 }
+    let chev_left = if w > chev_right + 5.0 { w - chev_right - 5.0 } else { 0.0 }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BW_BUTTON_H) }) { mut v =>
+        v.row("namewrap", ui.Box { w: .Fixed(w), h: .Fixed(BW_BUTTON_H), pad: ui.Insets { left: 0.0, top: 0.0, right: BW_S8, bottom: 0.0 }, align: .Center }) { mut v =>
+            v.text_box("name", name, .Fill, .Fixed(text_h), text_st)
+        }
+        v.row("chevw", ui.Box { w: .Fixed(w), h: .Fixed(BW_BUTTON_H), pad: ui.Insets { left: chev_left, top: 0.0, right: chev_right, bottom: 0.0 }, align: .Center }) { mut v =>
+            bw_icon_sized(mut v, "chev", BwIcon.ChevronRight, 5.0, 10.0, bw_chevron())
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(name)
 }

@@ -1,0 +1,150 @@
+namespace bloodwave
+
+@derive(Copy, Eq)
+enum BwMood { Sunset, Focus, Jazz, Indie }
+
+// FigCraft "Suasana · Desktop" / "Suasana · Daftar": 15 waveform bars,
+// 3 px wide with a 3 px gap, centered vertically.
+const BW_MOOD_BAR_W: f32 = 3.0
+const BW_MOOD_BAR_GAP: f32 = 3.0
+const BW_MOOD_WAVE_W: f32 = 87.0
+const BW_MOOD_LIST_SCALE: f32 = 0.7804878
+
+fn bw_mood_label(m: BwMood) -> str {
+    match m {
+        .Sunset => "Senja akustik",
+        .Focus => "Fokus",
+        .Jazz => "Jazz malam",
+        .Indie => "Indie lokal",
+    }
+}
+
+fn bw_mood_icon(m: BwMood) -> BwIcon {
+    match m {
+        .Sunset => BwIcon.Sunset,
+        .Focus => BwIcon.Headphones,
+        .Jazz => BwIcon.Moon,
+        .Indie => BwIcon.Mic,
+    }
+}
+
+// Ukuran ikon suasana pada ubin dan baris daftar (FigCraft).
+fn mood_icon_size(m: BwMood) -> (f32, f32) {
+    match m {
+        .Sunset => (20.0, 17.0),
+        .Focus => (18.0, 18.0),
+        .Jazz => (16.94, 17.76),
+        .Indie => (14.0, 19.0),
+    }
+}
+
+// Tinggi 15 batang gelombang untuk varian Desktop (satuan px FigCraft).
+fn mood_bar_heights(m: BwMood) -> Vec<f32> {
+    match m {
+        .Sunset => [5.74, 13.12, 22.14, 31.16, 36.08, 34.44, 28.7, 21.32, 16.4, 11.48, 9.02, 6.56, 5.74, 4.1, 3.28],
+        .Focus => [6.56, 13.12, 7.38, 18.04, 8.2, 13.12, 6.56, 18.04, 6.56, 13.12, 8.2, 18.04, 7.38, 13.12, 6.56],
+        .Jazz => [13.12, 27.88, 9.02, 19.68, 29.52, 9.02, 4.92, 2.46, 4.92, 12.3, 26.24, 9.84, 32.8, 13.12, 20.5],
+        .Indie => [4.92, 13.12, 26.24, 31.98, 22.96, 11.48, 6.56, 9.84, 22.14, 32.8, 26.24, 16.4, 10.66, 5.74, 3.28],
+    }
+}
+
+// Warna batang: hanya puncak Senja yang panas; Indie putih di tengah,
+// dua batang pertama dan dua terakhir merah.
+fn mood_bar_color(m: BwMood, i: u64) -> ui.Color {
+    match m {
+        .Sunset => if i == 4u64 { bw_wave_hot() } else { bw_red() },
+        .Indie => if i < 2u64 || i >= 13u64 { bw_red() } else { bw_text() },
+        _ => bw_red(),
+    }
+}
+
+fn mood_bar_stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+}
+
+// 15 batang membulat dalam kanvas tetap 87 x canvas_h; y_scale dipakai
+// varian Daftar (0.7804878 dari tinggi Desktop).
+fn mood_paint_wave(mut c: ui.canvas.Ctx, mood: BwMood, canvas_h: f32, y_scale: f32) {
+    let heights = mood_bar_heights(mood)
+    let cy = canvas_h * 0.5
+    for i in 0..heights.len() {
+        let bh = heights[i] * y_scale
+        // Ujung membulat menambah 3 px (radius 1.5 di dua sisi).
+        let half = if bh > BW_MOOD_BAR_W { (bh - BW_MOOD_BAR_W) * 0.5 } else { 0.0 }
+        let cx = i.to_f32() * (BW_MOOD_BAR_W + BW_MOOD_BAR_GAP) + BW_MOOD_BAR_W * 0.5
+        let ink = mood_bar_color(mood, i)
+        let stroke = mood_bar_stroke(ink, BW_MOOD_BAR_W)
+        c.line(ui.canvas.Pt.new(cx, cy - half), ui.canvas.Pt.new(cx, cy + half), stroke)
+    }
+}
+
+fn mood_wave<M>(mut v: ui.View<M>, key: str, mood: BwMood, canvas_h: f32, y_scale: f32) {
+    v.canvas_static(key, ui.Size { w: BW_MOOD_WAVE_W, h: canvas_h }, |mut c| {
+        mood_paint_wave(mut c, mood, canvas_h, y_scale)
+    })
+}
+
+// Chevron "Buka" 5 x 10, garis 2.3 warna bw_chevron().
+fn mood_chevron<M>(mut v: ui.View<M>, key: str) {
+    let ink = bw_chevron()
+    v.canvas_static(key, ui.Size { w: 5.0, h: 10.0 }, |mut c| {
+        let stroke = mood_bar_stroke(ink, 2.3)
+        c.line(ui.canvas.Pt.new(1.15, 1.15), ui.canvas.Pt.new(3.85, 5.0), stroke)
+        c.line(ui.canvas.Pt.new(3.85, 5.0), ui.canvas.Pt.new(1.15, 8.85), stroke)
+    })
+}
+
+fn mood_icon_box<M>(mut v: ui.View<M>, mood: BwMood) {
+    let (iw, ih) = mood_icon_size(mood)
+    v.col("ic", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+        bw_icon_sized(mut v, "g", bw_mood_icon(mood), iw, ih, bw_accent())
+    }
+}
+
+// "Suasana · Desktop": lebar 381/437/317 tinggi 70 dengan ikon dan label di
+// x=56; varian ringkas 271.5 x 88 tanpa ikon, label di x=18.
+fn bw_mood_tile<M>(mut v: ui.View<M>, _st: DesignStyles, key: str, mood: BwMood, width: f32, compact: bool, move msg: M) {
+    let tile_h: f32 = if compact { 88.0 } else { 70.0 }
+    let pad_l: f32 = if compact { 18.0 } else { 20.0 }
+    let card_st = v.style(ui.Style { bg: .Some(bw_surface()), radius: BW_R_MOOD, clip_children: true })
+    let label_st = v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(17.0, ui.FACE_MEDIUM) })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(tile_h), gap: 0.0, align: .Center, style: card_st, pad: ui.Insets { left: pad_l, top: 0.0, right: 15.0, bottom: 0.0 } }) { mut v =>
+        if !compact {
+            mood_icon_box(mut v, mood)
+            v.spacer("igap", .Fixed(16.0), .Fixed(1.0))
+        }
+        v.text_box("label", bw_mood_label(mood), .Fill, .Fixed(21.0), label_st)
+        mood_wave(mut v, "wave", mood, 40.0, 1.0)
+        v.spacer("cgap", .Fixed(12.0), .Fixed(1.0))
+        mood_chevron(mut v, "chev")
+    }
+    v.on_click(move msg)
+    v.describe_click_label(bw_mood_label(mood))
+}
+
+// "Suasana · Daftar": lebar 372/420/288, tinggi 55/60/52. Latar transparan,
+// garis bawah 1 px dari x=55 sampai lebar; varian 288 tanpa ikon, label x=15.
+fn bw_mood_list_row<M>(mut v: ui.View<M>, st: DesignStyles, key: str, mood: BwMood, width: f32, height: f32, move msg: M) {
+    let narrow = width < 320.0
+    let pad_l: f32 = if narrow { 15.0 } else { 18.0 }
+    let sep_l: f32 = if narrow { 14.0 } else { 55.0 }
+    let label_st = v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(17.0, ui.FACE_MEDIUM) })
+    let row_st = v.style(ui.Style { clip_children: true })
+    let group = v.open_stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: row_st })
+    v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center, pad: ui.Insets { left: pad_l, top: 0.0, right: 15.0, bottom: 0.0 } }) { mut v =>
+        if !narrow {
+            mood_icon_box(mut v, mood)
+            v.spacer("igap", .Fixed(17.0), .Fixed(1.0))
+        }
+        v.text_box("label", bw_mood_label(mood), .Fill, .Fixed(21.0), label_st)
+        mood_wave(mut v, "wave", mood, 32.0, BW_MOOD_LIST_SCALE)
+        v.spacer("cgap", .Fixed(19.0), .Fixed(1.0))
+        mood_chevron(mut v, "chev")
+    }
+    v.col("sep", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: sep_l, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
+    }
+    v.end(move group)
+    v.on_click(move msg)
+    v.describe_click_label(bw_mood_label(mood))
+}

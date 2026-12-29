@@ -1,0 +1,69 @@
+namespace bloodwave
+
+struct SearchFieldProbe {
+    query: str = ""
+    focused: bool = false
+    changes: u64 = 0
+    last_clear: bool = false
+}
+
+fn draw_search_field_probe(s: SearchFieldProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("root", ui.Box { w: .Fixed(372.0), h: .Fixed(120.0), gap: 8.0 }) { mut v =>
+        bw_search_field(mut v, st, "search", s.query, s.focused, "Cari lagu, artis, atau album")
+    }
+}
+
+fn search_field_probe_on(mut s: SearchFieldProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .QueryChanged(text) => {
+            s.last_clear = text.is_empty()
+            s.query = text.clone()
+            s.changes += 1
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "search field renders empty focused and filled states with input and optional clear" {
+    let s = SearchFieldProbe { query: "", focused: false }
+    let scene = ui.Scene.open<Msg>(128, 372.0, 120.0)
+    let shell = ui.FakeShell {}
+    let base = ui.key("root").child("search")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
+    assert scene.node_count() > 0
+    assert scene.rect_of(base.child("input")).is_some()
+    assert scene.rect_of(base.child("clear")).is_none()
+
+    s.focused = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
+    assert scene.rect_of(base.child("input")).is_some()
+    assert scene.rect_of(base.child("clear")).is_none()
+
+    s.focused = false
+    s.query = "indie indonesia"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
+    assert scene.rect_of(base.child("input")).is_some()
+    assert scene.rect_of(base.child("clear")).is_some()
+    assert s.changes == 0
+}
+
+test "search field clear button emits empty query and disappears when empty" {
+    let s = SearchFieldProbe { query: "indie indonesia", focused: true }
+    let scene = ui.Scene.open<Msg>(128, 372.0, 120.0)
+    let shell = ui.FakeShell {}
+    let base = ui.key("root").child("search")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
+    assert scene.rect_of(base.child("clear")).is_some()
+
+    scene.input_with(mut s, .Activate { id: base.child("clear") }, draw_search_field_probe, search_field_probe_on)
+    assert s.changes == 1 && s.query.is_empty() && s.last_clear
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_search_field_probe)
+    assert scene.rect_of(base.child("clear")).is_none()
+
+    scene.input_with(mut s, .Activate { id: base.child("clear") }, draw_search_field_probe, search_field_probe_on)
+    assert s.changes == 1 && s.query.is_empty()
+}

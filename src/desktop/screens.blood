@@ -9,16 +9,43 @@ fn queue_row(mut v: ui.View<Msg>, st: DesignStyles, s: State, list_id: u64, i: u
     }
 }
 
+fn bw_search_tab_width(label: str) -> f32 {
+    if label == "Semua" { 85.0 } else if label == "Lagu" || label == "Video" || label == "Artis" { 76.0 } else if label == "Album" { 90.0 } else if label == "Playlist" { 96.0 } else { 116.0 }
+}
+
+fn bw_search_content_width(s: State, window_width: f32) -> f32 {
+    let panel = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
+    let w = window_width - SIDEBAR_WIDTH - 2.0 * PAGE_MARGIN - panel
+    if w < 120.0 { 120.0 } else { w }
+}
+
 fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let tabs = search_filter_labels()
     let visible = search_visible_indices(s)
+    let tab_widths: Vec<f32> = []
+    for j in 0..tabs.len() {
+        match tabs.get_cloned(j) {
+            .Some(label) => tab_widths.push(bw_search_tab_width(label)),
+            .None => {}
+        }
+    }
+    let avail = bw_search_content_width(s, v.width())
     v.col("searchpage", ui.Box { gap: 18.0 }) { mut v =>
-        v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
-            for j in 0..tabs.len() {
-                let label = tabs[j].clone()
-                v.button_box("tab${j}", label.clone(), .Fixed(96.0), .Fixed(38.0), if s.search_tab == label { st.btn_ghost_on } else { st.btn_ghost }, Msg.SearchTabPicked(label.clone()))
+        v.col("tabs", ui.Box { gap: 0.0 }) { mut v =>
+            let start = 0u64
+            while start < tabs.len() {
+                let stop = bloodwave.layout.row_end(tab_widths.clone(), start, avail, 0.0)
+                v.row_ix(start, ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Center }) { mut v =>
+                    for j in start..stop {
+                        let label = match tabs.get_cloned(j) { .Some(x) => x, .None => "" }
+                        let tw = match tab_widths.get_cloned(j) { .Some(x) => x, .None => 76.0 }
+                        bw_search_tab(mut v, "tab${j}", label.clone(), tw, true, s.search_tab == label, st, Msg.SearchTabPicked(label.clone()))
+                    }
+                }
+                start = stop
             }
         }
+        bw_section_divider(mut v, "tabdivider", st)
         if !s.search_history.is_empty() || !s.search_suggestions.is_empty() {
             v.col("historypanel", ui.Box { style: st.panel, gap: 4.0 }) { mut v =>
                 v.row("histhead", ui.Box { align: .Center }) { mut v =>

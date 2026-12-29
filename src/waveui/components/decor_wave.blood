@@ -1,0 +1,153 @@
+namespace bloodwave
+
+// FigCraft "Arus suara" (Lebar 579, 300, 390): 35 garis arus berlapis.
+// Koordinat dasar 579 x 130 diskalakan ke lebar x tinggi, lalu dipotong.
+// Baris ke-5 (indeks 4) memakai bw_wave_hot() 0.85 dengan garis 1.5;
+// sisanya bw_red() 0.6 dengan garis 1.
+// Satu kanvas menampung maksimal 256 goresan, jadi baris digambar per 5
+// (paling banyak 5 x 3 x 16 = 240 goresan) pada kanvas bertumpuk.
+fn decor_paint_sound_wave_range(mut c: ui.canvas.Ctx, width: f32, height: f32, first: u64, last: u64) {
+    if !(width > 0.0) || !(height > 0.0) { return }
+    c.set_clip(ui.Rect.new(0.0, 0.0, width, height))
+    let sx = width / 579.0
+    let sy = height / 130.0
+    let xs: Vec<f32> = [0.0, 243.0, 486.0, 614.1]
+    for k in first..last {
+        let fk = k.to_f32()
+        let p0 = ui.canvas.Pt.new(xs[0] * sx, 80.5 * sy)
+        let p1 = ui.canvas.Pt.new(xs[1] * sx, (65.6 + 0.7647059 * fk) * sy)
+        let p2 = ui.canvas.Pt.new(xs[2] * sx, (53.9 + 0.9647059 * fk) * sy)
+        let p3 = ui.canvas.Pt.new(xs[3] * sx, (68.1 - 1.7470588 * fk) * sy)
+        let hot = k == 4u64
+        let ink = if hot {
+            ui.Color.with_alpha(bw_wave_hot(), 0.85)
+        } else {
+            ui.Color.with_alpha(bw_red(), 0.6)
+        }
+        let stroke = ui.canvas.StrokeStyle {
+            width: if hot { 1.5 } else { 1.0 },
+            ink,
+            caps: ui.CAP_ROUND,
+            ..ui.canvas.StrokeStyle.plain(ink)
+        }
+        let a0 = ui.canvas.Pt.new(p0.x + 89.5 * sx, p0.y + (-19.8 + 2.202941 * fk) * sy)
+        let b0 = ui.canvas.Pt.new(p1.x - 100.0 * sx, p1.y + (58.8 - 3.95 * fk) * sy)
+        c.cubic_bezier(p0, a0, b0, p1, stroke)
+        let a1 = ui.canvas.Pt.new(p1.x + 100.0 * sx, p1.y + (-58.8 + 3.95 * fk) * sy)
+        let b1 = ui.canvas.Pt.new(p2.x - 93.0 * sx, p2.y + (-48.9 - 2.15 * fk) * sy)
+        c.cubic_bezier(p1, a1, b1, p2, stroke)
+        let a2 = ui.canvas.Pt.new(p2.x + 46.5 * sx, p2.y + (24.1 + 0.947059 * fk) * sy)
+        let b2 = ui.canvas.Pt.new(p3.x - 49.1 * sx, p3.y + (30.9 + 0.329412 * fk) * sy)
+        c.cubic_bezier(p2, a2, b2, p3, stroke)
+    }
+}
+
+fn bw_sound_wave<M>(mut v: ui.View<M>, _st: DesignStyles, key: str, width: f32, height: f32) {
+    if !(width > 0.0) || !(height > 0.0) { return }
+    let clip_st = v.style(ui.Style { clip_children: true })
+    let group = v.open_stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) })
+    let first = 0u64
+    while first < 35u64 {
+        let last = if first + 5u64 < 35u64 { first + 5u64 } else { 35u64 }
+        let from = first
+        let to = last
+        let layer_key = "g${from}"
+        v.canvas_static_styled(layer_key, ui.Size { w: width, h: height }, clip_st, |mut c| {
+            decor_paint_sound_wave_range(mut c, width, height, from, to)
+        })
+        first = last
+    }
+    v.end(move group)
+    v.decorative()
+}
+
+// "Indikator sampul aktif": dasar lingkaran #0E0E0E 0.84 (38 x 38) dengan
+// lima ketukan putih 3 px (tinggi 9/17/12/20/8, jarak 1.5, radius 1.5).
+// Saat dijeda tampilkan ikon jeda putih.
+fn bw_active_cover_indicator<M>(mut v: ui.View<M>, _st: DesignStyles, key: str, playing: bool) {
+    let base_st = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(bw_canvas(), 0.84)), corners: .Circle })
+    v.col(key, ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), style: base_st, align: .Center, justify: .Center }) { mut v =>
+        if playing {
+            v.canvas_static("bars", ui.Size { w: 38.0, h: 38.0 }, |mut c| {
+                let hs: Vec<f32> = [9.0, 17.0, 12.0, 20.0, 8.0]
+                let ink = bw_text()
+                for i in 0..hs.len() {
+                    let bh = hs[i]
+                    let half = if bh > 3.0 { (bh - 3.0) * 0.5 } else { 0.0 }
+                    let cx = 10.0 + i.to_f32() * 4.5
+                    let stroke = ui.canvas.StrokeStyle {
+                        width: 3.0,
+                        ink,
+                        caps: ui.CAP_ROUND,
+                        ..ui.canvas.StrokeStyle.plain(ink)
+                    }
+                    c.line(ui.canvas.Pt.new(cx, 19.0 - half), ui.canvas.Pt.new(cx, 19.0 + half), stroke)
+                }
+            })
+        } else {
+            bw_icon_sized(mut v, "pause", BwIcon.Pause, 14.0, 14.0, bw_text())
+        }
+    }
+    v.decorative()
+}
+
+// FigCraft "Sampul · Lagu Disukai" (146 x 146): gradien diagonal tiga
+// perhentian #FF6575 -> #B21D59 -> #401E49, 18 gelombang #FFB5AD 0.5, hati putih.
+// Warna gradien dan gelombang tidak ada di palet tema, jadi dilokalkan di sini.
+fn decor_liked_grad_a() -> ui.Color { ui.Color.srgb(255u8, 101u8, 117u8, 1.0) }
+fn decor_liked_grad_b() -> ui.Color { ui.Color.srgb(178u8, 29u8, 89u8, 1.0) }
+fn decor_liked_grad_c() -> ui.Color { ui.Color.srgb(64u8, 30u8, 73u8, 1.0) }
+fn decor_liked_ink() -> ui.Color { ui.Color.srgb(255u8, 181u8, 173u8, 0.502) }
+
+fn decor_paint_liked(mut c: ui.canvas.Ctx, size: f32) {
+    if !(size > 0.0) { return }
+    c.set_clip(ui.Rect.new(0.0, 0.0, size, size))
+    let mid = size * 0.5
+    let tl = ui.canvas.Pt.new(0.0, 0.0)
+    let tr = ui.canvas.Pt.new(size, 0.0)
+    let br = ui.canvas.Pt.new(size, size)
+    let bl = ui.canvas.Pt.new(0.0, size)
+    let cc = ui.canvas.Pt.new(mid, mid)
+    let g0 = decor_liked_grad_a()
+    let g1 = decor_liked_grad_b()
+    let g2 = decor_liked_grad_c()
+    // Empat segitiga: tepat untuk gradien 3 perhentian pada diagonal.
+    c.tri(tl, tr, cc, g0, g1, g1, 0u32)
+    c.tri(tr, br, cc, g1, g2, g1, 0u32)
+    c.tri(br, bl, cc, g2, g1, g1, 0u32)
+    c.tri(bl, tl, cc, g1, g0, g1, 0u32)
+
+    let s = size / 146.0
+    let ink = decor_liked_ink()
+    let stroke = ui.canvas.StrokeStyle {
+        width: s,
+        ink,
+        caps: ui.CAP_ROUND,
+        ..ui.canvas.StrokeStyle.plain(ink)
+    }
+    for i in 0..18u64 {
+        let fi = i.to_f32()
+        let p0 = ui.canvas.Pt.new(-2.0 * s, (99.0 + 3.0 * fi) * s)
+        let p1 = ui.canvas.Pt.new(150.0 * s, (46.0 + 4.0 * fi) * s)
+        let c1 = ui.canvas.Pt.new(p0.x + 40.0 * s, p0.y - 20.0 * s)
+        let c2 = ui.canvas.Pt.new(p1.x - 62.0 * s, p1.y + (85.0 - 9.0 * fi) * s)
+        c.cubic_bezier(p0, c1, c2, p1, stroke)
+    }
+}
+
+fn bw_liked_cover<M>(mut v: ui.View<M>, _st: DesignStyles, key: str, size: f32) {
+    let tile_st = v.style(ui.Style { bg: .Some(bw_surface()), radius: BW_R_LIKED, clip_children: true })
+    let paint_st = v.style(ui.Style { radius: BW_R_LIKED, clip_children: true })
+    let k = size / 146.0
+    // Hati FigCraft 72 x 65 di (37, 38.25): pusatnya 2.25 px di atas pusat ubin.
+    let heart_pad = 4.5 * k
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: tile_st }) { mut v =>
+        v.canvas_static_styled("paint", ui.Size { w: size, h: size }, paint_st, |mut c| {
+            decor_paint_liked(mut c, size)
+        })
+        v.col("heart_box", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: heart_pad } }) { mut v =>
+            bw_icon_sized(mut v, "heart", BwIcon.Heart, 72.0 * k, 65.0 * k, bw_text())
+        }
+    }
+    v.decorative()
+}

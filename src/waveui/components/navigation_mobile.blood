@@ -1,0 +1,188 @@
+namespace bloodwave
+
+// Mobile navigation pieces from FigCraft page 03: "Tujuan Tab", the bottom
+// tab bar ("Bilah tab") and the "Area aman" status area.
+
+// One tab destination: 56 high, pill radius 28, icon centred on top and a
+// 12 px label whose box starts at y=33 (FigCraft "Tujuan Tab").
+fn bw_tab_item<M>(mut v: ui.View<M>, key: str, label: str, icon: BwIcon, icon_on: BwIcon, width: f32, active: bool, st: DesignStyles, move msg: M) {
+    let _ = st
+    let item_st = if active {
+        v.style(ui.Style { bg: .Some(bw_tab_on_bg()), radius: BW_R_TAB })
+    } else {
+        ui.StyleId.none()
+    }
+    let label_st = if active {
+        v.style(ui.Style {
+            color: .Some(bw_accent()),
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+            text_align: .Some(.Center),
+            text_trim: ui.TextTrim.Cap,
+        })
+    } else {
+        v.style(ui.Style {
+            color: .Some(bw_text()),
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+            text_align: .Some(.Center),
+            text_trim: ui.TextTrim.Cap,
+        })
+    }
+    let ink = if active { bw_accent() } else { bw_text() }
+    let kind = if active { icon_on } else { icon }
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(BW_TAB_H), style: item_st, gap: 0.0, align: .Center }) { mut v =>
+        v.spacer("top", .Fill, .Fixed(4.0))
+        v.col("icbox", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, justify: .Center }) { mut v =>
+            bw_icon(mut v, "ic", kind, ink)
+        }
+        v.spacer("gap", .Fill, .Fixed(3.0))
+        v.text_box("label", label, .Fill, .Fixed(15.0), label_st)
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+// Bottom tab bar: pill 66 high, radius 33, 5 px horizontal padding around three
+// equal 56-high destinations (380 -> 123.33, 428 -> 139.33, 288 -> 95.33).
+fn bw_mobile_tab_bar<M>(mut v: ui.View<M>, key: str, active: u64, width: f32, st: DesignStyles, move msg_home: M, move msg_search: M, move msg_library: M) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(bw_tabbar_bg()),
+        radius: BW_R_TABBAR,
+        border_w: 1.0,
+        border: .Some(bw_border()),
+    })
+    let inner: f32 = if width > 10.0 { width - 10.0 } else { 0.0 }
+    let item_w = inner / 3.0
+    v.row(key, ui.Box {
+        w: .Fixed(width),
+        h: .Fixed(BW_TABBAR_H),
+        style: bar_st,
+        gap: 0.0,
+        align: .Center,
+        pad: ui.Insets { left: 5.0, top: 0.0, right: 5.0, bottom: 0.0 },
+    }) { mut v =>
+        bw_tab_item(mut v, "home", "Beranda", .HomeOff, .Home, item_w, active == 0, st, move msg_home)
+        bw_tab_item(mut v, "search", "Cari", .Search, .Search, item_w, active == 1, st, move msg_search)
+        bw_tab_item(mut v, "library", "Pustaka", .Library, .Library, item_w, active == 2, st, move msg_library)
+    }
+}
+
+fn safe_black() -> ui.Color { ui.Color.srgb(0u8, 0u8, 0u8, 1.0) }
+
+fn safe_battery_outline() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.5019608) }
+
+fn safe_stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+}
+
+fn safe_fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let d = ui.canvas.Pt.new(x + w, y + h)
+    let e = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(a, b, d, ink, 0u32)
+    c.tri_solid(a, d, e, ink, 0u32)
+}
+
+fn safe_fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let center = ui.canvas.Pt.new(cx, cy)
+    let n = 24u64
+    let prev = ui.canvas.Pt.new(cx + r, cy)
+    for i in 1..n + 1 {
+        let a = i.to_f32() * 6.2831853 / n.to_f32()
+        let cur = ui.canvas.Pt.new(cx + std.f32.cos(a) * r, cy + std.f32.sin(a) * r)
+        c.tri_solid(center, prev, cur, ink, 0u32)
+        prev = cur
+    }
+}
+
+fn safe_fill_round_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, ink: ui.Color) {
+    let rr = if r > w * 0.5 { w * 0.5 } else { r }
+    let ry = if r > h * 0.5 { h * 0.5 } else { r }
+    safe_fill_rect(mut c, x, y + ry, w, h - 2.0 * ry, ink)
+    safe_fill_rect(mut c, x + rr, y, w - 2.0 * rr, h, ink)
+    if rr > 0.0 && ry > 0.0 {
+        safe_fill_circle(mut c, x + rr, y + ry, rr, ink)
+        safe_fill_circle(mut c, x + w - rr, y + ry, rr, ink)
+        safe_fill_circle(mut c, x + rr, y + h - ry, rr, ink)
+        safe_fill_circle(mut c, x + w - rr, y + h - ry, rr, ink)
+    }
+}
+
+fn safe_stroke_round_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, ink: ui.Color) {
+    let rr = if r > w * 0.5 { w * 0.5 } else { r }
+    let ry = if r > h * 0.5 { h * 0.5 } else { r }
+    let st = safe_stroke(ink, width)
+    c.line(ui.canvas.Pt.new(x + rr, y), ui.canvas.Pt.new(x + w - rr, y), st)
+    c.line(ui.canvas.Pt.new(x + w, y + ry), ui.canvas.Pt.new(x + w, y + h - ry), st)
+    c.line(ui.canvas.Pt.new(x + w - rr, y + h), ui.canvas.Pt.new(x + rr, y + h), st)
+    c.line(ui.canvas.Pt.new(x, y + h - ry), ui.canvas.Pt.new(x, y + ry), st)
+    let r1 = if ry < rr { ry } else { rr }
+    if r1 > 0.0 {
+        c.arc(ui.canvas.Pt.new(x + w - r1, y + r1), r1, 4.7123890, 6.2831853, st)
+        c.arc(ui.canvas.Pt.new(x + w - r1, y + h - r1), r1, 0.0, 1.5707963, st)
+        c.arc(ui.canvas.Pt.new(x + r1, y + h - r1), r1, 1.5707963, 3.1415927, st)
+        c.arc(ui.canvas.Pt.new(x + r1, y + r1), r1, 3.1415927, 4.7123890, st)
+    }
+}
+
+// Right-hand status cluster drawn in a 77 x 13 local box. Offsets follow the
+// FigCraft "Area aman" export: signal bars at x 0/4.7/9.4/14.1 (3.6 wide,
+// heights 4/7/10/13), Wi-Fi at x 24, dot at 30.9, battery at x 49 (25x13),
+// charge at x 51 (21x9) and the 2x5 tip at x 75.
+fn safe_paint_status(mut c: ui.canvas.Ctx) {
+    let ink = bw_text()
+    safe_fill_round_rect(mut c, 0.0, 9.0, 3.6, 4.0, 1.2, ink)
+    safe_fill_round_rect(mut c, 4.7, 6.0, 3.6, 7.0, 1.2, ink)
+    safe_fill_round_rect(mut c, 9.4, 3.0, 3.6, 10.0, 1.2, ink)
+    safe_fill_round_rect(mut c, 14.1, 0.0, 3.6, 13.0, 1.2, ink)
+    let wifi = safe_stroke(ink, 2.2)
+    c.arc(ui.canvas.Pt.new(32.0, 9.0), 7.8, 3.6651914, 5.7595865, wifi)
+    c.arc(ui.canvas.Pt.new(32.0, 9.0), 4.2, 3.6651914, 5.7595865, wifi)
+    safe_fill_circle(mut c, 32.15, 11.45, 1.25, ink)
+    safe_stroke_round_rect(mut c, 49.0, 0.0, 25.0, 13.0, 4.0, 1.0, safe_battery_outline())
+    safe_fill_round_rect(mut c, 51.0, 2.0, 21.0, 9.0, 2.4, ink)
+    safe_fill_round_rect(mut c, 75.0, 4.0, 2.0, 5.0, 1.0, bw_muted())
+}
+
+// Top safe area from FigCraft "Area aman": 56 high with a 122x36 dynamic
+// island for 412/460, 34 high without an island for 320. Time and status
+// cluster shift up 10 px in the compact variant.
+fn bw_safe_area_top<M>(mut v: ui.View<M>, key: str, width: f32, st: DesignStyles) {
+    let _ = st
+    let compact = width <= 320.0
+    let height: f32 = if compact { 34.0 } else { 56.0 }
+    let time_x: f32 = if compact { 26.0 } else { 49.0 }
+    let time_y: f32 = if compact { 10.0 } else { 20.0 }
+    let cluster_x: f32 = if compact { width - 94.0 } else { width - 106.0 }
+    let cluster_y: f32 = if compact { 13.0 } else { 23.0 }
+    let island_x = (width - 122.0) * 0.5
+    let island_st = v.style(ui.Style { bg: .Some(safe_black()), radius: 18.0 })
+    let time_st = v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+        if !compact {
+            v.col("islandpos", ui.Box {
+                w: .Fixed(width),
+                h: .Fixed(height),
+                pad: ui.Insets { left: island_x, top: 11.0, right: 0.0, bottom: 0.0 },
+            }) { mut v =>
+                v.col("island", ui.Box { w: .Fixed(122.0), h: .Fixed(36.0), style: island_st }, |mut _v| {})
+            }
+        }
+        v.col("timepos", ui.Box {
+            w: .Fixed(width),
+            h: .Fixed(height),
+            pad: ui.Insets { left: time_x, top: time_y, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.text_box("time", "9:41", .Fixed(44.0), .Fixed(20.0), time_st)
+        }
+        v.col("statuspos", ui.Box {
+            w: .Fixed(width),
+            h: .Fixed(height),
+            pad: ui.Insets { left: cluster_x, top: cluster_y, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.canvas_static("status", ui.Size { w: 77.0, h: 13.0 }, |mut c| {
+                safe_paint_status(mut c)
+            })
+        }
+    }
+}

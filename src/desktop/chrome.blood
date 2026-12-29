@@ -37,21 +37,8 @@ fn bw_page_title(p: Page) -> str {
 }
 
 fn bw_side_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, icon: BwIcon, active: bool, show_ind: bool, move msg: Msg) {
-    let row_st = if active { st.nav_on } else { st.nav_off }
-    let ink = if active { bw_accent() } else { bw_text() }
-    let txt = if active { st.txt_nav_on } else { st.txt_nav }
-    v.row(key, ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Center, style: row_st }) { mut v =>
-        v.on_click(move msg)
-        if show_ind {
-            v.col("ind", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: st.nav_ind }, |mut _v| {})
-        } else {
-            v.spacer("ind", .Fixed(3.0), .Fixed(20.0))
-        }
-        v.spacer("g1", .Fixed(16.0), .Fixed(1.0))
-        bw_icon_center(mut v, "ic", icon, 20.0, 20.0, ink)
-        v.spacer("g2", .Fixed(14.0), .Fixed(1.0))
-        v.text_box("label", label, .Fill, .Fixed(20.0), txt)
-    }
+    let _ = show_ind
+    bw_sidebar_item(mut v, key, label, icon, icon, 220.0, active, st, move msg)
 }
 
 fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
@@ -59,9 +46,7 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR_WIDTH - 1.0), h: .Fill, style: st.bar_bg, gap: 0.0 }) { mut v =>
         v.spacer("topspace", .Fill, .Fixed(71.0))
         v.row("brand", ui.Box { h: .Fixed(36.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
-            bw_brand_logo(mut v, "logo")
-            v.spacer("lgap", .Fixed(12.5), .Fixed(1.0))
-            v.text_box("name", "BloodWave", .Fixed(139.0), .Fixed(27.0), st.txt_brand)
+            bw_brand_full(mut v, "logo", st)
         }
         v.spacer("gapbrand", .Fill, .Fixed(38.0))
         let padx = ui.Insets { left: 14.0, top: 0.0, right: 13.0, bottom: 0.0 }
@@ -95,21 +80,7 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             }
             v.spacer("gq", .Fill, .Fixed(10.0))
             v.col("queuewrap", ui.Box { pad: padx }) { mut v =>
-                v.row("nav-queue", ui.Box { h: .Fixed(48.0), style: if s.queue_open { st.nav_on } else { st.nav_off }, align: .Center, gap: 0.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
-                    v.on_click(Msg.ToggleQueue)
-                    if s.queue_open {
-                        v.col("qind", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: st.nav_ind }, |mut _v| {})
-                    } else {
-                        v.spacer("qind", .Fixed(3.0), .Fixed(20.0))
-                    }
-                    v.spacer("qg1", .Fixed(16.0), .Fixed(1.0))
-                    bw_icon_center(mut v, "qic", .Queue, 20.0, 20.0, if s.queue_open { bw_accent() } else { bw_text() })
-                    v.spacer("qg2", .Fixed(14.0), .Fixed(1.0))
-                    v.text_box("label", "Antrean", .Fill, .Fixed(20.0), if s.queue_open { st.txt_nav_on } else { st.txt_nav })
-                    v.col("badge", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: st.count_badge, align: .Center, justify: .Center }) { mut v =>
-                        v.text_box("cnt", "${s.player.entries.len()}", .Fixed(24.0), .Fixed(16.0), st.txt_badge)
-                    }
-                }
+                bw_queue_session(mut v, "nav-queue", s.player.entries.len(), s.queue_open, st, Msg.ToggleQueue)
             }
             if bw_cur_title(s).is_empty() {
                 v.spacer("grow", .Fill, .Fill)
@@ -140,21 +111,15 @@ fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         v.spacer("hpad", .Fill, .Fixed(8.0))
         v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets { left: PAGE_MARGIN, top: 0.0, right: PAGE_MARGIN, bottom: 0.0 } }) { mut v =>
             if show_back {
-                v.col("back", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: st.btn_circle, align: .Center, justify: .Center }) { mut v =>
-                    bw_icon(mut v, "bic", .ChevronLeft, bw_text())
-                }
-                v.on_click(Msg.PageBack)
+                bw_circle_button(mut v, "back", .ChevronLeft, false, "Kembali", st, Msg.PageBack)
                 v.spacer("bksp", .Fixed(12.0), .Fixed(1.0))
             }
             v.text_box("pagetitle", desktop_page_title(s), .Fill, .Fixed(38.0), st.txt_page)
-            v.row("searchbox", ui.Box { w: .Fixed(sw), h: .Fixed(48.0), style: st.search_shell, gap: 14.0, align: .Center }) { mut v =>
-                bw_icon_sized(mut v, "sicon", .Search, 18.1, 17.9, bw_muted())
-                v.col("sfield", ui.Box { w: .Fill, h: .Fixed(24.0) }) { mut v =>
-                    v.field("headsearch", "Cari lagu, artis, atau album", s.query.clone(), ui.FieldSpec { style: st.field_inner }, |move text| .QueryChanged(move text))
-                }
+            v.col("searchbox", ui.Box { w: .Fixed(sw), h: .Fixed(48.0) }) { mut v =>
+                bw_search_field(mut v, st, "headsearch", s.query.clone(), false, "Cari lagu, artis, atau album")
             }
             v.spacer("hsb", .Fixed(8.0), .Fixed(1.0))
-            v.button_box("searchbtn", "Cari", .Fixed(96.0), .Fixed(48.0), st.btn_red, Msg.Search)
+            bw_button(mut v, "searchbtn", "Cari", 96.0, .Primary, .None, st, Msg.Search)
         }
     }
 }
@@ -332,8 +297,6 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let ptitle = if bw_cur_title(s).is_empty() { "Belum ada lagu" } else { bw_cur_title(s) }
     let cartist = if bw_cur_artist(s).is_empty() { "Pilih lagu untuk mulai" } else { "${bw_cur_artist(s)}${source}" }
     let lyrics_on = s.page == Page.Lyrics
-    let q_ink = if s.queue_open { bw_accent() } else { bw_text() }
-    let l_ink = if lyrics_on { bw_accent() } else { bw_text() }
     v.col("player", ui.Box { h: .Fill, style: st.player_bg, gap: 0.0 }) { mut v =>
         v.spacer("ptop", .Fill, .Fixed(7.0))
         v.row("prow", ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Start }) { mut v =>
@@ -346,19 +309,8 @@ fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             v.spacer("pg2", .Fixed(278.0), .Fixed(1.0))
             v.col("rightwrap", ui.Box { w: .Fixed(258.0), h: .Fixed(70.0), gap: 0.0, pad: ui.Insets { left: 0.0, top: 13.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.row("pright", ui.Box { h: .Fixed(48.0), gap: 22.0, align: .Center }) { mut v =>
-                    v.row("lyricsbtn", ui.Box { w: .Fixed(96.0), h: .Fixed(48.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                        bw_icon(mut v, "lic", .Lyrics, l_ink)
-                        v.text_box("lt", "Lirik", .Fill, .Fixed(20.0), if lyrics_on { st.txt_white_accent16 } else { st.txt_white16m })
-                    }
-                    v.on_click(Msg.ToggleLyrics)
-                    v.row("queuebtn", ui.Box { w: .Fixed(140.0), h: .Fixed(48.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 } }) { mut v =>
-                        bw_icon(mut v, "qic", .Queue, q_ink)
-                        v.text_box("qt", "Antrean", .Fill, .Fixed(20.0), if s.queue_open { st.txt_white_accent16 } else { st.txt_white16m })
-                        v.col("qchev", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
-                            bw_icon(mut v, "qcic", if s.queue_open { .ChevronDown } else { .ChevronUp }, q_ink)
-                        }
-                    }
-                    v.on_click(Msg.ToggleQueue)
+                    bw_lyrics_chip(mut v, st, "lyricsbtn", lyrics_on, Msg.ToggleLyrics)
+                    bw_queue_toggle(mut v, st, "queuebtn", s.queue_open, Msg.ToggleQueue)
                 }
             }
         }

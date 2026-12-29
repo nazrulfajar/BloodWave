@@ -1,0 +1,229 @@
+namespace bloodwave
+
+test "search initial keeps first grapheme for media placeholders" {
+    assert search_initial("") == "?"
+    assert search_initial("Cahaya") == "C"
+    assert search_initial("星空") == "星"
+    assert search_initial("🎵 Music") == "🎵"
+}
+
+fn search_near(a: f32, b: f32) -> bool {
+    let d = a - b
+    if d < 0.0 { -d <= 0.51 } else { d <= 0.51 }
+}
+
+@derive(Copy)
+struct SearchProfileState {
+    kind: BwProfileKind = BwProfileKind.Cover
+    size: f32 = 180.0
+}
+
+fn search_draw_profile(s: SearchProfileState, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_profile_media(mut v, st, "profile", s.kind, s.size, "Cahaya")
+    }
+}
+
+test "search profile media renders cover and artist placeholders at square size" {
+    let kinds: Vec<BwProfileKind> = [BwProfileKind.Cover, BwProfileKind.Artist]
+    for i in 0..kinds.len() {
+        let state = SearchProfileState { kind: kinds[i], size: 180.0 }
+        let scene = ui.Scene.open<Msg>(64, 180.0, 180.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, search_draw_profile)
+        assert scene.node_count() == 3u64
+        let profile = ui.key("probe").child("profile")
+        let Some(pr) = scene.rect_of(profile) else { assert false; return }
+        assert search_near(pr.w, 180.0) && search_near(pr.h, 180.0)
+        let Some(tr) = scene.rect_of(profile.child("ch")) else { assert false; return }
+        assert search_near(tr.w, 180.0) && tr.h > 0.0
+    }
+}
+
+@derive(Copy)
+struct SearchTopState {
+    width: f32 = 372.0
+    with_link: bool = true
+    cover: bool = true
+    emits: u64 = 0
+}
+
+fn search_draw_top(s: SearchTopState, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_top_result_row(mut v, st, "row", "Sepulang Kerja", "Playlist · Kamu", s.width, s.with_link, s.cover, Msg.Navigate(Page.Artist))
+    }
+}
+
+fn search_top_on(mut s: SearchTopState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Navigate(p) => {
+            assert p == Page.Artist
+            s.emits += 1
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "search top result row follows FigCraft widths and aligns text" {
+    let widths: Vec<f32> = [360.0, 372.0, 416.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let large = (w >= 360.0 && w < 372.0) || w >= 416.0
+        let h = if large { 80.0 } else { 68.0 }
+        let text_x = if large { 78.0 } else { 68.0 }
+        // The 44-high meta block is vertically centered in the 79-high main row.
+        let title_y = if large { 17.5 } else { 12.0 }
+        let detail_y = if large { 43.5 } else { 38.0 }
+        for c in 0..2 {
+            let cover = c == 0
+            for l in 0..2 {
+                let link = l == 0
+                let state = SearchTopState { width: w, with_link: link, cover: cover }
+                let scene = ui.Scene.open<Msg>(64, w, 120.0)
+                let shell = ui.FakeShell {}
+                let _ = scene.step_with(state, mut shell, ui.OutlineText {}, search_draw_top)
+                let expected: u64 = if cover {
+                    if link { 11u64 } else { 10u64 }
+                } else {
+                    if link { 10u64 } else { 9u64 }
+                }
+                assert scene.node_count() == expected
+                let row = ui.key("probe").child("row")
+                let Some(rr) = scene.rect_of(row) else { assert false; return }
+                assert search_near(rr.w, w) && search_near(rr.h, h)
+                let Some(tr) = scene.rect_of(row.child("main").child("meta").child("title")) else { assert false; return }
+                assert search_near(tr.x, text_x) && search_near(tr.y, title_y)
+                let Some(dr) = scene.rect_of(row.child("main").child("meta").child("detail")) else { assert false; return }
+                assert search_near(dr.x, text_x) && search_near(dr.y, detail_y)
+                let Some(ln) = scene.rect_of(row.child("sep").child("line")) else { assert false; return }
+                assert search_near(ln.x, text_x) && search_near(ln.y, h - 1.0) && search_near(ln.w, w - text_x)
+                if link {
+                    let Some(cr) = scene.rect_of(row.child("main").child("chev")) else { assert false; return }
+                    assert search_near(cr.x, w - 15.0) && search_near(cr.w, 5.0) && search_near(cr.h, 10.0)
+                }
+            }
+        }
+    }
+}
+
+test "search top result row emits only when with_link is true" {
+    let linked = SearchTopState { width: 372.0, with_link: true, cover: true }
+    let scene = ui.Scene.open<Msg>(128, 372.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(linked, mut shell, ui.OutlineText {}, search_draw_top)
+    scene.input_with(mut linked, .Activate { id: ui.key("probe").child("row") }, search_draw_top, search_top_on)
+    assert linked.emits == 1u64
+
+    let plain = SearchTopState { width: 416.0, with_link: false, cover: true }
+    let scene2 = ui.Scene.open<Msg>(128, 416.0, 100.0)
+    let shell2 = ui.FakeShell {}
+    let _ = scene2.step_with(plain, mut shell2, ui.OutlineText {}, search_draw_top)
+    scene2.input_with(mut plain, .Activate { id: ui.key("probe").child("row") }, search_draw_top, search_top_on)
+    assert plain.emits == 0u64
+}
+
+@derive(Copy)
+struct SearchIdentityState {
+    width: f32 = 252.0
+    large: bool = true
+}
+
+fn search_draw_identity(s: SearchIdentityState, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_result_identity(mut v, st, "identity", "Gelombang Tenang", "Laut Dalam · 2026", s.width, s.large)
+    }
+}
+
+test "search result identity matches large and compact typography heights" {
+    let widths: Vec<f32> = [252.0, 176.0, 172.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let large = w >= 252.0
+        let state = SearchIdentityState { width: w, large: large }
+        let scene = ui.Scene.open<Msg>(64, 260.0, 100.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, search_draw_identity)
+        assert scene.node_count() == 4u64
+        let id = ui.key("probe").child("identity")
+        let Some(ir) = scene.rect_of(id) else { assert false; return }
+        assert search_near(ir.w, w)
+        let Some(nr) = scene.rect_of(id.child("name")) else { assert false; return }
+        assert search_near(nr.h, if large { 23.0 } else { 20.0 })
+        let Some(dr) = scene.rect_of(id.child("detail")) else { assert false; return }
+        assert search_near(dr.y, if large { 30.0 } else { 24.0 })
+        assert search_near(dr.h, if large { 20.0 } else { 17.0 })
+    }
+}
+
+@derive(Copy)
+struct SearchAccountState {
+    width: f32 = 372.0
+    large: bool = false
+    emits: u64 = 0
+    target: u64 = 0
+}
+
+fn search_draw_account(s: SearchAccountState, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_account_result_row(mut v, st, "account", "Nara Putri", "@naraputri", "12 playlist", s.width, s.large, Msg.TrackPicked(RowTarget { list_id: 1, revision: 2, entry_id: 7, index: 3 }))
+    }
+}
+
+fn search_account_on(mut s: SearchAccountState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .TrackPicked(t) => {
+            assert t.list_id == 1u64 && t.entry_id == 7u64
+            s.target = t.entry_id
+            s.emits += 1
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "search account result row matches mobile and desktop widths" {
+    let widths: Vec<f32> = [372.0, 776.0, 1128.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let large = w >= 776.0
+        let h = if large { 91.0 } else { 81.0 }
+        let text_x = if large { 88.0 } else { 74.0 }
+        let state = SearchAccountState { width: w, large: large }
+        let scene = ui.Scene.open<Msg>(64, w, 120.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, search_draw_account)
+        assert scene.node_count() == 11u64
+        let row = ui.key("probe").child("account")
+        let Some(rr) = scene.rect_of(row) else { assert false; return }
+        assert search_near(rr.w, w) && search_near(rr.h, h)
+        let Some(av) = scene.rect_of(row.child("main").child("avatar")) else { assert false; return }
+        assert search_near(av.w, if large { 60.0 } else { 48.0 }) && search_near(av.x, if large { 14.0 } else { 12.0 })
+        let Some(nr) = scene.rect_of(row.child("main").child("meta").child("name")) else { assert false; return }
+        assert search_near(nr.x, text_x)
+        let Some(hr) = scene.rect_of(row.child("main").child("meta").child("handle")) else { assert false; return }
+        assert search_near(hr.x, text_x)
+        let Some(cr) = scene.rect_of(row.child("main").child("count")) else { assert false; return }
+        assert search_near(cr.x, w - 120.0) && search_near(cr.w, 120.0)
+        let Some(ln) = scene.rect_of(row.child("sep").child("line")) else { assert false; return }
+        assert search_near(ln.x, text_x) && search_near(ln.y, h - 1.0) && search_near(ln.w, w - text_x)
+    }
+}
+
+test "search account result row emits its message on activate" {
+    for i in 0..3 {
+        let large = i > 0
+        let w = if large { 776.0 } else { 372.0 }
+        let state = SearchAccountState { width: w, large: large }
+        let scene = ui.Scene.open<Msg>(128, w, 120.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, search_draw_account)
+        let row = ui.key("probe").child("account")
+        scene.input_with(mut state, .Activate { id: row }, search_draw_account, search_account_on)
+        assert state.emits == 1u64 && state.target == 7u64
+    }
+}

@@ -1,0 +1,122 @@
+namespace bloodwave
+
+@derive(Copy)
+struct NavMobProbe {
+    width: f32 = 380.0
+    active: u64 = 0
+    navs: u64 = 0
+    target: Page = Page.Home
+}
+
+fn navmob_test_draw(s: NavMobProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("nav", ui.Box { w: .Fixed(s.width), h: .Fixed(BW_TABBAR_H) }) { mut v =>
+        bw_mobile_tab_bar(mut v, "bar", s.active, s.width, st, Msg.Navigate(Page.Home), Msg.Navigate(Page.SearchPage), Msg.Navigate(Page.Library))
+    }
+}
+
+fn navmob_test_on(mut s: NavMobProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Navigate(p) => {
+            s.navs += 1
+            s.target = p
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "mobile tab bar builds every active state at 380 and 288" {
+    let widths: Vec<f32> = [380.0, 288.0]
+    for wi in 0..widths.len() {
+        let first = 0u64
+        for a in 0..3u64 {
+            let v = ui.View.new<Msg>(256, widths[wi], BW_TABBAR_H)
+            let st = bw_styles(mut v)
+            let before = v.node_count()
+            bw_mobile_tab_bar(mut v, "bar", a, widths[wi], st, Msg.Navigate(Page.Home), Msg.Navigate(Page.SearchPage), Msg.Navigate(Page.Library))
+            let built = v.node_count() - before
+            assert built > 0
+            if a == 0 {
+                first = built
+            } else {
+                assert built == first
+            }
+        }
+    }
+}
+
+test "tab item renders at the FigCraft widths" {
+    let widths: Vec<f32> = [123.33, 139.33, 95.33]
+    for i in 0..widths.len() {
+        let v = ui.View.new<Msg>(256, widths[i], BW_TAB_H)
+        let st = bw_styles(mut v)
+        let before = v.node_count()
+        bw_tab_item(mut v, "tab", "Beranda", .HomeOff, .Home, widths[i], i == 0, st, Msg.Navigate(Page.Home))
+        assert v.node_count() > before
+    }
+}
+
+test "mobile tab bar clicks reach home search and library at all widths and active tabs" {
+    let widths: Vec<f32> = [380.0, 288.0]
+    let keys: Vec<str> = ["home", "search", "library"]
+    let pages: Vec<Page> = [Page.Home, Page.SearchPage, Page.Library]
+    for wi in 0..widths.len() {
+        for a in 0..3u64 {
+            let s = NavMobProbe { width: widths[wi], active: a }
+            let scene = ui.Scene.open<Msg>(256, widths[wi], BW_TABBAR_H)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, navmob_test_draw)
+            let bar = ui.key("nav").child("bar")
+            for k in 0..3u64 {
+                let key = keys[k].clone()
+                scene.input_with(mut s, .Activate { id: bar.child(key) }, navmob_test_draw, navmob_test_on)
+                assert s.navs == k + 1
+                assert s.target == pages[k]
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct NavMobSafeProbe {
+    width: f32 = 412.0
+}
+
+fn navmob_safe_draw(s: NavMobSafeProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("frame", ui.Box { w: .Fixed(s.width), h: .Fill, style: st.canvas_bg }) { mut v =>
+        bw_safe_area_top(mut v, "safe", s.width, st)
+        v.spacer("rest", .Fill, .Fill)
+    }
+}
+
+test "safe area builds island variants at 412 and 460 and compact at 320" {
+    let widths: Vec<f32> = [412.0, 460.0, 320.0]
+    let heights: Vec<f32> = [56.0, 56.0, 34.0]
+    for i in 0..widths.len() {
+        let v = ui.View.new<Msg>(256, widths[i], heights[i])
+        let st = bw_styles(mut v)
+        let before = v.node_count()
+        bw_safe_area_top(mut v, "safe", widths[i], st)
+        let built = v.node_count() - before
+        if widths[i] <= 320.0 {
+            assert built == 5
+        } else {
+            assert built == 7
+        }
+    }
+}
+
+test "safe area renders in a scene for each width" {
+    let widths: Vec<f32> = [412.0, 460.0, 320.0]
+    for i in 0..widths.len() {
+        let height: f32 = if widths[i] <= 320.0 { 34.0 } else { 56.0 }
+        let s = NavMobSafeProbe { width: widths[i] }
+        let scene = ui.Scene.open<Msg>(256, widths[i], height)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, navmob_safe_draw)
+        assert scene.rect_of(ui.key("frame").child("safe")).is_some()
+    }
+}
+

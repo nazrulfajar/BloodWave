@@ -482,7 +482,7 @@ fn bw_home_history(mut v: ui.View<Msg>, st: DesignStyles, s: State, hist: bloodw
     if hist.is_empty() {
         return
     }
-    let section = if width < 480.0 { st.txt_section24 } else { st.txt_section }
+    let section = if width < 480.0 { st.txt_section_mobile } else { st.txt_section }
     let action_w = if width < 480.0 { 98.0 } else { 122.0 }
     let cards = bw_card_grid(width)
     v.row("listenhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
@@ -528,7 +528,7 @@ fn bw_home_quick(mut v: ui.View<Msg>, st: DesignStyles, s: State, quick: bloodwa
     if quick.is_empty() {
         return
     }
-    let section = if width < 480.0 { st.txt_section24 } else { st.txt_section }
+    let section = if width < 480.0 { st.txt_section_mobile } else { st.txt_section }
     let action_w = if width < 480.0 { 98.0 } else { 122.0 }
     let grid = bw_quick_grid(width)
     v.row("quickhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>

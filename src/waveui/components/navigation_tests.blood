@@ -1,0 +1,131 @@
+namespace bloodwave
+
+@derive(Copy)
+struct NavDesktopProbe {
+    navs: u64 = 0
+    queues: u64 = 0
+    last_page: Page = Page.Home
+}
+
+fn nav_desktop_probe_on(mut s: NavDesktopProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Navigate(p) => {
+            s.navs += 1
+            s.last_page = p
+        }
+        .ToggleQueue => {
+            s.queues += 1
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+fn nav_desktop_test_draw(_s: NavDesktopProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("nav", ui.Box { w: .Fixed(700.0), h: .Fixed(900.0), gap: 6.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        bw_sidebar_item(mut v, "sidebar_on", "Beranda", BwIcon.HomeOff, BwIcon.Home, 220.0, true, st, Msg.Navigate(Page.Home))
+        bw_sidebar_item(mut v, "sidebar_off", "Cari", BwIcon.Search, BwIcon.Search, 220.0, false, st, Msg.Navigate(Page.SearchPage))
+        bw_rail_item(mut v, "rail_on", "Beranda", BwIcon.HomeOff, BwIcon.Home, true, st, Msg.Navigate(Page.Home))
+        bw_rail_item(mut v, "rail_off", "Pustaka", BwIcon.Library, BwIcon.Library, false, st, Msg.Navigate(Page.Library))
+        bw_collection_menu_item(mut v, "menu_on", "Artis", BwIcon.Heart, true, st, Msg.Navigate(Page.Artist))
+        bw_collection_menu_item(mut v, "menu_off", "Album", BwIcon.Device, false, st, Msg.Navigate(Page.Album))
+        bw_queue_session(mut v, "queue_off", 5u64, false, st, Msg.ToggleQueue)
+        bw_queue_session(mut v, "queue_on", 12u64, true, st, Msg.ToggleQueue)
+        bw_library_destination(mut v, "lib_desktop", "Artis", "Laut Dalam", BwIcon.Heart, 522.0, 64.0, true, st, Msg.Navigate(Page.Artist))
+        bw_library_destination(mut v, "lib_mobile", "Lagu di Perangkat", "", BwIcon.Library, 372.0, 72.0, false, st, Msg.Navigate(Page.LocalSongs))
+    }
+}
+
+test "navigation components emit their messages on activation" {
+    let s = NavDesktopProbe {}
+    let scene = ui.Scene.open<Msg>(512, 700.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, nav_desktop_test_draw)
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("sidebar_on") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 1 && s.queues == 0 && s.last_page == Page.Home
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("sidebar_off") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 2 && s.queues == 0 && s.last_page == Page.SearchPage
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("rail_on") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 3 && s.queues == 0 && s.last_page == Page.Home
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("rail_off") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 4 && s.queues == 0 && s.last_page == Page.Library
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("menu_on") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 5 && s.queues == 0 && s.last_page == Page.Artist
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("menu_off") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 6 && s.queues == 0 && s.last_page == Page.Album
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("queue_off") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 6 && s.queues == 1
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("queue_on") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 6 && s.queues == 2
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("lib_desktop") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 7 && s.queues == 2 && s.last_page == Page.Artist
+
+    scene.input_with(mut s, .Activate { id: ui.key("nav").child("lib_mobile") }, nav_desktop_test_draw, nav_desktop_probe_on)
+    assert s.navs == 8 && s.queues == 2 && s.last_page == Page.LocalSongs
+}
+
+test "navigation components build active inactive open closed and detail variants" {
+    let v = ui.View.new<Msg>(512, 700.0, 900.0)
+    let st = bw_styles(mut v)
+    v.col("nav", ui.Box { w: .Fixed(700.0), h: .Fixed(900.0), gap: 6.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        let n0 = v.node_count()
+        bw_sidebar_item(mut v, "sb_on", "Beranda", BwIcon.HomeOff, BwIcon.Home, 220.0, true, st, Msg.Navigate(Page.Home))
+        let n1 = v.node_count()
+        assert n1 > n0
+        bw_sidebar_item(mut v, "sb_off", "Cari", BwIcon.Search, BwIcon.Search, 220.0, false, st, Msg.Navigate(Page.SearchPage))
+        let n2 = v.node_count()
+        assert n2 > n1
+
+        bw_rail_item(mut v, "rail_on", "Beranda", BwIcon.HomeOff, BwIcon.Home, true, st, Msg.Navigate(Page.Home))
+        let n3 = v.node_count()
+        assert n3 > n2
+        bw_rail_item(mut v, "rail_off", "Pustaka", BwIcon.Library, BwIcon.Library, false, st, Msg.Navigate(Page.Library))
+        let n4 = v.node_count()
+        assert n4 > n3
+
+        bw_collection_menu_item(mut v, "menu_on", "Artis", BwIcon.Heart, true, st, Msg.Navigate(Page.Artist))
+        let n5 = v.node_count()
+        assert n5 > n4
+        bw_collection_menu_item(mut v, "menu_off", "Album", BwIcon.Device, false, st, Msg.Navigate(Page.Album))
+        let n6 = v.node_count()
+        assert n6 > n5
+
+        bw_queue_session(mut v, "queue_off", 5u64, false, st, Msg.ToggleQueue)
+        let n7 = v.node_count()
+        assert n7 > n6
+        bw_queue_session(mut v, "queue_on", 12u64, true, st, Msg.ToggleQueue)
+        let n8 = v.node_count()
+        assert n8 > n7
+
+        bw_library_destination(mut v, "lib_full", "Artis", "Laut Dalam", BwIcon.Heart, 522.0, 64.0, true, st, Msg.Navigate(Page.Artist))
+        let n9 = v.node_count()
+        assert n9 > n8
+        bw_library_destination(mut v, "lib_empty", "Lagu di Perangkat", "", BwIcon.Library, 372.0, 72.0, false, st, Msg.Navigate(Page.LocalSongs))
+        let n10 = v.node_count()
+        assert n10 > n9
+
+        let before_plain = v.node_count()
+        bw_library_destination(mut v, "lib_plain", "Playlist", "Sepulang Kerja", BwIcon.Playlist, 522.0, 64.0, false, st, Msg.Navigate(Page.Playlist))
+        let before_blank = v.node_count()
+        bw_library_destination(mut v, "lib_blank", "Playlist", "", BwIcon.Playlist, 522.0, 64.0, false, st, Msg.Navigate(Page.Playlist))
+        let after_blank = v.node_count()
+        assert before_blank > before_plain
+        assert before_blank - before_plain > after_blank - before_blank
+    }
+    assert v.node_count() > 0
+}
+
+test "library destination detail width follows desktop and mobile widths" {
+    assert nav_library_detail_width(522.0) == 165.0
+    assert nav_library_detail_width(372.0) == 134.0
+}

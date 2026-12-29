@@ -1,0 +1,339 @@
+namespace bloodwave
+
+fn mood_near(a: f32, b: f32) -> bool {
+    let d = a - b
+    if d < 0.0 { -d <= 0.05 } else { d <= 0.05 }
+}
+
+test "mood helpers follow FigCraft labels icons and waveform colors" {
+    assert bw_mood_label(BwMood.Sunset) == "Senja akustik"
+    assert bw_mood_label(BwMood.Focus) == "Fokus"
+    assert bw_mood_label(BwMood.Jazz) == "Jazz malam"
+    assert bw_mood_label(BwMood.Indie) == "Indie lokal"
+
+    assert bw_mood_icon(BwMood.Sunset) == BwIcon.Sunset
+    assert bw_mood_icon(BwMood.Focus) == BwIcon.Headphones
+    assert bw_mood_icon(BwMood.Jazz) == BwIcon.Moon
+    assert bw_mood_icon(BwMood.Indie) == BwIcon.Mic
+
+    let moods: Vec<BwMood> = [BwMood.Sunset, BwMood.Focus, BwMood.Jazz, BwMood.Indie]
+    for i in 0..moods.len() {
+        assert mood_bar_heights(moods[i]).len() == 15u64
+    }
+
+    // Hanya puncak Senja yang memakai warna panas.
+    assert mood_bar_color(BwMood.Sunset, 4u64) == bw_wave_hot()
+    assert mood_bar_color(BwMood.Sunset, 0u64) == bw_red()
+    assert mood_bar_color(BwMood.Focus, 4u64) == bw_red()
+    assert mood_bar_color(BwMood.Jazz, 5u64) == bw_red()
+    // Indie: dua batang merah di awal, putih di tengah, dua merah di akhir.
+    assert mood_bar_color(BwMood.Indie, 0u64) == bw_red()
+    assert mood_bar_color(BwMood.Indie, 1u64) == bw_red()
+    assert mood_bar_color(BwMood.Indie, 2u64) == bw_text()
+    assert mood_bar_color(BwMood.Indie, 12u64) == bw_text()
+    assert mood_bar_color(BwMood.Indie, 13u64) == bw_red()
+    assert mood_bar_color(BwMood.Indie, 14u64) == bw_red()
+}
+
+test "mood wave painter emits fifteen bars per mood without drops" {
+    let moods: Vec<BwMood> = [BwMood.Sunset, BwMood.Focus, BwMood.Jazz, BwMood.Indie]
+    for i in 0..moods.len() {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, BW_MOOD_WAVE_W, 40.0), 0u64)
+        mood_paint_wave(mut c, moods[i], 40.0, 1.0)
+        assert ui.canvas.Ctx.len(c) == 15u64
+        assert ui.canvas.Ctx.tri_len(c) == 0u64
+        assert ui.canvas.Ctx.dropped(c) == 0u64
+
+        let cl = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, BW_MOOD_WAVE_W, 32.0), 0u64)
+        mood_paint_wave(mut cl, moods[i], 32.0, BW_MOOD_LIST_SCALE)
+        assert ui.canvas.Ctx.len(cl) == 15u64
+        assert ui.canvas.Ctx.dropped(cl) == 0u64
+    }
+}
+
+@derive(Copy)
+struct MoodProbe {
+    mood: BwMood = BwMood.Focus
+    width: f32 = 381.0
+    height: f32 = 70.0
+    compact: bool = false
+    clicks: u64 = 0
+    picked: u64 = 0
+}
+
+fn mood_draw_tile(s: MoodProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let label = bw_mood_label(s.mood)
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_mood_tile(mut v, st, "tile", s.mood, s.width, s.compact, Msg.MoodPicked(label))
+    }
+}
+
+fn mood_draw_row(s: MoodProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let label = bw_mood_label(s.mood)
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_mood_list_row(mut v, st, "row", s.mood, s.width, s.height, Msg.MoodPicked(label))
+    }
+}
+
+fn mood_probe_on(mut s: MoodProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .MoodPicked(name) => {
+            if name == "Senja akustik" {
+                s.picked = 1u64
+            } else if name == "Fokus" {
+                s.picked = 2u64
+            } else if name == "Jazz malam" {
+                s.picked = 3u64
+            } else if name == "Indie lokal" {
+                s.picked = 4u64
+            } else {
+                assert false
+            }
+            s.clicks += 1u64
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+fn mood_test_tile(mood: BwMood, width: f32, compact: bool) {
+    let h: f32 = if compact { 88.0 } else { 70.0 }
+    let state = MoodProbe { mood: mood, width: width, height: h, compact: compact }
+    let scene = ui.Scene.open<Msg>(64, width, h)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, mood_draw_tile)
+    let tile = ui.key("probe").child("tile")
+    let Some(tr) = scene.rect_of(tile) else { assert false; return }
+    assert mood_near(tr.w, width) && mood_near(tr.h, h)
+
+    let label_x: f32 = if compact { 18.0 } else { 56.0 }
+    let Some(lr) = scene.rect_of(tile.child("label")) else { assert false; return }
+    assert mood_near(lr.x, label_x) && mood_near(lr.h, 21.0)
+    assert mood_near(lr.y, (h - 21.0) * 0.5)
+
+    let Some(wr) = scene.rect_of(tile.child("wave")) else { assert false; return }
+    assert mood_near(wr.x, width - 119.0) && mood_near(wr.w, 87.0) && mood_near(wr.h, 40.0)
+    assert mood_near(wr.y + wr.h * 0.5, h * 0.5)
+
+    let Some(cr) = scene.rect_of(tile.child("chev")) else { assert false; return }
+    assert mood_near(cr.x, width - 20.0) && mood_near(cr.w, 5.0) && mood_near(cr.h, 10.0)
+    assert mood_near(cr.y, (h - 10.0) * 0.5)
+
+    match scene.rect_of(tile.child("ic")) {
+        .None => { if !compact { assert false } }
+        .Some(ir) => {
+            if compact { assert false }
+            assert mood_near(ir.x, 20.0) && mood_near(ir.w, 20.0) && mood_near(ir.h, 20.0)
+            assert mood_near(ir.y, (h - 20.0) * 0.5)
+        }
+    }
+}
+
+test "mood tiles match FigCraft desktop and compact geometry for all moods" {
+    let moods: Vec<BwMood> = [BwMood.Sunset, BwMood.Focus, BwMood.Jazz, BwMood.Indie]
+    let standards: Vec<f32> = [381.0, 437.0, 317.0]
+    for i in 0..moods.len() {
+        for j in 0..standards.len() {
+            mood_test_tile(moods[i], standards[j], false)
+        }
+        mood_test_tile(moods[i], 271.5, true)
+    }
+}
+
+fn mood_test_row(mood: BwMood, width: f32, height: f32) {
+    let state = MoodProbe { mood: mood, width: width, height: height }
+    let scene = ui.Scene.open<Msg>(64, width, height)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, mood_draw_row)
+    let row = ui.key("probe").child("row")
+    let Some(rr) = scene.rect_of(row) else { assert false; return }
+    assert mood_near(rr.w, width) && mood_near(rr.h, height)
+
+    let narrow = width < 320.0
+    let body = row.child("body")
+    let label_x: f32 = if narrow { 15.0 } else { 55.0 }
+    let Some(lr) = scene.rect_of(body.child("label")) else { assert false; return }
+    assert mood_near(lr.x, label_x) && mood_near(lr.h, 21.0)
+    assert mood_near(lr.y, (height - 21.0) * 0.5)
+
+    let Some(wr) = scene.rect_of(body.child("wave")) else { assert false; return }
+    assert mood_near(wr.x, width - 126.0) && mood_near(wr.w, 87.0) && mood_near(wr.h, 32.0)
+    assert mood_near(wr.y + wr.h * 0.5, height * 0.5)
+
+    let Some(cr) = scene.rect_of(body.child("chev")) else { assert false; return }
+    assert mood_near(cr.x, width - 20.0) && mood_near(cr.w, 5.0) && mood_near(cr.h, 10.0)
+
+    let sep_x: f32 = if narrow { 14.0 } else { 55.0 }
+    let Some(ln) = scene.rect_of(row.child("sep").child("line")) else { assert false; return }
+    assert mood_near(ln.x, sep_x) && mood_near(ln.y, height - 1.0)
+    assert mood_near(ln.w, width - sep_x) && mood_near(ln.h, 1.0)
+
+    match scene.rect_of(body.child("ic")) {
+        .None => { if !narrow { assert false } }
+        .Some(ir) => {
+            if narrow { assert false }
+            assert mood_near(ir.x, 18.0) && mood_near(ir.w, 20.0) && mood_near(ir.h, 20.0)
+            assert mood_near(ir.y, (height - 20.0) * 0.5)
+        }
+    }
+}
+
+test "mood list rows match FigCraft widths heights and divider for all moods" {
+    let moods: Vec<BwMood> = [BwMood.Sunset, BwMood.Focus, BwMood.Jazz, BwMood.Indie]
+    let widths: Vec<f32> = [372.0, 420.0, 288.0]
+    let heights: Vec<f32> = [55.0, 60.0, 52.0]
+    for i in 0..moods.len() {
+        for j in 0..widths.len() {
+            mood_test_row(moods[i], widths[j], heights[j])
+        }
+    }
+}
+
+test "mood tiles and list rows emit MoodPicked with their label" {
+    let moods: Vec<BwMood> = [BwMood.Sunset, BwMood.Focus, BwMood.Jazz, BwMood.Indie]
+    for i in 0..moods.len() {
+        let tile = MoodProbe { mood: moods[i], width: 381.0, compact: false }
+        let scene = ui.Scene.open<Msg>(64, 381.0, 70.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(tile, mut shell, ui.OutlineText {}, mood_draw_tile)
+        scene.input_with(mut tile, .Activate { id: ui.key("probe").child("tile") }, mood_draw_tile, mood_probe_on)
+        assert tile.clicks == 1u64 && tile.picked == i + 1u64
+
+        let compact = MoodProbe { mood: moods[i], width: 271.5, compact: true }
+        let scene_c = ui.Scene.open<Msg>(64, 271.5, 88.0)
+        let shell_c = ui.FakeShell {}
+        let _ = scene_c.step_with(compact, mut shell_c, ui.OutlineText {}, mood_draw_tile)
+        scene_c.input_with(mut compact, .Activate { id: ui.key("probe").child("tile") }, mood_draw_tile, mood_probe_on)
+        assert compact.clicks == 1u64 && compact.picked == i + 1u64
+
+        let row = MoodProbe { mood: moods[i], width: 372.0, height: 55.0 }
+        let scene_r = ui.Scene.open<Msg>(64, 372.0, 55.0)
+        let shell_r = ui.FakeShell {}
+        let _ = scene_r.step_with(row, mut shell_r, ui.OutlineText {}, mood_draw_row)
+        scene_r.input_with(mut row, .Activate { id: ui.key("probe").child("row") }, mood_draw_row, mood_probe_on)
+        assert row.clicks == 1u64 && row.picked == i + 1u64
+    }
+}
+
+// ---- decor_wave.blood ----
+
+test "sound wave painter keeps every layer within one canvas budget" {
+    let widths: Vec<f32> = [579.0, 300.0, 390.0]
+    let heights: Vec<f32> = [130.0, 119.0, 119.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let h = heights[i]
+        let first = 0u64
+        let layers = 0u64
+        while first < 35u64 {
+            let last = if first + 5u64 < 35u64 { first + 5u64 } else { 35u64 }
+            let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, w, h), 0u64)
+            decor_paint_sound_wave_range(mut c, w, h, first, last)
+            let n = ui.canvas.Ctx.len(c)
+            assert n > 0u64 && n <= 256u64
+            assert ui.canvas.Ctx.dropped(c) == 0u64
+            assert ui.canvas.Ctx.tri_len(c) == 0u64
+            first = last
+            layers += 1u64
+        }
+        assert layers == 7u64
+    }
+}
+
+test "liked cover painter emits four gradient triangles and waves within budget" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 146.0, 146.0), 0u64)
+    decor_paint_liked(mut c, 146.0)
+    assert ui.canvas.Ctx.tri_len(c) == 4u64
+    let n = ui.canvas.Ctx.len(c)
+    assert n > 0u64 && n <= 256u64
+    assert ui.canvas.Ctx.dropped(c) == 0u64
+}
+
+@derive(Copy)
+struct DecorWaveProbe {
+    width: f32 = 579.0
+    height: f32 = 130.0
+}
+
+fn decor_draw_wave(s: DecorWaveProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_sound_wave(mut v, st, "wave", s.width, s.height)
+    }
+}
+
+fn decor_test_wave(width: f32, height: f32) {
+    let state = DecorWaveProbe { width: width, height: height }
+    let scene = ui.Scene.open<Msg>(64, width, height)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, decor_draw_wave)
+    let wave = ui.key("probe").child("wave")
+    let Some(wr) = scene.rect_of(wave) else { assert false; return }
+    assert mood_near(wr.x, 0.0) && mood_near(wr.y, 0.0) && mood_near(wr.w, width) && mood_near(wr.h, height)
+    let Some(g0) = scene.rect_of(wave.child("g0")) else { assert false; return }
+    assert mood_near(g0.w, width) && mood_near(g0.h, height)
+    let Some(g30) = scene.rect_of(wave.child("g30")) else { assert false; return }
+    assert mood_near(g30.w, width) && mood_near(g30.h, height)
+}
+
+test "sound wave renders FigCraft widths as seven stacked layers" {
+    decor_test_wave(579.0, 130.0)
+    decor_test_wave(300.0, 119.0)
+    decor_test_wave(390.0, 119.0)
+}
+
+fn decor_draw_indicator(playing: bool, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        bw_active_cover_indicator(mut v, st, "ind", playing)
+    }
+}
+
+test "active cover indicator renders 38 square playing bars and paused icon" {
+    let scene = ui.Scene.open<Msg>(64, 80.0, 80.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(true, mut shell, ui.OutlineText {}, decor_draw_indicator)
+    let ind = ui.key("probe").child("ind")
+    let Some(ir) = scene.rect_of(ind) else { assert false; return }
+    assert mood_near(ir.w, 38.0) && mood_near(ir.h, 38.0)
+    let Some(br) = scene.rect_of(ind.child("bars")) else { assert false; return }
+    assert mood_near(br.w, 38.0) && mood_near(br.h, 38.0)
+    match scene.rect_of(ind.child("pause")) {
+        .None => {}
+        .Some(_) => { assert false }
+    }
+
+    let scene2 = ui.Scene.open<Msg>(64, 80.0, 80.0)
+    let shell2 = ui.FakeShell {}
+    let _ = scene2.step_with(false, mut shell2, ui.OutlineText {}, decor_draw_indicator)
+    let ind2 = ui.key("probe").child("ind")
+    let Some(pr) = scene2.rect_of(ind2.child("pause")) else { assert false; return }
+    assert mood_near(pr.w, 14.0) && mood_near(pr.h, 14.0)
+    match scene2.rect_of(ind2.child("bars")) {
+        .None => {}
+        .Some(_) => { assert false }
+    }
+}
+
+fn decor_draw_liked(size: f32, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        bw_liked_cover(mut v, st, "liked", size)
+    }
+}
+
+test "liked cover renders 146 tile with paint layer and FigCraft heart bounds" {
+    let scene = ui.Scene.open<Msg>(64, 146.0, 146.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(146.0, mut shell, ui.OutlineText {}, decor_draw_liked)
+    let liked = ui.key("probe").child("liked")
+    let Some(lr) = scene.rect_of(liked) else { assert false; return }
+    assert mood_near(lr.w, 146.0) && mood_near(lr.h, 146.0)
+    let Some(pr) = scene.rect_of(liked.child("paint")) else { assert false; return }
+    assert mood_near(pr.w, 146.0) && mood_near(pr.h, 146.0)
+    let Some(hr) = scene.rect_of(liked.child("heart_box").child("heart")) else { assert false; return }
+    assert mood_near(hr.x, 37.0) && mood_near(hr.y, 38.25)
+    assert mood_near(hr.w, 72.0) && mood_near(hr.h, 65.0)
+}

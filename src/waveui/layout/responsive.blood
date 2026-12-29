@@ -1,0 +1,64 @@
+namespace bloodwave.layout
+
+@derive(Copy, Eq)
+pub enum NavMode { Sidebar, Rail, BottomTabs }
+
+@derive(Copy)
+pub struct PageMetrics {
+    pub mode: NavMode,
+    pub nav_width: f32,
+    pub margin: f32,
+    pub content_width: f32,
+    pub quick_columns: u64,
+    pub card_columns: u64,
+    pub compact: bool,
+}
+
+// Pick the shell from the window width, then subtract navigation, margins and
+// the optional queue panel. The remaining content width drives the grids.
+pub fn metrics(window_width: f32, queue_open: bool) -> PageMetrics {
+    let width = if window_width > 0.0 { window_width } else { 0.0 }
+    if width <= 480.0 {
+        let margin = if width <= 320.0 { 16.0 } else { 20.0 }
+        let content = width - 2.0 * margin
+        let cards = grid(content, if content < 480.0 { 136.0 } else { 182.0 }, 16.0, 5).columns
+        return PageMetrics {
+            mode: .BottomTabs,
+            nav_width: 0.0,
+            margin,
+            content_width: content,
+            quick_columns: 1,
+            card_columns: cards,
+            compact: true,
+        }
+    }
+    if width < 1000.0 {
+        let margin = 24.0
+        let content = width - 72.0 - 2.0 * margin
+        let quick = grid(content, 300.0, 24.0, 3)
+        let cards = grid(content, 182.0, 16.0, 5)
+        return PageMetrics {
+            mode: .Rail,
+            nav_width: 72.0,
+            margin,
+            content_width: content,
+            quick_columns: quick.columns,
+            card_columns: cards.columns,
+            compact: false,
+        }
+    }
+    let margin = 32.0
+    let panel = if queue_open { 352.0 } else { 0.0 }
+    let content = width - 248.0 - 2.0 * margin - panel
+    let quick = grid(content, 300.0, if content >= 954.0 { 27.0 } else { 24.0 }, 3)
+    let cards = grid(content, 182.0, if content >= 1000.0 { 22.0 } else { 16.0 }, 5)
+    PageMetrics {
+        mode: .Sidebar,
+        nav_width: 248.0,
+        margin,
+        content_width: content,
+        quick_columns: quick.columns,
+        card_columns: cards.columns,
+        compact: false,
+    }
+}

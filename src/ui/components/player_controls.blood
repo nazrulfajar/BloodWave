@@ -21,32 +21,43 @@ fn bw_player_play_label(playing: bool, loading: bool) -> str {
 }
 
 fn bw_player_seek_button(mut v: ui.View<Msg>, st: DesignStyles, key: str, wrap_key: str, num_wrap_key: str, num_key: str, icon_key: str, icon: BwIcon, size: f32, move msg: Msg, label: str) {
+    let _ = st
+    let num_st = v.style(ui.Style {
+        color: .Some(bw_text()),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+    })
     v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
         v.col(wrap_key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
-            bw_icon(mut v, icon_key, icon, bw_text())
+            bw_icon_sized(mut v, icon_key, icon, 18.5, 19.1, bw_text())
         }
-        v.col(num_wrap_key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v =>
-            v.text_box(num_key, "10", .Fixed(24.0), .Fixed(12.0), st.txt_seeknum)
+        v.col(num_wrap_key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text_box(num_key, "10", .Fixed(24.0), .Fixed(12.0), num_st)
         }
     }
     v.on_click(move msg)
     v.describe_click_label(label)
 }
 
-fn bw_player_controls(mut v: ui.View<Msg>, st: DesignStyles, playing: bool, loading: bool, compact: bool) {
+fn bw_player_controls_sized(mut v: ui.View<Msg>, st: DesignStyles, playing: bool, loading: bool, compact: bool, play_size: f32) {
     let size = 48.0
+    let row_h = if play_size > 48.0 { play_size } else { 48.0 }
     let gap = if compact { 8.0 } else { 16.0 }
     let icon = bw_player_play_icon(playing, loading)
     let play_label = bw_player_play_label(playing, loading)
-    v.row("controls", ui.Box { h: .Fixed(48.0), gap: gap, align: .Center }) { mut v =>
+    v.row("controls", ui.Box { h: .Fixed(row_h), gap: gap, align: .Center }) { mut v =>
         bw_icon_button(mut v, "prev", "pic", .Prev, size, ui.StyleId.none(), Msg.Prev, "Lagu sebelumnya")
         if !compact {
             bw_player_seek_button(mut v, st, "back10", "bwrap", "bnwrap", "bn", "bic", .Rewind, size, Msg.SeekBack, "Mundur 10 detik")
         }
-        bw_icon_button(mut v, "play", "picon", icon, size, st.btn_play, Msg.PlayPause, play_label)
+        bw_icon_button(mut v, "play", "picon", icon, play_size, st.btn_play, Msg.PlayPause, play_label)
         if !compact {
             bw_player_seek_button(mut v, st, "fwd10", "fwrap", "fnwrap", "fn", "fic", .Forward, size, Msg.SeekFwd, "Maju 10 detik")
         }
         bw_icon_button(mut v, "next", "nic", .Next, size, ui.StyleId.none(), Msg.Next, "Lagu berikutnya")
     }
+}
+
+fn bw_player_controls(mut v: ui.View<Msg>, st: DesignStyles, playing: bool, loading: bool, compact: bool) {
+    bw_player_controls_sized(mut v, st, playing, loading, compact, 48.0)
 }
