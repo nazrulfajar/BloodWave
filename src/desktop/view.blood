@@ -242,6 +242,10 @@ fn current_media_source(s: State) -> str {
     }
 }
 
+fn status_visible_error(status: str) -> bool {
+    status.contains("failed") || status.contains("Could not") || status.contains("Cannot") || status.contains("gagal") || status.contains("ditolak")
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = bw_styles(mut v)
     v.col("root", ui.Box { h: .Fill, style: st.canvas_bg }) { mut v =>
@@ -257,7 +261,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.row("contentrow", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                         v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                             bw_header(s, mut v, st)
-                            if s.phase != .Idle {
+                            if s.phase != .Idle || status_visible_error(s.status.clone()) {
                                 v.text_box("status", s.status.clone(), .Fill, .Fixed(18.0), st.txt_muted13)
                             }
                             v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: PAGE_MARGIN, top: 0.0, right: PAGE_MARGIN, bottom: 24.0 } }) { mut v =>
