@@ -1,0 +1,2286 @@
+namespace bloodwave
+
+fn library_actor(s: State) -> str {
+    if bloodwave.playlist.user_valid(s.profile.clone()) {
+        s.profile.clone()
+    } else if bloodwave.playlist.user_valid(s.library.profile.clone()) {
+        s.library.profile.clone()
+    } else {
+        "guest"
+    }
+}
+
+fn library_default(profile: str) -> bloodwave.library.Library {
+    let name = if bloodwave.playlist.user_valid(profile.clone()) { profile.clone() } else { "guest" }
+    bloodwave.library.Library.new(name)
+}
+
+fn library_file_name(profile: str) -> str {
+    "${safe_profile(profile)}.library.json"
+}
+
+fn library_file_path(profile: str) -> str needs { std.sys.Env } {
+    join_path_style(data_dir(), library_file_name(profile), std.os.windows())
+}
+
+fn decode_library_text(profile: str, text: str) -> bloodwave.library.Library {
+    if text.is_empty() || text.len() > bloodwave.library.LIBRARY_MAX_BYTES {
+        return library_default(profile)
+    }
+    let name = if bloodwave.playlist.user_valid(profile.clone()) { profile.clone() } else { "guest" }
+    match bloodwave.library.Library.decode_for_profile(name.clone(), text) {
+        .Some(lib) => lib,
+        .None => bloodwave.library.Library.new(name.clone()),
+    }
+}
+
+fn decode_library_bytes(profile: str, raw: Vec<u8>) -> bloodwave.library.Library {
+    if raw.is_empty() || raw.len() > bloodwave.library.LIBRARY_MAX_BYTES {
+        return library_default(profile)
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return library_default(profile) }
+    decode_library_text(profile, text)
+}
+
+fn encode_library_text(lib: bloodwave.library.Library) -> str {
+    bloodwave.library.encode_library(lib)
+}
+
+fn save_library(lib: bloodwave.library.Library, profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = library_file_path(profile)
+    let dir = data_dir()
+    let bytes = text_to_bytes(encode_library_text(lib))
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn load_library(profile: str) -> bloodwave.library.Library needs { std.sys.Env, std.sys.Fs } {
+    let path = library_file_path(profile)
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return library_default(profile) }
+    decode_library_bytes(profile, raw)
+}
+
+fn host_persist_library(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let _history_saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    save_library(s.library.clone(), s.profile.clone())
+}
+
+fn host_bump_library(mut s: State) {
+    s.lib_revision += 1
+}
+
+fn host_set_history_paused_only(mut s: State, paused: bool) -> bool {
+    let changed = s.play_history.paused != paused
+    s.play_history.set_paused(paused)
+    if paused {
+        s.library.pause_history()
+    } else {
+        s.library.resume_history()
+    }
+    s.library.history = s.play_history.clone()
+    s.set_save_history = !paused
+    s.home_revision += 1
+    s.lib_revision += 1
+    changed
+}
+
+fn host_remove_history_entry_only(mut s: State, entry_id: u64) -> bool {
+    if !s.play_history.remove_entry(entry_id) {
+        return false
+    }
+    let _removed = s.library.remove_history_entry(entry_id)
+    s.library.history = s.play_history.clone()
+    s.home_revision += 1
+    s.lib_revision += 1
+    true
+}
+
+fn host_remove_history_at_only(mut s: State, index: u64) -> bool {
+    if !s.play_history.remove_at(index) {
+        return false
+    }
+    let _removed = s.library.remove_history_at(index)
+    s.library.history = s.play_history.clone()
+    s.home_revision += 1
+    s.lib_revision += 1
+    true
+}
+
+fn host_clear_history_only(mut s: State) -> bool {
+    if s.play_history.is_empty() {
+        return false
+    }
+    s.play_history.clear()
+    s.library.clear_history()
+    s.library.history = s.play_history.clone()
+    s.home_revision += 1
+    s.lib_revision += 1
+    true
+}
+
+fn host_like_only(mut s: State, track: bloodwave.track.Track) -> bool {
+    let media = bloodwave.media.media_for_track(track.clone())
+    let ok = if s.library.is_liked(media.clone()) {
+        s.library.unlike(media)
+    } else {
+        s.library.like(track)
+    }
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_dislike_only(mut s: State, track: bloodwave.track.Track) -> bool {
+    let media = bloodwave.media.media_for_track(track.clone())
+    let ok = if s.library.is_disliked(media.clone()) {
+        s.library.undislike(media)
+    } else {
+        s.library.dislike(track)
+    }
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_follow_artist_only(mut s: State, artist_id: str, name: str) -> bool {
+    let id = artist_id.trim().clone()
+    let ok = if s.library.is_following_artist(id.clone()) {
+        s.library.unfollow_artist(id)
+    } else {
+        s.library.follow_artist(id, name)
+    }
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_save_album_only(mut s: State, album_id: str, title: str, artist: str) -> bool {
+    let id = album_id.trim().clone()
+    let ok = if s.library.is_album_saved(id.clone()) {
+        s.library.remove_saved_album(id)
+    } else {
+        s.library.save_album(id, title, artist)
+    }
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_path_folder(path: str) -> str {
+    let cut = 0u64
+    let found = false
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 92u8 || b == 47u8 {
+            cut = i
+            found = true
+        }
+    }
+    if found {
+        path[0..cut].clone()
+    } else {
+        ""
+    }
+}
+
+fn host_path_file_name(path: str) -> str {
+    let cut = 0u64
+    let found = false
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 92u8 || b == 47u8 {
+            cut = i + 1u64
+            found = true
+        }
+    }
+    if found && cut < path.len() {
+        path[cut..path.len()].clone()
+    } else {
+        path.clone()
+    }
+}
+
+fn host_device_file_id(path: str) -> str {
+    let token = home_media_token(bloodwave.media.local_media(path.clone()))
+    "df${token}"
+}
+
+fn host_device_file_for_local(path: str, track: bloodwave.track.Track) -> bloodwave.library.DeviceFile {
+    let file = bloodwave.library.DeviceFile.new(
+        host_device_file_id(path.clone()),
+        path.clone(),
+        track.title.clone(),
+        track.artist.clone(),
+        track.album.clone(),
+        track.duration_ms,
+    )
+    file.folder = host_path_folder(path.clone())
+    file
+}
+
+fn host_add_device_only(mut s: State, path: str, track: bloodwave.track.Track) -> bool {
+    let file = host_device_file_for_local(path, track)
+    let ok = s.library.upsert_device_file(file)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_rescan_device_only(mut s: State, scanned: Vec<bloodwave.library.DeviceFile>) -> bloodwave.library.RescanStats {
+    let stats = s.library.rescan_device(scanned)
+    s.lib_revision += 1
+    stats
+}
+
+fn host_rescan_status(stats: bloodwave.library.RescanStats) -> str {
+    "Pindai ulang: ${stats.added} baru, ${stats.updated} diperbarui, ${stats.unchanged} tetap, ${stats.duplicates} duplikat, ${stats.removed} hilang, ${stats.total} total"
+}
+
+fn host_dedupe_device_only(mut s: State) -> u64 {
+    let removed = s.library.dedupe_device()
+    s.lib_revision += 1
+    removed
+}
+
+fn host_item_matches(item: bloodwave.media.CatalogItem, query: str) -> bool {
+    let q = query.trim()
+    if q.is_empty() {
+        return true
+    }
+    text_contains_ci(item.track.title.clone(), q.clone()) || text_contains_ci(item.track.artist.clone(), q.clone()) || text_contains_ci(item.track.album.clone(), q.clone())
+}
+
+fn host_lower_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if byte_lower(a.byte(i)) != byte_lower(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+fn host_compare_text(a: str, b: str) -> i64 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let ca = byte_lower(a.byte(i))
+        let cb = byte_lower(b.byte(i))
+        if ca < cb {
+            return -1
+        }
+        if ca > cb {
+            return 1
+        }
+    }
+    if a.len() < b.len() {
+        -1
+    } else if a.len() > b.len() {
+        1
+    } else {
+        0
+    }
+}
+
+fn host_item_before(a: bloodwave.media.CatalogItem, b: bloodwave.media.CatalogItem, mode: str) -> bool {
+    if mode == "artis" {
+        host_compare_text(a.track.artist.clone(), b.track.artist.clone()) < 0
+    } else if mode == "durasi" {
+        if a.track.duration_ms != b.track.duration_ms {
+            a.track.duration_ms < b.track.duration_ms
+        } else {
+            host_compare_text(a.track.title.clone(), b.track.title.clone()) < 0
+        }
+    } else {
+        host_compare_text(a.track.title.clone(), b.track.title.clone()) < 0
+    }
+}
+
+fn host_sort_library_items(items: Vec<bloodwave.media.CatalogItem>, mode: str) -> Vec<bloodwave.media.CatalogItem> {
+    if mode == "judul" || mode.is_empty() {
+        return items.clone()
+    }
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => {
+                let next: Vec<bloodwave.media.CatalogItem> = []
+                let placed = false
+                for j in 0..out.len() {
+                    match out.get_cloned(j) {
+                        .Some(existing) => {
+                            if !placed && host_item_before(item.clone(), existing.clone(), mode.clone()) {
+                                next.push(item.clone())
+                                placed = true
+                            }
+                            next.push(existing)
+                        }
+                        .None => {}
+                    }
+                }
+                if !placed {
+                    next.push(item)
+                }
+                out = next
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+fn host_filter_items(items: Vec<bloodwave.media.CatalogItem>, query: str, sort_mode: str) -> Vec<bloodwave.media.CatalogItem> {
+    let filtered: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => if host_item_matches(item.clone(), query.clone()) {
+                filtered.push(item)
+            },
+            .None => {}
+        }
+    }
+    host_sort_library_items(filtered, sort_mode)
+}
+
+fn host_history_items(entries: Vec<bloodwave.media.QueueEntry>) -> Vec<bloodwave.media.CatalogItem> {
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..entries.len() {
+        match entries.get_cloned(i) {
+            .Some(entry) => out.push(bloodwave.media.CatalogItem { media: entry.media.clone(), track: entry.track.clone() }),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn host_device_items(files: Vec<bloodwave.library.DeviceFile>) -> Vec<bloodwave.media.CatalogItem> {
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..files.len() {
+        match files.get_cloned(i) {
+            .Some(file) => out.push(bloodwave.media.CatalogItem { media: bloodwave.library.device_media(file.clone()), track: bloodwave.library.device_track(file) }),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn host_download_items(downloads: Vec<bloodwave.library.DownloadItem>) -> Vec<bloodwave.media.CatalogItem> {
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..downloads.len() {
+        match downloads.get_cloned(i) {
+            .Some(item) => out.push(item.item),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn library_page_items(s: State) -> Vec<bloodwave.media.CatalogItem> {
+    let raw: Vec<bloodwave.media.CatalogItem> = []
+    if s.page == Page.Liked {
+        for i in 0..s.library.likes.len() {
+            match s.library.likes.get_cloned(i) {
+                .Some(item) => raw.push(item),
+                .None => {}
+            }
+        }
+    } else if s.page == Page.LocalSongs {
+        raw = host_device_items(s.library.device_files)
+    } else if s.page == Page.Recent {
+        raw = host_history_items(s.play_history.entries)
+    } else if s.page == Page.Library {
+        if s.lib_tab == "Disukai" {
+            for i in 0..s.library.likes.len() {
+                match s.library.likes.get_cloned(i) {
+                    .Some(item) => raw.push(item),
+                    .None => {}
+                }
+            }
+        } else if s.lib_tab == "Unduhan" {
+            raw = host_download_items(s.library.downloads)
+        } else if s.lib_tab == "Perangkat" {
+            raw = host_device_items(s.library.device_files)
+        } else if s.lib_tab == "Unggahan" {
+            for i in 0..s.library.uploaded.len() {
+                match s.library.uploaded.get_cloned(i) {
+                    .Some(item) => raw.push(item),
+                    .None => {}
+                }
+            }
+        } else if s.lib_tab == "Riwayat" {
+            raw = host_history_items(s.play_history.entries)
+        } else if s.lib_tab == "Lagu" || s.lib_tab == "Katalog" {
+            for i in 0..s.library.catalog.len() {
+                match s.library.catalog.get_cloned(i) {
+                    .Some(item) => raw.push(item),
+                    .None => {}
+                }
+            }
+        }
+    }
+    host_filter_items(raw, s.lib_query.clone(), s.lib_sort.clone())
+}
+
+fn library_row_target(s: State, index: u64, media: bloodwave.media.MediaRef) -> RowTarget {
+    RowTarget {
+        list_id: LIBRARY_ITEMS_LIST_ID,
+        revision: s.lib_revision,
+        entry_id: home_media_token(media),
+        index: index,
+    }
+}
+
+fn validate_library_target(s: State, t: RowTarget) -> bool {
+    if t.list_id != LIBRARY_ITEMS_LIST_ID || t.revision != s.lib_revision || t.entry_id == 0u64 {
+        return false
+    }
+    let items = library_page_items(s)
+    if t.index >= items.len() {
+        return false
+    }
+    match items.get_cloned(t.index) {
+        .Some(item) => home_media_token(item.media.clone()) == t.entry_id,
+        .None => false,
+    }
+}
+
+fn resolved_library_track(s: State, t: RowTarget) -> Option<bloodwave.track.Track> {
+    if !validate_library_target(s, t) {
+        return .None
+    }
+    match library_page_items(s).get_cloned(t.index) {
+        .Some(item) => .Some(item.track),
+        .None => .None,
+    }
+}
+
+fn pick_library_row(mut s: State, t: RowTarget) -> bool {
+    if !validate_library_target(s, t) {
+        return false
+    }
+    let items = library_page_items(s)
+    let tracks: Vec<bloodwave.track.Track> = []
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => tracks.push(item.track),
+            .None => {}
+        }
+    }
+    let chosen = match tracks.get_cloned(t.index) {
+        .Some(track) => track,
+        .None => return false,
+    }
+    if !desktop_track_available(chosen) {
+        s.status = "Item perpustakaan tidak tersedia untuk diputar."
+        return false
+    }
+    s.player.play_context(tracks, t.index, "library")
+}
+
+fn host_find_playlist(s: State, id: str) -> Option<bloodwave.playlist.Playlist> {
+    s.library.find_playlist(id)
+}
+
+fn host_current_playlist_id(s: State) -> str {
+    match current_detail_key(s) {
+        .Some(key) => if key.kind == "playlist" && key.media.id != "session-queue" {
+            key.media.id.clone()
+        } else {
+            ""
+        },
+        .None => "",
+    }
+}
+
+fn host_current_playlist(s: State) -> Option<bloodwave.playlist.Playlist> {
+    let id = host_current_playlist_id(s)
+    if id.is_empty() {
+        return .None
+    }
+    s.library.find_playlist(id)
+}
+
+fn host_default_playlist_id(mut s: State) -> str {
+    let actor = library_actor(s)
+    for i in 0..s.library.playlists.len() {
+        match s.library.playlists.get_cloned(i) {
+            .Some(p) => if p.owner == actor && host_lower_eq(p.title.clone(), "Disimpan") {
+                return p.id.clone()
+            },
+            .None => {}
+        }
+    }
+    match s.library.create_owned_playlist(actor, "Disimpan", "", "") {
+        .Some(id) => {
+            s.lib_revision += 1
+            id
+        }
+        .None => "",
+    }
+}
+
+fn host_playlist_copy_title(p: bloodwave.playlist.Playlist) -> str {
+    let prefix = "Salinan "
+    if p.title.len() + prefix.len() <= bloodwave.playlist.PLAYLIST_TITLE_MAX {
+        "${prefix}${p.title}"
+    } else {
+        "Salinan playlist"
+    }
+}
+
+fn host_playlist_saved_title(p: bloodwave.playlist.Playlist) -> str {
+    let prefix = "Disimpan: "
+    if p.title.len() + prefix.len() <= bloodwave.playlist.PLAYLIST_TITLE_MAX {
+        "${prefix}${p.title}"
+    } else {
+        "Playlist tersimpan"
+    }
+}
+
+fn host_create_playlist_only(mut s: State, title: str, description: str, cover: str) -> Option<str> {
+    let actor = library_actor(s)
+    let chosen_title = if title.trim().is_empty() { "Playlist baru" } else { title.clone() }
+    match s.library.create_owned_playlist(actor, chosen_title, description, cover) {
+        .Some(id) => {
+            s.lib_revision += 1
+            .Some(id)
+        }
+        .None => .None,
+    }
+}
+
+fn host_rename_playlist_only(mut s: State, id: str, title: str) -> bool {
+    let actor = library_actor(s)
+    let ok = s.library.rename_playlist(actor, id, title)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_set_playlist_description_only(mut s: State, id: str, description: str) -> bool {
+    let actor = library_actor(s)
+    let ok = s.library.set_playlist_description(actor, id, description)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_set_playlist_cover_only(mut s: State, id: str, cover: str) -> bool {
+    let actor = library_actor(s)
+    let ok = s.library.set_playlist_cover(actor, id, cover)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_set_playlist_visibility_only(mut s: State, id: str, label: str) -> bool {
+    let actor = library_actor(s)
+    let ok = s.library.set_playlist_visibility(actor, id, label)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_duplicate_playlist_only(mut s: State, source_id: str) -> Option<str> {
+    let actor = library_actor(s)
+    let source = match s.library.find_playlist(source_id.clone()) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if source.owner != actor {
+        return .None
+    }
+    let new_id = s.library.next_playlist_id()
+    let new_title = host_playlist_copy_title(source)
+    if s.library.duplicate_playlist(actor, source_id, new_id.clone(), new_title) {
+        s.lib_revision += 1
+        .Some(new_id)
+    } else {
+        .None
+    }
+}
+
+fn host_save_other_playlist_only(mut s: State, source_id: str) -> Option<str> {
+    let actor = library_actor(s)
+    let source = match s.library.find_playlist(source_id.clone()) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if source.owner == actor {
+        return .None
+    }
+    let new_id = s.library.next_playlist_id()
+    let new_title = host_playlist_saved_title(source)
+    if s.library.save_playlist(actor, source_id, new_id.clone(), new_title, true) {
+        s.lib_revision += 1
+        .Some(new_id)
+    } else {
+        .None
+    }
+}
+
+fn host_request_delete_playlist_only(mut s: State, id: str) -> bool {
+    let actor = library_actor(s)
+    let ok = s.library.request_delete_playlist(actor, id)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_cancel_delete_playlist_only(mut s: State) -> bool {
+    let ok = s.library.cancel_delete_playlist()
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_confirm_delete_playlist_only(mut s: State) -> bool {
+    let id = s.library.pending_delete_id()
+    let current = host_current_playlist_id(s)
+    let ok = s.library.confirm_delete_playlist()
+    if ok {
+        if !id.is_empty() && id == current {
+            s.detail = .None
+            s.page = Page.Playlist
+            s.menu_target = .None
+        }
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_add_results_to_playlist_only(mut s: State, id: str, skip_duplicates: bool) -> u64 {
+    let actor = library_actor(s)
+    let items: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..s.search_results.len() {
+        match s.search_results.get_cloned(i) {
+            .Some(track) => {
+                let media = bloodwave.media.media_for_track(track.clone())
+                if bloodwave.playlist.media_valid(media.clone()) {
+                    items.push(bloodwave.media.CatalogItem { media: media, track: track.clone() })
+                }
+            }
+            .None => {}
+        }
+    }
+    let added = s.library.add_playlist_catalog_items(actor, id, items, skip_duplicates)
+    if added > 0 {
+        s.lib_revision += 1
+    }
+    added
+}
+
+fn host_add_queue_to_playlist_only(mut s: State, id: str, skip_duplicates: bool) -> u64 {
+    let actor = library_actor(s)
+    let added = s.library.add_playlist_queue_entries(actor, id, s.player.entries.clone(), skip_duplicates)
+    if added > 0 {
+        s.lib_revision += 1
+    }
+    added
+}
+
+fn host_current_album_tracks(s: State) -> Vec<bloodwave.track.Track> {
+    match current_detail_key(s) {
+        .Some(key) => if key.kind == "album" {
+            return detail_tracks(s, key)
+        },
+        .None => {}
+    }
+    let current = match s.player.current() {
+        .Some(track) => track,
+        .None => return [],
+    }
+    let album = current.album.clone()
+    if album.trim().is_empty() {
+        return []
+    }
+    let out: Vec<bloodwave.track.Track> = []
+    for i in 0..s.player.entries.len() {
+        match s.player.entries.get_cloned(i) {
+            .Some(entry) => if entry.track.album == album {
+                out.push(entry.track)
+            },
+            .None => {}
+        }
+    }
+    out
+}
+
+fn host_add_album_to_playlist_only(mut s: State, id: str, skip_duplicates: bool) -> u64 {
+    let actor = library_actor(s)
+    let tracks = host_current_album_tracks(s)
+    let added = s.library.add_playlist_album_tracks(actor, id, tracks, skip_duplicates)
+    if added > 0 {
+        s.lib_revision += 1
+    }
+    added
+}
+
+fn host_add_track_to_playlist_only(mut s: State, id: str, track: bloodwave.track.Track) -> bool {
+    let actor = library_actor(s)
+    let p = match s.library.find_playlist(id.clone()) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_add_items(actor.clone()) {
+        return false
+    }
+    let media = bloodwave.media.media_for_track(track.clone())
+    if p.contains_media(media.clone()) {
+        return false
+    }
+    let added = s.library.add_playlist_catalog_items(actor, id, [bloodwave.media.CatalogItem { media: media, track: track.clone() }], true)
+    if added > 0 {
+        s.lib_revision += 1
+        true
+    } else {
+        false
+    }
+}
+
+fn host_remove_playlist_occurrence_only(mut s: State, id: str, occurrence_id: u64) -> bool {
+    let actor = library_actor(s)
+    let ok = s.library.remove_playlist_occurrence(actor, id, occurrence_id)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_remove_playlist_occurrences_only(mut s: State, id: str, occurrence_ids: Vec<u64>) -> u64 {
+    let actor = library_actor(s)
+    let removed = s.library.remove_playlist_occurrences(actor, id, occurrence_ids)
+    if removed > 0 {
+        s.lib_revision += 1
+    }
+    removed
+}
+
+fn host_move_playlist_occurrence_only(mut s: State, id: str, occurrence_id: u64, new_index: u64) -> bool {
+    let actor = library_actor(s)
+    let ok = s.library.move_playlist_occurrence(actor, id, occurrence_id, new_index)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_sort_playlist_only(mut s: State, id: str, mode_label: str) -> bool {
+    let actor = library_actor(s)
+    let mode = bloodwave.playlist.sort_from_label(mode_label)
+    let ok = s.library.sort_playlist(actor, id, mode)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_dedupe_playlist_only(mut s: State, id: str) -> u64 {
+    let actor = library_actor(s)
+    let removed = s.library.dedupe_playlist(actor, id)
+    if removed > 0 {
+        s.lib_revision += 1
+    }
+    removed
+}
+
+fn host_export_playlist_only(s: State, id: str) -> Option<str> {
+    s.library.export_playlist_text(id)
+}
+
+fn host_import_playlist_text_only(mut s: State, id: str, text: str) -> u64 {
+    let actor = library_actor(s)
+    let added = s.library.import_playlist(actor, id, text)
+    if added > 0 {
+        s.lib_revision += 1
+    }
+    added
+}
+
+fn host_import_playlist_new_only(mut s: State, text: str) -> Option<str> {
+    let actor = library_actor(s)
+    let export = match bloodwave.playlist.decode_export(text.clone()) {
+        .Some(e) => e,
+        .None => return .None,
+    }
+    let new_id = s.library.next_playlist_id()
+    if s.library.import_playlist_as_new(actor, new_id.clone(), export.title.clone(), text) {
+        s.lib_revision += 1
+        .Some(new_id)
+    } else {
+        .None
+    }
+}
+
+fn host_share_playlist_only(s: State, id: str) -> Option<str> {
+    let actor = library_actor(s)
+    s.library.share_playlist(actor, id, false)
+}
+
+fn host_playlist_share_text(s: State, id: str) -> str {
+    match host_share_playlist_only(s, id) {
+        .Some(text) => text,
+        .None => "",
+    }
+}
+
+fn host_ephemeral_queue_playlist(s: State) -> bloodwave.playlist.Playlist {
+    let actor = library_actor(s)
+    let p = bloodwave.playlist.Playlist.new("session-queue", "Antrean sesi", actor)
+    let added = p.add_queue_entries(s.player.entries.clone(), false)
+    let _n = added
+    p
+}
+
+fn host_add_selected_track_to_playlist_only(mut s: State, track: bloodwave.track.Track) -> bool {
+    let current = host_current_playlist_id(s)
+    let target = if !current.is_empty() {
+        match host_find_playlist(s, current.clone()) {
+            .Some(p) => if p.can_add_items(library_actor(s)) { current.clone() } else { host_default_playlist_id(mut s) },
+            .None => host_default_playlist_id(mut s),
+        }
+    } else {
+        host_default_playlist_id(mut s)
+    }
+    if target.is_empty() {
+        return false
+    }
+    host_add_track_to_playlist_only(mut s, target, track)
+}
+
+fn host_add_download_only(mut s: State, track: bloodwave.track.Track) -> bool {
+    if track.video_id.is_empty() {
+        return false
+    }
+    let item = bloodwave.media.CatalogItem { media: bloodwave.media.youtube_media(track.video_id.clone()), track: track.clone() }
+    let ok = s.library.add_download(item, "queued", 0)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_remove_download_at_only(mut s: State, index: u64) -> bool {
+    let media = match s.library.downloads.get_cloned(index) {
+        .Some(d) => d.item.media,
+        .None => return false,
+    }
+    let ok = s.library.remove_download(media)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_remove_device_at_only(mut s: State, index: u64) -> bool {
+    let file_id = match s.library.device_files.get_cloned(index) {
+        .Some(f) => f.file_id.clone(),
+        .None => return false,
+    }
+    let ok = s.library.remove_device_file(file_id)
+    if ok {
+        s.lib_revision += 1
+    }
+    ok
+}
+
+fn host_clear_catalog_only(mut s: State) -> u64 {
+    let n = s.library.catalog.len()
+    s.library.catalog = []
+    if n > 0 {
+        s.lib_revision += 1
+    }
+    n
+}
+
+fn host_clear_likes_only(mut s: State) -> u64 {
+    let n = s.library.likes.len()
+    s.library.likes = []
+    if n > 0 {
+        s.lib_revision += 1
+    }
+    n
+}
+
+
+fn host_parse_after(cmd: str, prefix_len: u64) -> str {
+    if cmd.len() <= prefix_len {
+        ""
+    } else {
+        cmd[prefix_len..cmd.len()].clone()
+    }
+}
+
+fn host_selected_contains(ids: Vec<u64>, wanted: u64) -> bool {
+    for i in 0..ids.len() {
+        match ids.get_cloned(i) {
+            .Some(x) => if x == wanted {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn host_toggle_selected(mut s: State, occurrence_id: u64) -> bool {
+    let out: Vec<u64> = []
+    let found = false
+    for i in 0..s.lib_selected.len() {
+        match s.lib_selected.get_cloned(i) {
+            .Some(x) => if x == occurrence_id {
+                found = true
+            } else {
+                out.push(x)
+            },
+            .None => {}
+        }
+    }
+    if !found {
+        out.push(occurrence_id)
+    }
+    s.lib_selected = out
+    true
+}
+
+fn host_first_selected(s: State) -> u64 {
+    match s.lib_selected.get_cloned(0) {
+        .Some(x) => x,
+        .None => 0u64,
+    }
+}
+
+fn host_select_all_current_playlist(mut s: State) {
+    let p = match host_current_playlist(s) {
+        .Some(found) => found,
+        .None => return,
+    }
+    let ids: Vec<u64> = []
+    for i in 0..p.items.len() {
+        match p.items.get_cloned(i) {
+            .Some(item) => ids.push(item.occurrence_id),
+            .None => {}
+        }
+    }
+    s.lib_selected = ids
+}
+
+fn host_detail_save_only(mut s: State) -> bool {
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => {
+            s.status = "Simpan gagal: tidak ada halaman aktif."
+            return false
+        }
+    }
+    if key.kind == "playlist" {
+        if key.media.id == "session-queue" {
+            match host_create_playlist_only(mut s, "Antrean sesi", "", "") {
+                .Some(id) => {
+                    let _added = host_add_queue_to_playlist_only(mut s, id, false)
+                    s.status = "Simpan: antrean disimpan sebagai playlist."
+                    true
+                }
+                .None => {
+                    s.status = "Simpan gagal."
+                    false
+                }
+            }
+        } else {
+            let actor = library_actor(s)
+            let p = match s.library.find_playlist(key.media.id.clone()) {
+                .Some(found) => found,
+                .None => {
+                    s.status = "Simpan: playlist tidak ditemukan."
+                    return false
+                }
+            }
+            if p.owner == actor {
+                s.status = "Simpan: playlist sudah ada di pustakamu."
+                true
+            } else {
+                match host_save_other_playlist_only(mut s, key.media.id.clone()) {
+                    .Some(id) => {
+                        let _opened = open_detail(mut s, bloodwave.home.DetailKey.playlist(id))
+                        s.status = "Simpan: playlist disalin ke pustakamu."
+                        true
+                    }
+                    .None => {
+                        s.status = "Simpan gagal."
+                        false
+                    }
+                }
+            }
+        }
+    } else if key.kind == "album" {
+        let data = album_detail_data(s, key.clone())
+        let ok = host_save_album_only(mut s, key.media.id.clone(), data.title.clone(), data.artist.clone())
+        s.status = if ok { "Simpan: album diperbarui." } else { "Simpan gagal." }
+        ok
+    } else if key.kind == "artist" {
+        let data = artist_detail_data(s, key.clone())
+        let ok = host_follow_artist_only(mut s, key.media.id.clone(), data.name.clone())
+        s.status = if ok { "Simpan: artis diperbarui." } else { "Simpan gagal." }
+        ok
+    } else {
+        let track = match track_detail_data(s, key.clone()) {
+            .Some(t) => t,
+            .None => {
+                s.status = "Simpan: lagu tidak ditemukan."
+                return false
+            }
+        }
+        let ok = host_add_selected_track_to_playlist_only(mut s, track)
+        s.status = if ok { "Simpan: lagu ditambahkan ke playlist." } else { "Simpan: lagu sudah ada atau gagal disimpan." }
+        ok
+    }
+}
+
+fn host_ephemeral_playlist_for_tracks(s: State, title: str, tracks: Vec<bloodwave.track.Track>) -> bloodwave.playlist.Playlist {
+    let actor = library_actor(s)
+    let p = bloodwave.playlist.Playlist.new("share-preview", title, actor)
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(track) => {
+                let _added = p.add_track(track)
+            }
+            .None => {}
+        }
+    }
+    p
+}
+
+fn host_detail_share_only(mut s: State) -> bool {
+    let key = match current_detail_key(s) {
+        .Some(k) => k,
+        .None => {
+            s.status = "Bagikan gagal: tidak ada halaman aktif."
+            return false
+        }
+    }
+    if key.kind == "playlist" {
+        if key.media.id == "session-queue" {
+            let p = host_ephemeral_queue_playlist(s)
+            s.lib_share_text = p.share_text()
+            s.status = "Bagikan: teks aman siap."
+            return true
+        }
+        match host_share_playlist_only(s, key.media.id.clone()) {
+            .Some(text) => {
+                s.lib_share_text = text
+                s.status = "Bagikan: teks aman siap."
+                true
+            }
+            .None => {
+                s.status = "Bagikan tidak diizinkan."
+                false
+            }
+        }
+    } else if key.kind == "artist" || key.kind == "album" {
+        let title = detail_title(s, key.clone())
+        let tracks = detail_playable_tracks(s, key.clone())
+        let p = host_ephemeral_playlist_for_tracks(s, title, tracks)
+        s.lib_share_text = p.share_text()
+        s.status = "Bagikan: teks aman siap."
+        true
+    } else {
+        let track = match track_detail_data(s, key.clone()) {
+            .Some(t) => t,
+            .None => {
+                s.status = "Bagikan: lagu tidak ditemukan."
+                return false
+            }
+        }
+        let p = host_ephemeral_playlist_for_tracks(s, track.title.clone(), [track])
+        s.lib_share_text = p.share_text()
+        s.status = "Bagikan: teks aman siap."
+        true
+    }
+}
+
+fn handle_library_command(mut s: State, cmd: str) -> Option<bool> needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
+    if !cmd.starts_with("__lib:") {
+        return .None
+    }
+    let rest = host_parse_after(cmd, 6)
+    if rest == "sort" {
+        if s.lib_sort == "judul" {
+            s.lib_sort = "artis"
+        } else if s.lib_sort == "artis" {
+            s.lib_sort = "durasi"
+        } else {
+            s.lib_sort = "judul"
+        }
+        s.lib_revision += 1
+        s.lib_status = "Urutan: ${s.lib_sort}"
+        .Some(true)
+    } else if rest == "pause" {
+        let _changed = host_set_history_paused_only(mut s, !s.play_history.paused)
+        let _saved = host_persist_library(mut s)
+        s.lib_status = if s.play_history.paused { "Perekaman riwayat dijeda" } else { "Perekaman riwayat aktif" }
+        .Some(true)
+    } else if rest == "clear_history" {
+        if host_clear_history_only(mut s) {
+            let _saved = host_persist_library(mut s)
+            s.lib_status = "Semua riwayat dihapus"
+        } else {
+            s.lib_status = "Riwayat sudah kosong"
+        }
+        .Some(true)
+    } else if rest.starts_with("remove_history:") {
+        let id = bloodwave.track.parse_u64_or(host_parse_after(rest, 15), 0u64)
+        if host_remove_history_entry_only(mut s, id) {
+            let _saved = host_persist_library(mut s)
+            s.lib_status = "Riwayat dihapus"
+        }
+        .Some(true)
+    } else if rest == "rescan" {
+        let scanned: Vec<bloodwave.library.DeviceFile> = []
+        for i in 0..s.library.device_files.len() {
+            match s.library.device_files.get_cloned(i) {
+                .Some(old) => {
+                    let source = try { bloodwave.audiofile.load_source(old.path.clone())? } catch { e => .None }
+                    match source {
+                        .Some(pcm) => {
+                            let track = local_track(old.path.clone(), pcm)
+                            let fresh = host_device_file_for_local(old.path.clone(), track)
+                            scanned.push(fresh)
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        let stats = host_rescan_device_only(mut s, scanned)
+        s.lib_status = host_rescan_status(stats)
+        let _saved = host_persist_library(mut s)
+        .Some(true)
+    } else if rest == "dedupe" {
+        let removed = host_dedupe_device_only(mut s)
+        s.lib_status = "Duplikat dihapus: ${removed}"
+        let _saved = host_persist_library(mut s)
+        .Some(true)
+    } else if rest.starts_with("remove_device:") {
+        let index = bloodwave.track.parse_u64_or(host_parse_after(rest, 14), std.u64.MAX)
+        if host_remove_device_at_only(mut s, index) {
+            s.lib_status = "File perangkat dihapus dari indeks"
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(true)
+    } else if rest.starts_with("remove_download:") {
+        let index = bloodwave.track.parse_u64_or(host_parse_after(rest, 16), std.u64.MAX)
+        if host_remove_download_at_only(mut s, index) {
+            s.lib_status = "Unduhan dihapus"
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(true)
+    } else if rest == "clear_likes" {
+        let n = host_clear_likes_only(mut s)
+        let _saved = host_persist_library(mut s)
+        s.lib_status = "Lagu disukai dihapus: ${n}"
+        .Some(true)
+    } else if rest == "clear_catalog" {
+        let n = host_clear_catalog_only(mut s)
+        let _saved = host_persist_library(mut s)
+        s.lib_status = "Katalog dikosongkan: ${n}"
+        .Some(true)
+    } else if rest == "bulk_dislike_likes" {
+        let tracks: Vec<bloodwave.track.Track> = []
+        for i in 0..s.library.likes.len() {
+            match s.library.likes.get_cloned(i) {
+                .Some(item) => tracks.push(item.track),
+                .None => {}
+            }
+        }
+        let n = tracks.len()
+        for i in 0..tracks.len() {
+            match tracks.get_cloned(i) {
+                .Some(track) => {
+                    let _ok = host_dislike_only(mut s, track)
+                }
+                .None => {}
+            }
+        }
+        let _saved = host_persist_library(mut s)
+        s.lib_status = "Tidak suka untuk ${n} lagu disimpan"
+        .Some(true)
+    } else if rest == "bulk_like_results" {
+        let results = s.search_results.clone()
+        let n = results.len()
+        for i in 0..results.len() {
+            match results.get_cloned(i) {
+                .Some(track) => {
+                    let _ok = host_like_only(mut s, track)
+                }
+                .None => {}
+            }
+        }
+        let _saved = host_persist_library(mut s)
+        s.lib_status = "Suka untuk ${n} hasil disimpan"
+        .Some(true)
+    } else if rest == "bulk_save_results" {
+        let id = host_default_playlist_id(mut s)
+        let added = if id.is_empty() { 0u64 } else { host_add_results_to_playlist_only(mut s, id, true) }
+        let _saved = host_persist_library(mut s)
+        s.lib_status = "Hasil disimpan ke playlist: ${added}"
+        .Some(true)
+    } else if rest == "follow_artist" {
+        let key = match current_detail_key(s) {
+            .Some(k) => k,
+            .None => return .Some(false),
+        }
+        if key.kind != "artist" {
+            return .Some(false)
+        }
+        let name = detail_title(s, key.clone())
+        let ok = host_follow_artist_only(mut s, key.media.id.clone(), name)
+        if ok {
+            let _saved = host_persist_library(mut s)
+            s.lib_status = "Status artis diikuti diperbarui"
+        }
+        .Some(ok)
+    } else if rest == "save_album" {
+        let key = match current_detail_key(s) {
+            .Some(k) => k,
+            .None => return .Some(false),
+        }
+        if key.kind != "album" {
+            return .Some(false)
+        }
+        let data = album_detail_data(s, key.clone())
+        let ok = host_save_album_only(mut s, key.media.id.clone(), data.title.clone(), data.artist.clone())
+        if ok {
+            let _saved = host_persist_library(mut s)
+            s.lib_status = "Album tersimpan diperbarui"
+        }
+        .Some(ok)
+    } else if rest == "menu_like" || rest == "menu_dislike" || rest == "menu_save_playlist" || rest == "menu_download" || rest == "menu_upload" {
+        let target = match s.menu_target {
+            .Some(t) => t,
+            .None => return .Some(false),
+        }
+        let track = match resolved_track(s, target) {
+            .Some(t) => t,
+            .None => {
+                s.menu_target = .None
+                return .Some(false)
+            }
+        }
+        if rest == "menu_like" {
+            if host_like_only(mut s, track) {
+                let _saved = host_persist_library(mut s)
+                s.lib_status = "Status suka diperbarui"
+            }
+        } else if rest == "menu_dislike" {
+            if host_dislike_only(mut s, track) {
+                let _saved = host_persist_library(mut s)
+                s.lib_status = "Status tidak suka diperbarui"
+            }
+        } else if rest == "menu_save_playlist" {
+            if host_add_selected_track_to_playlist_only(mut s, track) {
+                let _saved = host_persist_library(mut s)
+                s.lib_status = "Lagu disimpan ke playlist"
+            } else {
+                s.lib_status = "Lagu sudah ada di playlist atau gagal disimpan"
+            }
+        } else if rest == "menu_download" {
+            if host_add_download_only(mut s, track) {
+                let _saved = host_persist_library(mut s)
+                s.lib_status = "Lagu masuk antrean unduhan"
+            } else {
+                s.lib_status = "Unduhan tidak tersedia untuk item ini"
+            }
+        } else {
+            if !track.video_id.is_empty() && s.library.add_uploaded_track(track) {
+                s.lib_revision += 1
+                let _saved = host_persist_library(mut s)
+                s.lib_status = "Lagu ditambahkan ke unggahan"
+            }
+        }
+        s.menu_target = .None
+        .Some(true)
+    } else if rest.starts_with("remove_album:") {
+        let index = bloodwave.track.parse_u64_or(host_parse_after(rest, 13), std.u64.MAX)
+        match s.library.saved_albums.get_cloned(index) {
+            .Some(album) => {
+                if s.library.remove_saved_album(album.album_id) {
+                    s.lib_revision += 1
+                    let _saved = host_persist_library(mut s)
+                    s.lib_status = "Album dihapus dari pustaka"
+                }
+            }
+            .None => {}
+        }
+        .Some(true)
+    } else if rest.starts_with("remove_artist:") {
+        let index = bloodwave.track.parse_u64_or(host_parse_after(rest, 14), std.u64.MAX)
+        match s.library.followed_artists.get_cloned(index) {
+            .Some(artist) => {
+                if s.library.unfollow_artist(artist.artist_id) {
+                    s.lib_revision += 1
+                    let _saved = host_persist_library(mut s)
+                    s.lib_status = "Artis berhenti diikuti"
+                }
+            }
+            .None => {}
+        }
+        .Some(true)
+    } else if rest.starts_with("remove_podcast:") {
+        let index = bloodwave.track.parse_u64_or(host_parse_after(rest, 15), std.u64.MAX)
+        match s.library.podcasts.get_cloned(index) {
+            .Some(podcast) => {
+                if s.library.unfollow_podcast(podcast.podcast_id) {
+                    s.lib_revision += 1
+                    let _saved = host_persist_library(mut s)
+                    s.lib_status = "Podcast berhenti diikuti"
+                }
+            }
+            .None => {}
+        }
+        .Some(true)
+    } else if rest == "clear_downloads" {
+        let media_list: Vec<bloodwave.media.MediaRef> = []
+        for i in 0..s.library.downloads.len() {
+            match s.library.downloads.get_cloned(i) {
+                .Some(d) => media_list.push(d.item.media),
+                .None => {}
+            }
+        }
+        let removed = 0u64
+        for i in 0..media_list.len() {
+            match media_list.get_cloned(i) {
+                .Some(media) => if s.library.remove_download(media) {
+                    removed += 1
+                },
+                .None => {}
+            }
+        }
+        if removed > 0 {
+            s.lib_revision += 1
+            let _saved = host_persist_library(mut s)
+        }
+        s.lib_status = "Unduhan dihapus: ${removed}"
+        .Some(true)
+    } else if rest == "refresh" {
+        s.lib_revision += 1
+        s.lib_status = "Pustaka dimuat ulang"
+        .Some(true)
+    } else {
+        s.lib_tab = rest
+        s.lib_query = ""
+        s.lib_revision += 1
+        s.menu_target = .None
+        .Some(true)
+    }
+}
+
+fn handle_playlist_command(mut s: State, cmd: str) -> Option<bool> needs { std.sys.Env, std.sys.Fs } {
+    if !cmd.starts_with("__pl:") {
+        return .None
+    }
+    let rest = host_parse_after(cmd, 5)
+    let id = host_current_playlist_id(s)
+    if rest == "new" {
+        let title = if s.lib_input.trim().is_empty() { "Playlist baru" } else { s.lib_input.trim().clone() }
+        match host_create_playlist_only(mut s, title, "", "") {
+            .Some(new_id) => {
+                let _opened = open_detail(mut s, bloodwave.home.DetailKey.playlist(new_id))
+                s.lib_input = ""
+                s.lib_selected = []
+                s.lib_status = "Playlist dibuat"
+                s.status = "Playlist dibuat"
+                let _saved = host_persist_library(mut s)
+                .Some(true)
+            }
+            .None => {
+                s.status = "Playlist gagal dibuat"
+                .Some(false)
+            }
+        }
+    } else if rest == "import_new" {
+        match host_import_playlist_new_only(mut s, s.lib_input.clone()) {
+            .Some(new_id) => {
+                let _opened = open_detail(mut s, bloodwave.home.DetailKey.playlist(new_id))
+                s.lib_input = ""
+                s.lib_status = "Playlist impor dibuat"
+                let _saved = host_persist_library(mut s)
+                .Some(true)
+            }
+            .None => {
+                s.status = "Impor playlist gagal"
+                .Some(false)
+            }
+        }
+    } else if rest == "export" {
+        if id.is_empty() {
+            return .Some(false)
+        }
+        match host_export_playlist_only(s, id) {
+            .Some(text) => {
+                s.lib_export_text = text
+                s.lib_status = "Referensi playlist diekspor"
+                .Some(true)
+            }
+            .None => {
+                s.lib_status = "Ekspor gagal"
+                .Some(false)
+            }
+        }
+    } else if rest == "fill_import" {
+        s.lib_input = s.lib_export_text.clone()
+        .Some(true)
+    } else if rest == "share" {
+        if id.is_empty() {
+            return .Some(false)
+        }
+        match host_share_playlist_only(s, id) {
+            .Some(text) => {
+                s.lib_share_text = text
+                s.status = "Bagikan: teks aman siap."
+                .Some(true)
+            }
+            .None => {
+                s.status = "Bagikan tidak diizinkan."
+                .Some(false)
+            }
+        }
+    } else if id.is_empty() {
+        s.status = "Pilih playlist terlebih dahulu."
+        .Some(false)
+    } else if rest == "rename" {
+        let ok = host_rename_playlist_only(mut s, id, s.lib_input.clone())
+        s.lib_status = if ok { "Nama playlist diperbarui" } else { "Nama playlist tidak valid" }
+        if ok {
+            s.lib_input = ""
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "description" {
+        let ok = host_set_playlist_description_only(mut s, id, s.lib_input.clone())
+        s.lib_status = if ok { "Deskripsi playlist diperbarui" } else { "Deskripsi tidak valid" }
+        if ok {
+            s.lib_input = ""
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "cover" {
+        let ok = host_set_playlist_cover_only(mut s, id, s.lib_input.clone())
+        s.lib_status = if ok { "Sampul playlist diperbarui" } else { "Sampul tidak valid" }
+        if ok {
+            s.lib_input = ""
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "load_title" || rest == "load_desc" || rest == "load_cover" {
+        match host_find_playlist(s, id.clone()) {
+            .Some(p) => {
+                if rest == "load_title" {
+                    s.lib_input = p.title.clone()
+                } else if rest == "load_desc" {
+                    s.lib_input = p.description.clone()
+                } else {
+                    s.lib_input = p.cover.clone()
+                }
+            }
+            .None => {}
+        }
+        .Some(true)
+    } else if rest.starts_with("visibility:") {
+        let label = host_parse_after(rest, 11)
+        let ok = host_set_playlist_visibility_only(mut s, id, label)
+        s.lib_status = if ok { "Visibilitas playlist diperbarui" } else { "Visibilitas ditolak" }
+        if ok {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "duplicate" {
+        match host_duplicate_playlist_only(mut s, id) {
+            .Some(new_id) => {
+                let _opened = open_detail(mut s, bloodwave.home.DetailKey.playlist(new_id))
+                s.lib_status = "Playlist digandakan"
+                let _saved = host_persist_library(mut s)
+                .Some(true)
+            }
+            .None => {
+                s.lib_status = "Gandakan hanya untuk playlist milikmu"
+                .Some(false)
+            }
+        }
+    } else if rest == "save_other" {
+        match host_save_other_playlist_only(mut s, id) {
+            .Some(new_id) => {
+                let _opened = open_detail(mut s, bloodwave.home.DetailKey.playlist(new_id))
+                s.lib_status = "Playlist disimpan ke pustaka"
+                let _saved = host_persist_library(mut s)
+                .Some(true)
+            }
+            .None => {
+                s.lib_status = "Simpan playlist lain gagal"
+                .Some(false)
+            }
+        }
+    } else if rest == "delete_request" {
+        let ok = host_request_delete_playlist_only(mut s, id)
+        s.lib_status = if ok { "Konfirmasi hapus playlist" } else { "Hapus ditolak" }
+        if ok {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "delete_cancel" {
+        let ok = host_cancel_delete_playlist_only(mut s)
+        s.lib_status = if ok { "Hapus playlist dibatalkan" } else { "Tidak ada hapus tertunda" }
+        if ok {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "delete_confirm" {
+        let ok = host_confirm_delete_playlist_only(mut s)
+        s.lib_status = if ok { "Playlist dihapus" } else { "Playlist tidak dapat dihapus" }
+        if ok {
+            s.lib_selected = []
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "add_results" {
+        let added = host_add_results_to_playlist_only(mut s, id, true)
+        s.lib_status = "Hasil ditambahkan ke playlist: ${added}"
+        if added > 0 {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(added > 0)
+    } else if rest == "add_queue" {
+        let added = host_add_queue_to_playlist_only(mut s, id, true)
+        s.lib_status = "Antrean ditambahkan ke playlist: ${added}"
+        if added > 0 {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(added > 0)
+    } else if rest == "add_album" {
+        let added = host_add_album_to_playlist_only(mut s, id, true)
+        s.lib_status = "Album ditambahkan ke playlist: ${added}"
+        if added > 0 {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(added > 0)
+    } else if rest.starts_with("select:") {
+        let occ = bloodwave.track.parse_u64_or(host_parse_after(rest, 7), 0u64)
+        if occ > 0u64 {
+            let _ok = host_toggle_selected(mut s, occ)
+        }
+        .Some(true)
+    } else if rest == "select_all" {
+        host_select_all_current_playlist(mut s)
+        .Some(true)
+    } else if rest == "select_clear" {
+        s.lib_selected = []
+        .Some(true)
+    } else if rest == "remove_selected" {
+        let removed = host_remove_playlist_occurrences_only(mut s, id, s.lib_selected.clone())
+        s.lib_selected = []
+        s.lib_status = "Item playlist dihapus: ${removed}"
+        if removed > 0 {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(removed > 0)
+    } else if rest == "move_up" || rest == "move_down" {
+        let occ = host_first_selected(s)
+        let p = match host_find_playlist(s, id.clone()) {
+            .Some(found) => found,
+            .None => return .Some(false),
+        }
+        let idx = match p.find_occurrence_index(occ) {
+            .Some(i) => i,
+            .None => return .Some(false),
+        }
+        let target = if rest == "move_up" && idx > 0u64 {
+            idx - 1u64
+        } else if rest == "move_down" && idx + 1u64 < p.items.len() {
+            idx + 1u64
+        } else {
+            idx
+        }
+        if target == idx {
+            return .Some(false)
+        }
+        let ok = host_move_playlist_occurrence_only(mut s, id, occ, target)
+        if ok {
+            s.lib_status = "Urutan playlist diperbarui"
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest.starts_with("sort:") {
+        let label = host_parse_after(rest, 5)
+        let ok = host_sort_playlist_only(mut s, id, label)
+        s.lib_status = if ok { "Playlist diurutkan: ${label}" } else { "Urutan playlist gagal" }
+        if ok {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else if rest == "dedupe" {
+        let removed = host_dedupe_playlist_only(mut s, id)
+        s.lib_status = "Duplikat playlist dihapus: ${removed}"
+        if removed > 0 {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(true)
+    } else if rest == "import" {
+        let added = host_import_playlist_text_only(mut s, id, s.lib_input.clone())
+        s.lib_status = "Referensi diimpor: ${added}"
+        if added > 0 {
+            s.lib_input = ""
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(added > 0)
+    } else if rest == "add_collab" || rest == "add_reader" || rest == "remove_collab" || rest == "remove_reader" {
+        let user = s.lib_input.trim().clone()
+        let actor = library_actor(s)
+        let ok = if rest == "add_collab" {
+            s.library.add_playlist_collaborator(actor, id, user)
+        } else if rest == "add_reader" {
+            s.library.add_playlist_reader(actor, id, user)
+        } else if rest == "remove_collab" {
+            s.library.remove_playlist_collaborator(actor, id, user)
+        } else {
+            s.library.remove_playlist_reader(actor, id, user)
+        }
+        s.lib_status = if ok { "Peran playlist diperbarui" } else { "Peran playlist ditolak" }
+        if ok {
+            s.lib_input = ""
+            s.lib_revision += 1
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
+    } else {
+        .Some(false)
+    }
+}
+
+
+fn host_find_device_for_media(s: State, media: bloodwave.media.MediaRef) -> Option<bloodwave.library.DeviceFile> {
+    let wanted = bloodwave.media.media_key(media)
+    for i in 0..s.library.device_files.len() {
+        match s.library.device_files.get_cloned(i) {
+            .Some(file) => if bloodwave.media.media_key(bloodwave.library.device_media(file.clone())) == wanted {
+                return .Some(file)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn host_find_download_for_media(s: State, media: bloodwave.media.MediaRef) -> Option<bloodwave.library.DownloadItem> {
+    let wanted = bloodwave.media.media_key(media)
+    for i in 0..s.library.downloads.len() {
+        match s.library.downloads.get_cloned(i) {
+            .Some(item) => if bloodwave.media.media_key(item.item.media.clone()) == wanted {
+                return .Some(item)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn host_history_entry_id_for_media(s: State, media: bloodwave.media.MediaRef) -> u64 {
+    let wanted = bloodwave.media.media_key(media)
+    for i in 0..s.play_history.entries.len() {
+        match s.play_history.entries.get_cloned(i) {
+            .Some(entry) => if bloodwave.media.media_key(entry.media.clone()) == wanted {
+                return entry.entry_id
+            },
+            .None => {}
+        }
+    }
+    0u64
+}
+
+fn bw_lib_tab_row(s: State, mut v: ui.View<Msg>, st: DesignStyles, labels: Vec<str>, key_prefix: str) {
+    v.row(key_prefix, ui.Box { gap: 8.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            match labels.get_cloned(i) {
+                .Some(label) => {
+                    let active = s.lib_tab == label || (s.lib_tab == "Katalog" && label == "Lagu")
+                    v.button_box("lt${i}", label.clone(), .Fixed(112.0), .Fixed(36.0), if active { st.btn_ghost_on } else { st.btn_ghost }, Msg.SearchTabPicked("__lib:${label}"))
+                }
+                .None => {}
+            }
+        }
+    }
+}
+
+fn bw_library_track_list(s: State, mut v: ui.View<Msg>, st: DesignStyles, empty_title: str, empty_detail: str) {
+    let items = library_page_items(s)
+    if items.is_empty() {
+        bw_empty(mut v, st, empty_title, empty_detail)
+    } else {
+        for i in 0..items.len() {
+            match items.get_cloned(i) {
+                .Some(item) => {
+                    let row = library_row_target(s, i, item.media.clone())
+                    bw_track_row(mut v, st, row, item.track.clone(), home_media_is_current(s, item.media.clone()), true)
+                }
+                .None => {}
+            }
+        }
+    }
+}
+
+fn bw_library_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("libraryhost", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("libtop", ui.Box { gap: 20.0 }) { mut v =>
+            v.col("libpanelwrap", ui.Box { w: .Fixed(540.0) }) { mut v =>
+                v.col("libpanel", ui.Box { style: st.panel, gap: 2.0 }) { mut v =>
+                    bw_lib_row(mut v, st, "row-recent", "Baru Diputar", "${s.play_history.len()} lagu", Page.Recent)
+                    bw_lib_row(mut v, st, "row-liked", "Lagu Disukai", "${s.library.likes.len()} lagu", Page.Liked)
+                    bw_lib_row(mut v, st, "row-artist", "Artis Diikuti", "${s.library.followed_artists.len()} artis", Page.Artist)
+                    bw_lib_row(mut v, st, "row-album", "Album Tersimpan", "${s.library.saved_albums.len()} album", Page.Album)
+                    bw_lib_row(mut v, st, "row-playlist", "Playlist", "${s.library.playlists.len()} playlist", Page.Playlist)
+                    bw_lib_row(mut v, st, "row-local", "Lagu di Perangkat", "${s.library.device_files.len()} file", Page.LocalSongs)
+                }
+            }
+            v.col("librecap", ui.Box { w: .Fill }) { mut v =>
+                bw_recap_card(mut v, st)
+            }
+        }
+        bw_lib_tab_row(s, mut v, st, ["Lagu", "Album", "Artis", "Playlist", "Podcast"], "libtabs1")
+        bw_lib_tab_row(s, mut v, st, ["Unduhan", "Disukai", "Riwayat", "Perangkat", "Unggahan"], "libtabs2")
+        v.row("libtools", ui.Box { gap: 10.0, align: .Center, h: .Fixed(48.0) }) { mut v =>
+            v.col("libquerycol", ui.Box { w: .Fixed(520.0) }) { mut v =>
+                v.field("libquery", "Cari di pustaka", s.lib_query.clone(), ui.FieldSpec { style: st.field }, |move text| .QueryChanged(move text))
+            }
+            v.button_box("libsort", "Urutkan: ${s.lib_sort}", .Fixed(170.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:sort"))
+            v.button_box("librefresh", "Muat ulang", .Fixed(130.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:refresh"))
+        }
+        if !s.lib_status.is_empty() {
+            v.text_box("libstatus", s.lib_status.clone(), .Fill, .Fixed(20.0), st.txt_muted14)
+        }
+        if s.lib_tab == "Album" {
+            if s.library.saved_albums.is_empty() {
+                bw_empty(mut v, st, "Belum ada album tersimpan", "Buka halaman album lalu pilih Simpan.")
+            } else {
+                for i in 0..s.library.saved_albums.len() {
+                    match s.library.saved_albums.get_cloned(i) {
+                        .Some(album) => {
+                            v.row_ix(i, ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center }) { mut v =>
+                                v.text_box("atitle", album.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                v.text_box("aartist", album.artist.clone(), .Fixed(220.0), .Fixed(18.0), st.txt_muted14)
+                                v.button_box("arem", "Hapus", .Fixed(96.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_album:${i}"))
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        } else if s.lib_tab == "Artis" {
+            if s.library.followed_artists.is_empty() {
+                bw_empty(mut v, st, "Belum ada artis diikuti", "Buka halaman artis lalu pilih Ikuti.")
+            } else {
+                for i in 0..s.library.followed_artists.len() {
+                    match s.library.followed_artists.get_cloned(i) {
+                        .Some(artist) => {
+                            v.row_ix(i, ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center }) { mut v =>
+                                v.text_box("aname", artist.name.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                v.button_box("aunfollow", "Berhenti ikuti", .Fixed(150.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_artist:${i}"))
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        } else if s.lib_tab == "Playlist" {
+            v.row("plnewrow", ui.Box { gap: 10.0, align: .Center, h: .Fixed(48.0) }) { mut v =>
+                v.col("plnewcol", ui.Box { w: .Fixed(520.0) }) { mut v =>
+                    v.field("plnew", "Nama playlist baru", s.lib_input.clone(), ui.FieldSpec { style: st.field }, |move text| .PathChanged(move text))
+                }
+                v.button_box("plcreate", "Buat playlist", .Fixed(160.0), .Fixed(40.0), st.btn_red, Msg.SearchTabPicked("__pl:new"))
+            }
+            if s.library.playlists.is_empty() {
+                bw_empty(mut v, st, "Belum ada playlist", "Buat playlist dari lagu hasil pencarian, album, atau antrean.")
+            } else {
+                for i in 0..s.library.playlists.len() {
+                    match s.library.playlists.get_cloned(i) {
+                        .Some(pl) => {
+                            let role = match s.library.playlist_role_for(pl.id.clone(), library_actor(s), false) {
+                                .Some(r) => bloodwave.playlist.role_label(r),
+                                .None => "reader",
+                            }
+                            v.row_ix(i, ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
+                                v.on_click(detail_open_msg(bloodwave.home.DetailKey.playlist(pl.id.clone())))
+                                v.text_box("pltitle", pl.title.clone(), .Fill, .Fixed(22.0), st.txt_card)
+                                v.text_box("plmeta", "${pl.items.len()} lagu  ·  ${pl.visibility}  ·  ${role}", .Fixed(280.0), .Fixed(18.0), st.txt_muted14)
+                                v.text_box("plgo", "Buka", .Fixed(64.0), .Fixed(18.0), st.txt_accent14)
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        } else if s.lib_tab == "Podcast" {
+            if s.library.podcasts.is_empty() {
+                bw_empty(mut v, st, "Belum ada podcast diikuti", "Podcast yang diikuti akan tampil di sini.")
+            } else {
+                for i in 0..s.library.podcasts.len() {
+                    match s.library.podcasts.get_cloned(i) {
+                        .Some(pod) => {
+                            v.row_ix(i, ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center }) { mut v =>
+                                v.text_box("ptitle", pod.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                v.text_box("ppub", "${pod.publisher}  ·  ${pod.episodes.len()} episode", .Fixed(260.0), .Fixed(18.0), st.txt_muted14)
+                                v.button_box("punfollow", "Berhenti ikuti", .Fixed(150.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_podcast:${i}"))
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        } else if s.lib_tab == "Perangkat" {
+            v.row("devtools", ui.Box { gap: 10.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.button_box("devrescan", "Pindai ulang", .Fixed(140.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:rescan"))
+                v.button_box("devdedupe", "Hapus duplikat", .Fixed(150.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:dedupe"))
+                v.text_box("devcount", "${s.library.device_files.len()} file perangkat  ·  terpisah dari katalog online", .Fill, .Fixed(18.0), st.txt_muted14)
+            }
+            let items = library_page_items(s)
+            if items.is_empty() {
+                bw_empty(mut v, st, "Belum ada file perangkat", "Buka file WAV atau FLAC untuk menambah indeks perangkat.")
+            } else {
+                for i in 0..items.len() {
+                    match items.get_cloned(i) {
+                        .Some(item) => {
+                            let row = library_row_target(s, i, item.media.clone())
+                            v.row_ix(i * 2u64 + 100u64, ui.Box { h: .Fixed(58.0), gap: 12.0, align: .Center }) { mut v =>
+                                v.on_click(Msg.TrackPicked(row))
+                                v.col("devmeta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                    v.text_box("devtitle", item.track.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                    let folder = match host_find_device_for_media(s, item.media.clone()) {
+                                        .Some(file) => "${file.folder}  ·  ${file.path}",
+                                        .None => item.track.artist.clone(),
+                                    }
+                                    v.text_box("devsub", folder, .Fill, .Fixed(16.0), st.txt_muted14)
+                                }
+                                v.button_box("devremove", "Hapus", .Fixed(90.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_device:${i}"))
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        } else if s.lib_tab == "Unduhan" {
+            v.row("dltools", ui.Box { gap: 10.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.button_box("dlclear", "Hapus semua unduhan", .Fixed(190.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_downloads"))
+            }
+            let items = library_page_items(s)
+            if items.is_empty() {
+                bw_empty(mut v, st, "Belum ada unduhan", "Tambahkan lagu ke antrean unduhan dari menu lagu.")
+            } else {
+                for i in 0..items.len() {
+                    match items.get_cloned(i) {
+                        .Some(item) => {
+                            let row = library_row_target(s, i, item.media.clone())
+                            let state = match host_find_download_for_media(s, item.media.clone()) {
+                                .Some(d) => "${d.state}  ·  ${d.bytes} byte",
+                                .None => "",
+                            }
+                            v.row_ix(i * 2u64 + 200u64, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center }) { mut v =>
+                                v.on_click(Msg.TrackPicked(row))
+                                v.col("dlmeta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                    v.text_box("dltitle", item.track.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                    v.text_box("dlstate", state, .Fill, .Fixed(16.0), st.txt_muted14)
+                                }
+                                v.button_box("dlremove", "Hapus", .Fixed(90.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_download:${i}"))
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        } else if s.lib_tab == "Riwayat" {
+            v.row("histtools", ui.Box { gap: 10.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.button_box("histpause", if s.play_history.paused { "Lanjutkan riwayat" } else { "Jeda riwayat" }, .Fixed(170.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:pause"))
+                v.button_box("histclear", "Hapus semua riwayat", .Fixed(180.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_history"))
+                v.text_box("histcount", "${s.play_history.len()} lagu", .Fill, .Fixed(18.0), st.txt_muted14)
+            }
+            let items = library_page_items(s)
+            if items.is_empty() {
+                bw_empty(mut v, st, "Riwayat kosong", "Lagu yang diputar akan muncul di sini.")
+            } else {
+                for i in 0..items.len() {
+                    match items.get_cloned(i) {
+                        .Some(item) => {
+                            let row = library_row_target(s, i, item.media.clone())
+                            let entry_id = host_history_entry_id_for_media(s, item.media.clone())
+                            v.row_ix(i * 2u64 + 300u64, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center }) { mut v =>
+                                v.on_click(Msg.TrackPicked(row))
+                                v.col("hmeta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                    v.text_box("htitle", item.track.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                    v.text_box("hartist", item.track.artist.clone(), .Fill, .Fixed(16.0), st.txt_muted14)
+                                }
+                                if entry_id > 0u64 {
+                                    v.button_box("hremove", "Hapus", .Fixed(90.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_history:${entry_id}"))
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        } else if s.lib_tab == "Unggahan" {
+            bw_library_track_list(s, mut v, st, "Belum ada unggahan", "Lagu unggahan terpisah dari katalog online dan file perangkat.")
+        } else if s.lib_tab == "Disukai" {
+            v.row("liketools", ui.Box { gap: 10.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.button_box("likeallresults", "Suka semua hasil", .Fixed(170.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:bulk_like_results"))
+                v.button_box("dislikelikes", "Tidak suka semua", .Fixed(170.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:bulk_dislike_likes"))
+                v.button_box("clearlikes", "Hapus semua suka", .Fixed(170.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_likes"))
+            }
+            bw_library_track_list(s, mut v, st, "Belum ada lagu disukai", "Pilih Suka pada menu lagu untuk menyimpannya di sini.")
+        } else {
+            v.row("catools", ui.Box { gap: 10.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.button_box("saveallresults", "Simpan hasil ke playlist", .Fixed(210.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:bulk_save_results"))
+                v.button_box("clearcatalog", "Kosongkan katalog", .Fixed(170.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_catalog"))
+            }
+            bw_library_track_list(s, mut v, st, "Katalog masih kosong", "Hasil pencarian dan lagu yang diputar akan masuk katalog.")
+        }
+    }
+}
+
+fn bw_local_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("local", ui.Box { gap: 16.0 }) { mut v =>
+        v.text_box("ltitle", "File audio", .Fill, .Fixed(30.0), st.txt_section24)
+        v.text_box("ldetail", "Pilih file WAV atau FLAC. Indeks file perangkat terpisah dari katalog online dan unggahan.", .Fill, .Fixed(22.0), st.txt_muted16)
+        v.row("pathrow", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.col("pathcol", ui.Box { w: .Fixed(580.0) }) { mut v =>
+                v.field("pathfield", "Path file WAV atau FLAC", s.path.clone(), ui.FieldSpec { style: st.field }, |move text| .PathChanged(move text))
+            }
+            v.button_box("openbtn", "Buka file", .Fixed(140.0), .Fixed(48.0), st.btn_ghost, Msg.OpenLocal)
+        }
+        v.row("localhead", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("lt", "Di perangkat ini", .Fill, .Fixed(30.0), st.txt_section24)
+            v.text_box("count", "${s.library.device_files.len()} file", .Fixed(100.0), .Fixed(20.0), st.txt_muted14)
+            v.button_box("rescan", "Pindai ulang", .Fixed(130.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:rescan"))
+            v.button_box("dedupe", "Hapus duplikat", .Fixed(140.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:dedupe"))
+        }
+        if !s.lib_status.is_empty() {
+            v.text_box("localstatus", s.lib_status.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+        }
+        let items = library_page_items(s)
+        if items.is_empty() {
+            bw_empty(mut v, st, "Belum ada file", "Masukkan path file WAV atau FLAC lalu pilih Buka file.")
+        } else {
+            for i in 0..items.len() {
+                match items.get_cloned(i) {
+                    .Some(item) => {
+                        let row = library_row_target(s, i, item.media.clone())
+                        let folder = match host_find_device_for_media(s, item.media.clone()) {
+                            .Some(file) => "${file.artist}  ·  ${file.folder}",
+                            .None => item.track.artist.clone(),
+                        }
+                        v.row_ix(i * 2u64 + 400u64, ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.TrackPicked(row))
+                            v.col("devmeta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                v.text_box("devtitle", item.track.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                v.text_box("devsub", folder, .Fill, .Fixed(16.0), st.txt_muted14)
+                                v.text_box("devpath", item.media.id.clone(), .Fill, .Fixed(16.0), st.txt_muted14)
+                            }
+                            v.button_box("devremove", "Hapus", .Fixed(90.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_device:${i}"))
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+}
+
+fn bw_recent_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("recent", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("rhead", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("rtitle", "Baru Diputar", .Fill, .Fixed(30.0), st.txt_section24)
+            v.button_box("rpause", if s.play_history.paused { "Lanjutkan riwayat" } else { "Jeda riwayat" }, .Fixed(160.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:pause"))
+            v.button_box("rclear", "Hapus semua", .Fixed(120.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_history"))
+        }
+        if !s.lib_status.is_empty() {
+            v.text_box("rstatus", s.lib_status.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+        }
+        let items = library_page_items(s)
+        if items.is_empty() {
+            bw_empty(mut v, st, "Belum ada riwayat", "Lagu yang diputar akan muncul di sini.")
+        } else {
+            for i in 0..items.len() {
+                match items.get_cloned(i) {
+                    .Some(item) => {
+                        let row = library_row_target(s, i, item.media.clone())
+                        let entry_id = host_history_entry_id_for_media(s, item.media.clone())
+                        v.row_ix(i * 2u64 + 500u64, ui.Box { h: .Fixed(58.0), gap: 12.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.TrackPicked(row))
+                            v.col("rmeta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                v.text_box("rtitle2", item.track.title.clone(), .Fill, .Fixed(20.0), st.txt_card)
+                                v.text_box("rartist", item.track.artist.clone(), .Fill, .Fixed(16.0), st.txt_muted14)
+                            }
+                            if entry_id > 0u64 {
+                                v.button_box("rhremove", "Hapus", .Fixed(90.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:remove_history:${entry_id}"))
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+}
+
+fn bw_liked_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("liked", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("lhead", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("dtitle", "Lagu Disukai", .Fill, .Fixed(30.0), st.txt_section24)
+            v.text_box("lcount", "${s.library.likes.len()} lagu", .Fixed(100.0), .Fixed(20.0), st.txt_muted14)
+            v.button_box("ldislikes", "Tidak suka semua", .Fixed(160.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:bulk_dislike_likes"))
+            v.button_box("lclear", "Hapus semua suka", .Fixed(160.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_likes"))
+        }
+        if !s.lib_status.is_empty() {
+            v.text_box("lstatus", s.lib_status.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+        }
+        bw_library_track_list(s, mut v, st, "Belum ada lagu yang disukai", "Pilih Suka pada menu lagu untuk menyimpannya di sini.")
+    }
+}
+
+fn bw_playlists(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("playlists", ui.Box { gap: 14.0 }) { mut v =>
+        v.text_box("pltitle", "Playlist", .Fill, .Fixed(30.0), st.txt_section24)
+        v.row("plnewrow", ui.Box { gap: 10.0, align: .Center, h: .Fixed(48.0) }) { mut v =>
+            v.col("plnewcol", ui.Box { w: .Fixed(520.0) }) { mut v =>
+                v.field("plnew", "Nama playlist baru", s.lib_input.clone(), ui.FieldSpec { style: st.field }, |move text| .PathChanged(move text))
+            }
+            v.button_box("plcreate", "Buat playlist", .Fixed(160.0), .Fixed(40.0), st.btn_red, Msg.SearchTabPicked("__pl:new"))
+            v.button_box("plimportnew", "Impor playlist baru", .Fixed(190.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__pl:import_new"))
+        }
+        if !s.lib_status.is_empty() {
+            v.text_box("plstatus", s.lib_status.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
+        }
+        if s.library.playlists.is_empty() {
+            bw_empty(mut v, st, "Belum ada playlist", "Buat playlist atau impor referensi playlist lokal.")
+        } else {
+            for i in 0..s.library.playlists.len() {
+                match s.library.playlists.get_cloned(i) {
+                    .Some(pl) => {
+                        let role = match s.library.playlist_role_for(pl.id.clone(), library_actor(s), false) {
+                            .Some(r) => bloodwave.playlist.role_label(r),
+                            .None => "reader",
+                        }
+                        v.row_ix(i, ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
+                            v.on_click(detail_open_msg(bloodwave.home.DetailKey.playlist(pl.id.clone())))
+                            v.text_box("pltitle", pl.title.clone(), .Fill, .Fixed(22.0), st.txt_card)
+                            v.text_box("plmeta", "${pl.items.len()} lagu  ·  ${pl.visibility}  ·  ${role}", .Fixed(280.0), .Fixed(18.0), st.txt_muted14)
+                            v.text_box("plgo", "Buka", .Fixed(64.0), .Fixed(18.0), st.txt_accent14)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+}
+
+fn bw_playlist_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles, key: bloodwave.home.DetailKey) {
+    let id = key.media.id.clone()
+    let pl = match host_find_playlist(s, id.clone()) {
+        .Some(p) => p,
+        .None => {
+            v.text_box("plmissing", "Playlist pustaka tidak ditemukan.", .Fill, .Fixed(20.0), st.txt_muted14)
+            return
+        }
+    }
+    let actor = library_actor(s)
+    let can_edit = pl.can_edit(actor.clone())
+    let can_delete = pl.can_delete(actor.clone())
+    let is_own = pl.owner == actor
+    let pending = s.library.pending_delete_id() == id
+    let role = match s.library.playlist_role_for(id.clone(), actor.clone(), false) {
+        .Some(r) => bloodwave.playlist.role_label(r),
+        .None => "reader",
+    }
+    v.col("plpanel", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("plmeta", "${pl.items.len()} lagu  ·  ${pl.visibility}  ·  ${role}  ·  ${pl.description}", .Fill, .Fixed(20.0), st.txt_muted14)
+        v.row("plactions1", ui.Box { gap: 8.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+            if can_edit {
+                v.button_box("pladdq", "Dari antrean", .Fixed(118.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__pl:add_queue"))
+                v.button_box("pladdr", "Dari hasil", .Fixed(110.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__pl:add_results"))
+                v.button_box("pladda", "Dari album", .Fixed(112.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__pl:add_album"))
+            }
+            if is_own {
+                v.button_box("pldup", "Gandakan", .Fixed(108.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__pl:duplicate"))
+            } else {
+                v.button_box("plsaveother", "Simpan playlist", .Fixed(140.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__pl:save_other"))
+            }
+            v.button_box("plshare", "Bagikan", .Fixed(100.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__pl:share"))
+            v.button_box("plexp", "Ekspor", .Fixed(96.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__pl:export"))
+        }
+        if can_edit {
+            v.row("plinputrow", ui.Box { gap: 8.0, align: .Center, h: .Fixed(46.0) }) { mut v =>
+                v.col("plinputcol", ui.Box { w: .Fixed(360.0) }) { mut v =>
+                    v.field("plinput", "Judul / deskripsi / sampul / user / JSON impor", s.lib_input.clone(), ui.FieldSpec { style: st.field }, |move text| .PathChanged(move text))
+                }
+                v.button_box("plloadtitle", "Isi judul", .Fixed(96.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:load_title"))
+                v.button_box("plrename", "Ubah nama", .Fixed(104.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:rename"))
+                v.button_box("plloaddesc", "Isi deskripsi", .Fixed(112.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:load_desc"))
+                v.button_box("pldesc", "Simpan deskripsi", .Fixed(132.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:description"))
+                v.button_box("plloadcover", "Isi sampul", .Fixed(100.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:load_cover"))
+                v.button_box("plcover", "Simpan sampul", .Fixed(124.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:cover"))
+            }
+        }
+        v.row("plvisrow", ui.Box { gap: 8.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+            if can_delete {
+                v.button_box("plvispriv", if pl.visibility == "private" { "Pribadi*" } else { "Pribadi" }, .Fixed(96.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:visibility:private"))
+                v.button_box("plvisunlist", if pl.visibility == "unlisted" { "Tersembunyi*" } else { "Tersembunyi" }, .Fixed(124.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:visibility:unlisted"))
+                v.button_box("plvispub", if pl.visibility == "public" { "Publik*" } else { "Publik" }, .Fixed(96.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:visibility:public"))
+            }
+            if can_edit {
+                v.button_box("plsorttitle", "Urut judul", .Fixed(100.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:sort:title"))
+                v.button_box("plsortartist", "Urut artis", .Fixed(100.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:sort:artist"))
+                v.button_box("pldedupe", "Cek duplikat", .Fixed(116.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:dedupe"))
+                v.button_box("plimport", "Impor referensi", .Fixed(130.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:import"))
+            }
+        }
+        if can_edit {
+            v.row("plselrow", ui.Box { gap: 8.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.button_box("plselall", "Pilih semua", .Fixed(114.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:select_all"))
+                v.button_box("plselclear", "Batalkan pilihan", .Fixed(140.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:select_clear"))
+                v.button_box("plmoveup", "Naikkan", .Fixed(96.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:move_up"))
+                v.button_box("plmovedown", "Turunkan", .Fixed(100.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:move_down"))
+                v.button_box("plremove", "Hapus terpilih (${s.lib_selected.len()})", .Fixed(168.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:remove_selected"))
+                v.button_box("plfillimp", "Tempel ekspor ke input", .Fixed(178.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:fill_import"))
+            }
+        }
+        if is_own {
+            v.row("prolerow", ui.Box { gap: 8.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.text_box("prolelabel", "Kolaborator/Reader (ketik user di input):", .Fixed(310.0), .Fixed(18.0), st.txt_muted14)
+                v.button_box("paddcollab", "Tambah kolaborator", .Fixed(170.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:add_collab"))
+                v.button_box("paddreader", "Tambah reader", .Fixed(136.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:add_reader"))
+                v.button_box("premcollab", "Hapus kolaborator", .Fixed(164.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:remove_collab"))
+                v.button_box("premreader", "Hapus reader", .Fixed(130.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:remove_reader"))
+            }
+        }
+        if pending {
+            v.row("pldelconfirm", ui.Box { gap: 8.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.text_box("pldelwarn", "Hapus playlist ini?", .Fixed(180.0), .Fixed(18.0), st.txt_accent14)
+                v.button_box("pldelyes", "Hapus permanen", .Fixed(150.0), .Fixed(36.0), st.btn_red, Msg.SearchTabPicked("__pl:delete_confirm"))
+                v.button_box("pldelno", "Batal", .Fixed(80.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:delete_cancel"))
+            }
+        } else if can_delete {
+            v.row("pldelrow", ui.Box { gap: 8.0, align: .Center, h: .Fixed(42.0) }) { mut v =>
+                v.button_box("pldelreq", "Hapus playlist", .Fixed(140.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__pl:delete_request"))
+            }
+        }
+        if !s.lib_export_text.is_empty() {
+            v.col("plexpbox", ui.Box { style: st.panel, gap: 4.0 }) { mut v =>
+                v.text_box("plexplabel", "Ekspor referensi lokal (JSON):", .Fill, .Fixed(18.0), st.txt_accent14)
+                v.text_box("plexptext", s.lib_export_text.clone(), .Fill, .Fixed(64.0), st.txt_muted14)
+            }
+        }
+        if !s.lib_share_text.is_empty() {
+            v.col("plsharebox", ui.Box { style: st.panel, gap: 4.0 }) { mut v =>
+                v.text_box("plshlabel", "Teks berbagi aman:", .Fill, .Fixed(18.0), st.txt_accent14)
+                v.text_box("plshtext", s.lib_share_text.clone(), .Fill, .Fixed(90.0), st.txt_muted14)
+            }
+        }
+    }
+}
+
+fn bw_collection_actions(s: State, mut v: ui.View<Msg>, st: DesignStyles, key: bloodwave.home.DetailKey) {
+    if key.kind == "playlist" && key.media.id != "session-queue" {
+        bw_playlist_panel(s, mut v, st, key)
+    } else if key.kind == "artist" {
+        let data = artist_detail_data(s, key.clone())
+        let following = s.library.is_following_artist(key.media.id.clone())
+        v.row("artacts", ui.Box { gap: 8.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+            v.button_box("followbtn", if following { "Berhenti ikuti" } else { "Ikuti artis" }, .Fixed(132.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__lib:follow_artist"))
+            v.button_box("artshare", "Bagikan", .Fixed(100.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__detail:share"))
+        }
+        if !s.lib_share_text.is_empty() {
+            v.text_box("artsharetxt", s.lib_share_text.clone(), .Fill, .Fixed(54.0), st.txt_muted13)
+        }
+        let _name = data.name
+    } else if key.kind == "album" {
+        let data = album_detail_data(s, key.clone())
+        let saved = s.library.is_album_saved(key.media.id.clone())
+        v.row("albacts", ui.Box { gap: 8.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+            v.button_box("savealbbtn", if saved { "Hapus album" } else { "Simpan album" }, .Fixed(132.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__lib:save_album"))
+            v.button_box("albshare", "Bagikan", .Fixed(100.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__detail:share"))
+        }
+        if !s.lib_share_text.is_empty() {
+            v.text_box("albsharetxt", s.lib_share_text.clone(), .Fill, .Fixed(54.0), st.txt_muted13)
+        }
+        let _artist = data.artist
+    } else if key.kind == "playlist" {
+        v.row("sessacts", ui.Box { gap: 8.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+            v.button_box("sesssave", "Simpan antrean", .Fixed(132.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__detail:save"))
+            v.button_box("sessshare", "Bagikan", .Fixed(100.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__detail:share"))
+        }
+        if !s.lib_share_text.is_empty() {
+            v.text_box("sesssharetxt", s.lib_share_text.clone(), .Fill, .Fixed(54.0), st.txt_muted13)
+        }
+    } else {
+        v.row("trackacts", ui.Box { gap: 8.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+            v.button_box("tracksave", "Simpan", .Fixed(100.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__detail:save"))
+            v.button_box("trackshare", "Bagikan", .Fixed(100.0), .Fixed(38.0), st.btn_ghost, Msg.SearchTabPicked("__detail:share"))
+        }
+    }
+}
+
+
+fn bw_library(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    bw_library_host(s, mut v, st)
+}
+
+
+fn bw_playlist_detail_row(s: State, mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, track: bloodwave.track.Track, index: u64, current: bool, occurrence: u64) {
+    let selected = host_selected_contains(s.lib_selected.clone(), occurrence)
+    let available = desktop_track_available(track.clone())
+    v.row_ix(occurrence + 100000u64, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center }) { mut v =>
+        v.on_click(Msg.TrackPicked(row))
+        v.describe_click_label(bw_track_pick_label(track.title.clone()))
+        v.button_box("sel", if selected { "Dipilih" } else { "Pilih" }, .Fixed(82.0), .Fixed(34.0), if selected { st.btn_ghost_on } else { st.btn_ghost }, Msg.SearchTabPicked("__pl:select:${occurrence}"))
+        v.text_box("num", bw_num2(index + 1u64), .Fixed(28.0), .Fixed(18.0), if current { st.txt_accent13 } else { st.txt_muted13 })
+        bw_cover(mut v, "cover", track.title.clone(), 40.0, 24.0, st.cover_sm, st.letter_sm)
+        bw_track_meta(mut v, 2.0, 20.0, 18.0, "artist", if current { st.txt_card_on } else { st.txt_card }, st.txt_muted14, track.title.clone(), track.artist.clone())
+        if !available {
+            v.text_box("unavailable", "Tidak tersedia", .Fixed(112.0), .Fixed(18.0), st.txt_accent13)
+        } else if current {
+            v.text_box("playing", "Diputar", .Fixed(64.0), .Fixed(18.0), st.txt_accent14)
+        }
+        v.text_box("dur", bloodwave.track.fmt_duration_ms(track.duration_ms), .Fixed(48.0), .Fixed(18.0), st.txt_muted13)
+        v.col("menuhit", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            bw_icon_sized(mut v, "dots", .Dots, 4.0, 18.0, bw_muted())
+        }
+        v.on_click(Msg.TrackMenu(row))
+        v.describe_click_label(bw_track_menu_label(track.title.clone()))
+    }
+}
+
+fn bw_local(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    bw_local_host(s, mut v, st)
+}
+
+fn bw_recent(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    bw_recent_host(s, mut v, st)
+}
+
+fn bw_liked(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    bw_liked_host(s, mut v, st)
+}

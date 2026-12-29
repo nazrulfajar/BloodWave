@@ -348,6 +348,28 @@ fn playlist_detail_data(s: State, key: bloodwave.home.DetailKey) -> PlaylistDeta
     match find_playlist_record(s, key.clone()) {
         .Some(rec) => rec,
         .None => {
+            if key.kind == "playlist" {
+                match s.library.find_playlist(key.media.id.clone()) {
+                    .Some(p) => {
+                        let tracks: Vec<bloodwave.track.Track> = []
+                        for i in 0..p.items.len() {
+                            match p.items.get_cloned(i) {
+                                .Some(item) => tracks.push(item.track),
+                                .None => {}
+                            }
+                        }
+                        return PlaylistDetailRecord {
+                            key: key.clone(),
+                            title: p.title.clone(),
+                            owner: p.owner.clone(),
+                            visibility: p.visibility.clone(),
+                            description: p.description.clone(),
+                            tracks: tracks,
+                        }
+                    }
+                    .None => {}
+                }
+            }
             if key.kind == "playlist" && key.media.id == "session-queue" {
                 let tracks: Vec<bloodwave.track.Track> = []
                 for i in 0..s.player.entries.len() {
@@ -814,7 +836,7 @@ fn default_detail_for_page(s: State, target: Page) -> Option<bloodwave.home.Deta
                 return .Some(key)
             }
         }
-        return .Some(bloodwave.home.DetailKey.playlist("session-queue"))
+        return .None
     }
     if target == Page.Artist {
         if current_detail_key(s) is .Some(key) {
@@ -873,6 +895,11 @@ fn open_detail(mut s: State, key: bloodwave.home.DetailKey) -> bool {
     s.prev_page = s.page
     s.page = target_page
     s.detail = .Some(key.clone())
+    if key.kind == "playlist" {
+        s.lib_selected = []
+        s.lib_export_text = ""
+        s.lib_share_text = ""
+    }
     s.page_scroll = 0u64
     s.detail_revision += 1
     s.menu_target = .None
@@ -1037,11 +1064,13 @@ fn handle_detail_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Opti
     } else if cmd == "__detail:shuffle" {
         .Some(detail_shuffle_play(mut s, mut cmds))
     } else if cmd == "__detail:save" {
-        s.status = detail_save_unavailable_text()
-        .Some(false)
+        let ok = host_detail_save_only(mut s)
+        if ok {
+            let _saved = host_persist_library(mut s)
+        }
+        .Some(ok)
     } else if cmd == "__detail:share" {
-        s.status = detail_share_unavailable_text()
-        .Some(false)
+        .Some(host_detail_share_only(mut s))
     } else {
         .Some(false)
     }
@@ -1060,11 +1089,9 @@ fn handle_detail_ui_command(mut s: State, cmd: str) -> Option<bool> {
             }
         }
     } else if cmd == "__detail:save" {
-        s.status = detail_save_unavailable_text()
-        .Some(false)
+        .Some(host_detail_save_only(mut s))
     } else if cmd == "__detail:share" {
-        s.status = detail_share_unavailable_text()
-        .Some(false)
+        .Some(host_detail_share_only(mut s))
     } else {
         .Some(false)
     }
@@ -1133,7 +1160,7 @@ fn bw_detail_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     v.button_box("dshuffle", "Acak", .Fixed(108.0), .Fixed(46.0), st.btn_ghost, Msg.SearchTabPicked("__detail:shuffle"))
                 }
             }
-            v.text_box("dcaps", "Simpan dan bagikan belum tersedia di desktop.", .Fill, .Fixed(40.0), st.txt_muted13)
+            bw_collection_actions(s, mut v, st, key.clone())
         }
         v.col("detailright", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             v.row("detailhead", ui.Box { align: .Center }) { mut v =>
@@ -1163,7 +1190,22 @@ fn bw_detail_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     }
                     let row = detail_row_target(s, i, track.clone())
                     let current = home_media_is_current(s, detail_track_media(track.clone()))
-                    bw_detail_track_row(mut v, st, row, track, i, album_mode, current)
+                    let occurrence = if key.kind == "playlist" && key.media.id != "session-queue" {
+                        match host_find_playlist(s, key.media.id.clone()) {
+                            .Some(pl) => match pl.items.get_cloned(i) {
+                                .Some(item) => item.occurrence_id,
+                                .None => 0u64,
+                            },
+                            .None => 0u64,
+                        }
+                    } else {
+                        0u64
+                    }
+                    if occurrence > 0u64 {
+                        bw_playlist_detail_row(s, mut v, st, row, track, i, current, occurrence)
+                    } else {
+                        bw_detail_track_row(mut v, st, row, track, i, album_mode, current)
+                    }
                 }
             }
         }

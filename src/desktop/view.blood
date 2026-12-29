@@ -56,6 +56,16 @@ struct State {
     set_big_lyrics: bool = false
     set_save_history: bool = true
     set_yearly_recap: bool = true
+    library: bloodwave.library.Library,
+    lib_tab: str = "Lagu",
+    lib_query: str = "",
+    lib_sort: str = "judul",
+    lib_input: str = "",
+    lib_status: str = "",
+    lib_export_text: str = "",
+    lib_share_text: str = "",
+    lib_selected: Vec<u64> = [],
+    lib_revision: u64 = 0
 }
 
 fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
@@ -99,6 +109,16 @@ fn initial_state() -> State {
         set_big_lyrics: false,
         set_save_history: true,
         set_yearly_recap: true,
+        library: bloodwave.library.Library.new("guest"),
+        lib_tab: "Lagu",
+        lib_query: "",
+        lib_sort: "judul",
+        lib_input: "",
+        lib_status: "",
+        lib_export_text: "",
+        lib_share_text: "",
+        lib_selected: [],
+        lib_revision: 0,
     }
 }
 
@@ -170,6 +190,7 @@ const RECAP_LIST_ID: u64 = 10
 const HOME_HISTORY_LIST_ID: u64 = 11
 const HOME_QUICK_LIST_ID: u64 = 12
 const DETAIL_ITEMS_LIST_ID: u64 = 13
+const LIBRARY_ITEMS_LIST_ID: u64 = 14
 
 fn state_tracks(s: State) -> Vec<bloodwave.track.Track> {
     let out: Vec<bloodwave.track.Track> = []

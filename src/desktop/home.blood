@@ -49,10 +49,15 @@ fn record_current_play(mut s: State) -> bool {
         .None => return false,
     }
     let record_entry = history_entry_for_record(s, entry)
-    if !s.play_history.record(record_entry) {
+    if !s.play_history.record(record_entry.clone()) {
         return false
     }
+    s.library.history = s.play_history.clone()
+    if !record_entry.track.video_id.is_empty() {
+        let _added = s.library.add_catalog_track(record_entry.track.clone())
+    }
     s.home_revision += 1
+    s.lib_revision += 1
     s.set_save_history = !s.play_history.paused
     true
 }
@@ -66,49 +71,38 @@ fn record_play_start(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
 }
 
 fn set_play_history_paused(mut s: State, paused: bool) -> bool {
-    s.play_history.set_paused(paused)
-    s.set_save_history = !paused
-    s.home_revision += 1
+    let _changed = host_set_history_paused_only(mut s, paused)
     true
 }
 
 fn toggle_play_history_paused(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
     let next = !s.play_history.paused
     let _changed = set_play_history_paused(mut s, next)
-    let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    let _saved = host_persist_library(mut s)
     next
 }
 
 fn clear_play_history_only(mut s: State) -> bool {
-    if s.play_history.is_empty() {
-        return false
-    }
-    s.play_history.clear()
-    s.home_revision += 1
-    true
+    host_clear_history_only(mut s)
 }
 
 fn clear_play_history(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
     if !clear_play_history_only(mut s) {
         return false
     }
-    let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    let _saved = host_persist_library(mut s)
     true
 }
 
 fn remove_play_history_entry_only(mut s: State, entry_id: u64) -> bool {
-    if !s.play_history.remove_entry(entry_id) {
-        return false
-    }
-    s.home_revision += 1
-    true
+    host_remove_history_entry_only(mut s, entry_id)
 }
 
 fn remove_play_history_entry(mut s: State, entry_id: u64) -> bool needs { std.sys.Env, std.sys.Fs } {
     if !remove_play_history_entry_only(mut s, entry_id) {
         return false
     }
-    let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    let _saved = host_persist_library(mut s)
     true
 }
 

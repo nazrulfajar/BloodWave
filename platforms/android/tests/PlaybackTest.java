@@ -754,6 +754,412 @@ public final class PlaybackTest extends Instrumentation {
         marker.delete();
     }
 
+    private static void checkLibraryModel(Context context) throws Exception {
+        PlayerActivity.Library library = new PlayerActivity.Library();
+        library.profile = "f08-lib-a";
+        PlayerActivity.MediaRef onlineA = new PlayerActivity.MediaRef("youtube_music", "track", "vid-a");
+        PlayerActivity.MediaRef onlineB = new PlayerActivity.MediaRef("youtube_music", "track", "vid-b");
+        PlayerActivity.MediaRef albumRef = new PlayerActivity.MediaRef("youtube_music", "album", "AL1");
+        PlayerActivity.MediaRef artistRef = new PlayerActivity.MediaRef("youtube_music", "artist", "UC1");
+        String keyA = onlineA.key();
+        String keyB = onlineB.key();
+        if (PlayerActivity.likeItem(library, "bad-key") || !PlayerActivity.reactionOf(library, keyA).isEmpty()) {
+            throw new AssertionError("library invalid reaction");
+        }
+        if (!PlayerActivity.likeItem(library, keyA) || !"like".equals(PlayerActivity.reactionOf(library, keyA))
+                || PlayerActivity.likedKeys(library).size() != 1) {
+            throw new AssertionError("library like");
+        }
+        if (!PlayerActivity.dislikeItem(library, keyA) || !"dislike".equals(PlayerActivity.reactionOf(library, keyA))
+                || !PlayerActivity.likedKeys(library).isEmpty() || PlayerActivity.dislikedKeys(library).size() != 1) {
+            throw new AssertionError("library dislike replaces like");
+        }
+        if (!PlayerActivity.likeItem(library, keyA) || !PlayerActivity.dislikedKeys(library).isEmpty()
+                || !PlayerActivity.likeItem(library, keyB)) {
+            throw new AssertionError("library like replaces dislike");
+        }
+        if (!PlayerActivity.unlikeItem(library, keyA) || !PlayerActivity.reactionOf(library, keyA).isEmpty()
+                || PlayerActivity.unlikeItem(library, keyA)) {
+            throw new AssertionError("library unlike");
+        }
+        if (!PlayerActivity.saveItem(library, albumRef.key()) || PlayerActivity.saveItem(library, albumRef.key())
+                || !PlayerActivity.isSavedItem(library, albumRef.key())
+                || !PlayerActivity.removeSavedItem(library, albumRef.key())
+                || PlayerActivity.isSavedItem(library, albumRef.key())) {
+            throw new AssertionError("library save");
+        }
+        if (!PlayerActivity.saveItem(library, albumRef.key())
+                || !PlayerActivity.followArtist(library, artistRef)
+                || !PlayerActivity.isFollowedArtist(library, artistRef)
+                || PlayerActivity.followArtist(library, artistRef)) {
+            throw new AssertionError("library follow artist");
+        }
+        if (!PlayerActivity.addPodcast(library, new PlayerActivity.MediaRef("youtube_music", "podcast", "POD1").key())
+                || !PlayerActivity.addDownload(library, keyB)
+                || !PlayerActivity.isPodcast(library, new PlayerActivity.MediaRef("youtube_music", "podcast", "POD1").key())
+                || !PlayerActivity.isDownload(library, keyB)) {
+            throw new AssertionError("library podcasts downloads");
+        }
+        PlayerActivity.DeviceFile first = new PlayerActivity.DeviceFile("content://media/1", "Lagu Satu", "Artis", "Album",
+            "/Music/A", "audio/mpeg", 60000, 1234, 4567, true);
+        PlayerActivity.DeviceFile second = new PlayerActivity.DeviceFile("content://media/2", "Lagu Dua", "Artis", "Album",
+            "/Music/B", "audio/mpeg", 30000, 4321, 7654, true);
+        PlayerActivity.DeviceFile duplicate = new PlayerActivity.DeviceFile("content://media/1", "Lagu Satu", "Artis", "Album",
+            "/Music/A", "audio/mpeg", 60000, 1234, 4567, true);
+        if (PlayerActivity.addDeviceFiles(library, java.util.Arrays.asList(first, duplicate, second)) != 2
+                || PlayerActivity.addDeviceFiles(library, java.util.Arrays.asList(first)) != 0
+                || library.deviceFiles.size() != 2) {
+            throw new AssertionError("library device dedupe");
+        }
+        if (!PlayerActivity.tagDeviceFile(library, first.id, "favorit")
+                || !PlayerActivity.tagDeviceFile(library, first.id, "lokal")
+                || PlayerActivity.tagDeviceFile(library, first.id, "favorit")
+                || !first.tags.contains("lokal")) {
+            throw new AssertionError("library device tags");
+        }
+        PlayerActivity.DeviceFile third = new PlayerActivity.DeviceFile("content://media/3", "Lagu Tiga", "Artis Lain", "Album",
+            "/Music/A", "audio/mpeg", 20000, 50, 60, true);
+        if (PlayerActivity.rescanDeviceFiles(library, java.util.Arrays.asList(duplicate, third, third)) != 1
+                || PlayerActivity.rescanDeviceFiles(library, java.util.Arrays.asList(first, second, third)) != 0
+                || library.deviceFiles.size() != 3
+                || PlayerActivity.deviceFilesInFolder(library, "/Music/A").size() != 2) {
+            throw new AssertionError("library device rescan");
+        }
+        PlayerActivity.Song deviceSong = PlayerActivity.songFromDeviceFile(first);
+        if (deviceSong == null || !PlayerActivity.isDeviceMedia(PlayerActivity.mediaRefOf(deviceSong))
+                || PlayerActivity.isOnlineMedia(PlayerActivity.mediaRefOf(deviceSong))
+                || !PlayerActivity.isOnlineMedia(onlineA) || PlayerActivity.isDeviceMedia(onlineA)
+                || library.saved.contains(PlayerActivity.mediaRefOf(deviceSong).key())
+                || !PlayerActivity.removeDeviceFile(library, third.id) || library.deviceFiles.size() != 2) {
+            throw new AssertionError("library device online separation");
+        }
+        String encoded = PlayerActivity.encodeLibrary(library, "f08-lib-a");
+        PlayerActivity.Library parsed = PlayerActivity.parseLibrary(encoded);
+        if (parsed == null || !"f08-lib-a".equals(parsed.profile) || parsed.deviceFiles.size() != 2
+                || !"like".equals(PlayerActivity.reactionOf(parsed, keyB))
+                || !PlayerActivity.isSavedItem(parsed, albumRef.key())
+                || !PlayerActivity.isFollowedArtist(parsed, artistRef.key())
+                || parsed.podcasts.size() != 1 || parsed.downloads.size() != 1
+                || !parsed.deviceFiles.get(0).tags.contains("lokal")) {
+            throw new AssertionError("library encode roundtrip: " + encoded);
+        }
+        if (PlayerActivity.parseLibrary("{bad") != null
+                || PlayerActivity.parseLibrary("") != null
+                || PlayerActivity.parseLibrary(new JSONObject(encoded).put("version", 2).toString()) != null
+                || PlayerActivity.parseLibrary(new JSONObject(encoded).put("profile", "").toString()) != null
+                || PlayerActivity.parseLibrary(new JSONObject(encoded).put("likes", new JSONArray().put(keyB).put(keyB)).toString()) != null
+                || PlayerActivity.parseLibrary(new JSONObject(encoded).put("dislikes", new JSONArray().put(keyB)).toString()) != null
+                || PlayerActivity.parseLibrary(new JSONObject(encoded).put("saved", new JSONArray().put("bad")).toString()) != null
+                || PlayerActivity.parseLibrary(new JSONObject(encoded).put("device_files", new JSONArray().put(new JSONObject())).toString()) != null) {
+            throw new AssertionError("library invalid accepted");
+        }
+        JSONObject duplicateDevice = new JSONObject(encoded);
+        JSONArray devices = duplicateDevice.getJSONArray("device_files");
+        devices.put(devices.getJSONObject(0));
+        if (PlayerActivity.parseLibrary(duplicateDevice.toString()) != null) {
+            throw new AssertionError("library duplicate device accepted");
+        }
+        String profile = "f08-lib-file";
+        PlayerActivity.deleteLibraryFile(context, profile);
+        File file = PlayerActivity.libraryFile(context, profile);
+        if (!file.getPath().startsWith(context.getFilesDir().getPath())
+                || !PlayerActivity.saveLibrary(context, profile, library)
+                || !file.isFile()) {
+            throw new AssertionError("library save file");
+        }
+        PlayerActivity.Library loaded = PlayerActivity.loadLibrary(context, profile);
+        if (!"like".equals(PlayerActivity.reactionOf(loaded, keyB)) || loaded.deviceFiles.size() != 2
+                || !PlayerActivity.isFollowedArtist(loaded, artistRef.key())
+                || !PlayerActivity.isSavedItem(loaded, albumRef.key())) {
+            throw new AssertionError("library load file");
+        }
+        if (!PlayerActivity.loadLibrary(context, profile + "-other").deviceFiles.isEmpty()
+                || !PlayerActivity.likeItem(library, keyA)
+                || !PlayerActivity.saveLibrary(context, profile + "-other", library)
+                || !PlayerActivity.reactionOf(PlayerActivity.loadLibrary(context, profile), keyB).equals("like")) {
+            throw new AssertionError("library profile isolation");
+        }
+        if (!PlayerActivity.saveSnapshot(context, profile,
+                snapshotJson(profile, new JSONArray(), 0, "off", false, new long[]{}, 22222, 0))) {
+            throw new AssertionError("library empty snapshot save");
+        }
+        if (PlayerActivity.loadLibrary(context, profile).deviceFiles.size() != 2) {
+            throw new AssertionError("library survives empty queue");
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write("{corrupt".getBytes(StandardCharsets.UTF_8));
+        }
+        PlayerActivity.Library reset = PlayerActivity.loadLibrary(context, profile);
+        if (!reset.deviceFiles.isEmpty() || file.exists()) {
+            throw new AssertionError("library corrupt not reset");
+        }
+        File marker = new File(context.getCacheDir(), "library-original.wav");
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write("keep".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.saveLibrary(context, profile, library)
+                || !PlayerActivity.savePlaylistStore(context, profile,
+                    new PlayerActivity.PlaylistStore())
+                || !PlayerActivity.clearProfileData(context, profile)
+                || file.exists() || PlayerActivity.playlistStoreFile(context, profile).exists()
+                || !marker.isFile()) {
+            throw new AssertionError("library clear profile");
+        }
+        PlayerActivity.deleteLibraryFile(context, profile + "-other");
+        marker.delete();
+    }
+
+    private static void checkPlaylistModel(Context context) throws Exception {
+        PlayerActivity.PlaylistStore store = new PlayerActivity.PlaylistStore();
+        store.profile = "f09-owner";
+        if (PlayerActivity.createPlaylist(store, "f09-owner", "   ", "", "") != null) {
+            throw new AssertionError("playlist blank title");
+        }
+        PlayerActivity.Playlist playlist = PlayerActivity.createPlaylist(store, "f09-owner", "Campuran", "Deskripsi", "sampul");
+        if (playlist == null || store.playlists.size() != 1 || !"pl-1".equals(playlist.id)
+                || !"private".equals(playlist.visibility)
+                || !PlayerActivity.canEditPlaylist(playlist, "f09-owner")
+                || !PlayerActivity.canManagePlaylist(playlist, "f09-owner")
+                || PlayerActivity.canViewPlaylist(playlist, "reader")
+                || PlayerActivity.setPlaylistVisibility(playlist, "bogus", "f09-owner")) {
+            throw new AssertionError("playlist create permissions");
+        }
+        if (!PlayerActivity.setPlaylistVisibility(playlist, "public", "f09-owner")
+                || !PlayerActivity.canViewPlaylist(playlist, "reader")
+                || PlayerActivity.canEditPlaylist(playlist, "reader")
+                || !PlayerActivity.setPlaylistVisibility(playlist, "unlisted", "f09-owner")
+                || !PlayerActivity.canViewPlaylist(playlist, "stranger")) {
+            throw new AssertionError("playlist visibility rules");
+        }
+        if (!PlayerActivity.setPlaylistVisibility(playlist, "unlisted", "f09-owner")
+                || !PlayerActivity.setPlaylistRole(playlist, "collab", "collaborator", "f09-owner")
+                || !PlayerActivity.canEditPlaylist(playlist, "collab")
+                || PlayerActivity.canManagePlaylist(playlist, "collab")
+                || !PlayerActivity.setPlaylistRole(playlist, "reader2", "reader", "f09-owner")
+                || !PlayerActivity.canViewPlaylist(playlist, "reader2")
+                || PlayerActivity.canEditPlaylist(playlist, "reader2")
+                || PlayerActivity.setPlaylistRole(playlist, "f09-owner", "reader", "f09-owner")
+                || PlayerActivity.setPlaylistRole(playlist, "other", "owner", "f09-owner")
+                || PlayerActivity.setPlaylistRole(playlist, "other", "reader", "collab")
+                || !PlayerActivity.renamePlaylist(playlist, "Campuran Baru", "collab")
+                || !PlayerActivity.updatePlaylistMeta(playlist, "Campuran Baru", "Deskripsi Baru", "sampul-baru", "collab")
+                || PlayerActivity.renamePlaylist(playlist, "Ditolak", "reader2")
+                || PlayerActivity.setPlaylistVisibility(playlist, "public", "collab")
+                || PlayerActivity.deletePlaylist(store, playlist.id, "collab")
+                || !PlayerActivity.canViewPlaylist(playlist, "stranger")) {
+            throw new AssertionError("playlist roles rules");
+        }
+        PlayerActivity.Library library = new PlayerActivity.Library();
+        library.profile = "reader";
+        if (!PlayerActivity.saveOtherPlaylist(library, playlist, "reader")
+                || !PlayerActivity.isPlaylistSaved(library, playlist)
+                || PlayerActivity.saveOtherPlaylist(library, playlist, "reader")
+                || PlayerActivity.saveOtherPlaylist(library, playlist, "collab")) {
+            throw new AssertionError("playlist save other");
+        }
+        PlayerActivity.Song songA = new PlayerActivity.Song("Satu", "Artis A", "Album A", 3000, "vid-a", null, 0, "search");
+        PlayerActivity.Song songB = new PlayerActivity.Song("Dua", "Artis B", "Album B", 2000, "vid-b", null, 0, "search");
+        PlayerActivity.Song songC = new PlayerActivity.Song("Lokal", "", "", 1000, "content://bloodwave/tone",
+            Uri.parse("content://bloodwave/tone"), 0, "local");
+        PlayerActivity.Song songA2 = new PlayerActivity.Song("Satu", "Artis A", "Album A", 3000, "vid-a", null, 0, "album");
+        if (PlayerActivity.addPlaylistItem(playlist, songA, "reader2") != 0
+                || PlayerActivity.addPlaylistItem(playlist, songA, "f09-owner") != 1
+                || PlayerActivity.addPlaylistItems(playlist, java.util.Arrays.asList(songB, songA2, songC), "collab") != 3
+                || playlist.items.size() != 4
+                || playlist.items.get(0).entryId != 1L || playlist.items.get(3).entryId != 4L
+                || !"youtube_music".equals(playlist.items.get(0).media.source)
+                || !"local".equals(playlist.items.get(3).media.source)
+                || !PlayerActivity.playlistHasDuplicates(playlist)
+                || !PlayerActivity.removePlaylistOccurrence(playlist, 4L, "reader2")
+                || !PlayerActivity.movePlaylistOccurrence(playlist, 3L, 0, "collab")
+                || playlist.items.get(0).entryId != 3L) {
+            throw new AssertionError("playlist occurrence rules");
+        }
+        if (!PlayerActivity.movePlaylistOccurrence(playlist, 3L, 2, "collab")
+                || playlist.items.get(0).entryId != 1L || playlist.items.get(1).entryId != 2L
+                || playlist.items.get(2).entryId != 3L || playlist.items.get(3).entryId != 4L) {
+            throw new AssertionError("playlist move restore");
+        }
+        PlayerActivity.Playlist copy = PlayerActivity.copyPlaylist(store, playlist, "reader");
+        if (copy == null || copy.id.equals(playlist.id) || !"reader".equals(copy.owner)
+                || !"private".equals(copy.visibility) || copy.items.size() != 4
+                || !copy.items.get(2).media.equals(playlist.items.get(2).media)
+                || copy.items.get(0).entryId <= 0 || copy.items.get(2).entryId <= 0
+                || copy.items.get(0).entryId == copy.items.get(2).entryId) {
+            throw new AssertionError("playlist copy");
+        }
+        if (!PlayerActivity.removePlaylistOccurrence(copy, 2L, "reader") || copy.items.size() != 3
+                || !PlayerActivity.sortPlaylist(copy, "title", true, "reader")
+                || !"Satu".equals(copy.items.get(0).title) || !"Satu".equals(copy.items.get(1).title)
+                || !"Lokal".equals(copy.items.get(2).title)
+                || PlayerActivity.playlistHasDuplicates(copy) == false
+                || PlayerActivity.dedupePlaylist(copy, "reader") != 1
+                || copy.items.size() != 2 || PlayerActivity.playlistHasDuplicates(copy)) {
+            throw new AssertionError("playlist sort dedupe");
+        }
+        if (!PlayerActivity.deletePlaylist(store, copy.id, "reader") || store.playlists.size() != 1
+                || PlayerActivity.deletePlaylist(store, playlist.id, "reader2")
+                || store.playlists.size() != 1 || !PlayerActivity.setPlaylistRole(playlist, "reader2", "none", "f09-owner")) {
+            throw new AssertionError("playlist delete permissions");
+        }
+        String encoded = PlayerActivity.encodePlaylistStore(store, "f09-owner");
+        PlayerActivity.PlaylistStore parsed = PlayerActivity.parsePlaylistStore(encoded);
+        if (parsed == null || parsed.playlists.size() != 1 || !"f09-owner".equals(parsed.profile)
+                || parsed.nextId < 3) {
+            throw new AssertionError("playlist store roundtrip");
+        }
+        PlayerActivity.Playlist restored = parsed.playlists.get(0);
+        if (restored.items.size() != 4 || !"Campuran Baru".equals(restored.title)
+                || !"Deskripsi Baru".equals(restored.description)
+                || !"sampul-baru".equals(restored.cover)
+                || !"unlisted".equals(restored.visibility)
+                || !"collaborator".equals(PlayerActivity.playlistRole(restored, "collab"))
+                || restored.items.get(0).entryId != 1L || restored.items.get(2).entryId != 3L
+                || !restored.items.get(0).media.equals(restored.items.get(2).media)
+                || !"local".equals(restored.items.get(3).media.source)) {
+            throw new AssertionError("playlist duplicate roundtrip");
+        }
+        if (PlayerActivity.parsePlaylistStore("{bad") != null
+                || PlayerActivity.parsePlaylistStore("") != null
+                || PlayerActivity.parsePlaylistStore(new JSONObject(encoded).put("version", 2).toString()) != null
+                || PlayerActivity.parsePlaylistStore(new JSONObject(encoded).put("next_id", 0).toString()) != null) {
+            throw new AssertionError("playlist invalid accepted");
+        }
+        JSONObject duplicateOccurrence = new JSONObject(encoded);
+        duplicateOccurrence.getJSONArray("playlists").getJSONObject(0).getJSONArray("items").put(
+            duplicateOccurrence.getJSONArray("playlists").getJSONObject(0).getJSONArray("items").getJSONObject(0));
+        if (PlayerActivity.parsePlaylistStore(duplicateOccurrence.toString()) != null) {
+            throw new AssertionError("playlist duplicate occurrence accepted");
+        }
+        JSONObject badVisibility = new JSONObject(encoded);
+        badVisibility.getJSONArray("playlists").getJSONObject(0).put("visibility", "secret");
+        if (PlayerActivity.parsePlaylistStore(badVisibility.toString()) != null) {
+            throw new AssertionError("playlist bad visibility accepted");
+        }
+        JSONObject badRole = new JSONObject(encoded);
+        badRole.getJSONArray("playlists").getJSONObject(0).put("roles", new JSONObject().put("f09-owner", "reader"));
+        if (PlayerActivity.parsePlaylistStore(badRole.toString()) != null) {
+            throw new AssertionError("playlist bad owner role accepted");
+        }
+        JSONObject duplicatePlaylist = new JSONObject(encoded);
+        duplicatePlaylist.getJSONArray("playlists").put(duplicatePlaylist.getJSONArray("playlists").getJSONObject(0));
+        if (PlayerActivity.parsePlaylistStore(duplicatePlaylist.toString()) != null) {
+            throw new AssertionError("playlist duplicate id accepted");
+        }
+        String exported = PlayerActivity.exportPlaylist(playlist, "f09-owner");
+        if (exported == null) {
+            throw new AssertionError("playlist export");
+        }
+        PlayerActivity.PlaylistStore importStore = new PlayerActivity.PlaylistStore();
+        importStore.profile = "f09-import";
+        PlayerActivity.Playlist imported = PlayerActivity.importPlaylist(importStore, "f09-import", exported);
+        if (imported == null || importStore.playlists.size() != 1 || !"f09-import".equals(imported.owner)
+                || !imported.id.equals(importStore.playlists.get(0).id)
+                || !"Campuran Baru".equals(imported.title) || !"unlisted".equals(imported.visibility)
+                || imported.items.size() != 4 || !imported.items.get(0).media.equals(imported.items.get(2).media)
+                || imported.items.get(0).entryId != 1L || imported.items.get(3).entryId != 4L
+                || !PlayerActivity.canManagePlaylist(imported, "f09-import")) {
+            throw new AssertionError("playlist import roundtrip");
+        }
+        PlayerActivity.PlaylistStore reparsedImport = PlayerActivity.parsePlaylistStore(
+            PlayerActivity.encodePlaylistStore(importStore, "f09-import"));
+        if (reparsedImport == null || reparsedImport.playlists.size() != 1
+                || reparsedImport.playlists.get(0).items.size() != 4
+                || !reparsedImport.playlists.get(0).items.get(0).media.equals(
+                    reparsedImport.playlists.get(0).items.get(2).media)) {
+            throw new AssertionError("playlist import persisted duplicates");
+        }
+        int before = importStore.playlists.size();
+        if (PlayerActivity.importPlaylist(importStore, "f09-import", "{bad") != null
+                || PlayerActivity.importPlaylist(importStore, "f09-import",
+                    new JSONObject(exported).put("format", "other").toString()) != null
+                || PlayerActivity.importPlaylist(importStore, "f09-import",
+                    new JSONObject(exported).put("items", new JSONArray().put(
+                        new JSONObject(exported).getJSONArray("items").getJSONObject(0)).put(
+                        new JSONObject(exported).getJSONArray("items").getJSONObject(0))).toString()) != null
+                || importStore.playlists.size() != before) {
+            throw new AssertionError("playlist invalid import accepted");
+        }
+        PlayerActivity.Playlist suspicious = PlayerActivity.createPlaylist(importStore, "f09-import", "Rahasia", "", "");
+        if (suspicious == null || PlayerActivity.addPlaylistItem(suspicious,
+                new PlayerActivity.Song("Lagu", "Artis", "", 0, "vid?token=secret", null, 0, "search"), "f09-import") != 1) {
+            throw new AssertionError("playlist suspicious item");
+        }
+        if (PlayerActivity.sharePlaylistText(suspicious, "stranger") != null
+                || PlayerActivity.exportPlaylist(suspicious, "stranger") != null) {
+            throw new AssertionError("playlist private share leaked");
+        }
+        String share = PlayerActivity.sharePlaylistText(playlist, "reader");
+        if (share == null || !share.contains("Campuran Baru") || !share.contains("Satu")
+                || !share.contains("https://music.youtube.com/watch?v=vid-a")
+                || share.contains("content://") || share.contains("/storage/") || share.contains("bloodwave/tone")
+                || share.contains("token") || share.contains("temp") || share.contains("googlevideo")
+                || share.contains("local:file")) {
+            throw new AssertionError("playlist share sanitized: " + share);
+        }
+        if (PlayerActivity.safeShareUrl(new PlayerActivity.MediaRef("youtube_music", "track", "vid?token=secret")) != null
+                || PlayerActivity.safeShareUrl(new PlayerActivity.MediaRef("youtube_music", "track", "video-1")) == null
+                || PlayerActivity.shareText(new PlayerActivity.MediaRef("local", "file", "content://bloodwave/tone"), "Tone", null) != null) {
+            throw new AssertionError("share url sanitization");
+        }
+        String profile = "f09-store-file";
+        PlayerActivity.deletePlaylistStoreFile(context, profile);
+        File file = PlayerActivity.playlistStoreFile(context, profile);
+        if (!file.getPath().startsWith(context.getFilesDir().getPath())
+                || !PlayerActivity.savePlaylistStore(context, profile, store) || !file.isFile()) {
+            throw new AssertionError("playlist store save");
+        }
+        PlayerActivity.PlaylistStore loaded = PlayerActivity.loadPlaylistStore(context, profile);
+        if (loaded.playlists.size() != 1 || loaded.playlists.get(0).items.size() != 4
+                || !loaded.playlists.get(0).items.get(0).media.equals(loaded.playlists.get(0).items.get(2).media)
+                || !loaded.playlists.get(0).roles.keySet().contains("collab")) {
+            throw new AssertionError("playlist store load");
+        }
+        if (!PlayerActivity.loadPlaylistStore(context, profile + "-other").playlists.isEmpty()) {
+            throw new AssertionError("playlist store profile isolation");
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write("{corrupt".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.loadPlaylistStore(context, profile).playlists.isEmpty() || file.exists()) {
+            throw new AssertionError("playlist store corrupt not reset");
+        }
+        File marker = new File(context.getCacheDir(), "playlist-original.wav");
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write("keep".getBytes(StandardCharsets.UTF_8));
+        }
+        if (!PlayerActivity.savePlaylistStore(context, profile, store)
+                || !PlayerActivity.clearProfileData(context, profile)
+                || file.exists() || !marker.isFile()) {
+            throw new AssertionError("playlist clear profile");
+        }
+        marker.delete();
+    }
+
+    private static void seedGuestLibraryForSmoke(Context context) throws Exception {
+        PlayerActivity.Library guest = new PlayerActivity.Library();
+        guest.profile = "guest";
+        PlayerActivity.MediaRef likeRef = new PlayerActivity.MediaRef("youtube_music", "track", "smoke-like");
+        PlayerActivity.MediaRef artistRef = new PlayerActivity.MediaRef("youtube_music", "artist", "UC-smoke");
+        PlayerActivity.MediaRef albumRef = new PlayerActivity.MediaRef("youtube_music", "album", "AL-smoke");
+        if (!PlayerActivity.likeItem(guest, likeRef.key())
+                || !PlayerActivity.saveItem(guest, albumRef.key())
+                || !PlayerActivity.followArtist(guest, artistRef)
+                || PlayerActivity.addDeviceFiles(guest, java.util.Arrays.asList(new PlayerActivity.DeviceFile(
+                    "content://bloodwave/smoke", "Smoke File", "Artis", "Album", "/Music", "audio/mpeg", 1000, 10, 20, true))) != 1) {
+            throw new AssertionError("seed guest library");
+        }
+        if (!PlayerActivity.saveLibrary(context, "guest", guest)) throw new AssertionError("seed guest library save");
+        PlayerActivity.PlaylistStore store = new PlayerActivity.PlaylistStore();
+        store.profile = "guest";
+        PlayerActivity.Playlist playlist = PlayerActivity.createPlaylist(store, "guest", "Smoke Playlist", "Deskripsi", "");
+        if (playlist == null || PlayerActivity.addPlaylistItem(playlist,
+                new PlayerActivity.Song("Smoke Song", "Artis", "Album", 1000, "smoke-vid", null, 0, "search"), "guest") != 1
+                || !PlayerActivity.savePlaylistStore(context, "guest", store)) {
+            throw new AssertionError("seed guest playlist save");
+        }
+    }
+
     @Override public void onStart() {
         File wav = new File(getTargetContext().getCacheDir(), "test tone.wav");
         Bundle result = new Bundle();
@@ -774,6 +1180,9 @@ public final class PlaybackTest extends Instrumentation {
             checkSearchNavigation(getTargetContext());
             checkPlayHistory(getTargetContext());
             checkHomeAndDetails(getTargetContext());
+            checkLibraryModel(getTargetContext());
+            checkPlaylistModel(getTargetContext());
+            seedGuestLibraryForSmoke(getTargetContext());
             PlayerActivity app = (PlayerActivity)startActivitySync(
                 new Intent(getTargetContext(), PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             CountDownLatch rendered = new CountDownLatch(1);
@@ -783,6 +1192,9 @@ public final class PlaybackTest extends Instrumentation {
                         || app.sessionRepeatMode() != 0 || app.sessionShuffleActive()
                         || app.sessionPositionMs() != 42000 || app.sessionReady()) {
                     throw new AssertionError("Session restore state");
+                }
+                if (!app.sessionLibraryReady() || app.sessionLikeCount() != 1 || app.sessionPlaylistCount() != 1) {
+                    throw new AssertionError("Library smoke state");
                 }
                 SeekBar slider = findSlider(app.getWindow().getDecorView());
                 if (slider == null || !slider.isAttachedToWindow()) throw new AssertionError("Missing player UI");

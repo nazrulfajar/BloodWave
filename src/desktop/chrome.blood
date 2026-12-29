@@ -266,6 +266,14 @@ fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         .Some(tr) => detail_open_msg(detail_key_for_track(s, tr)),
         .None => Msg.MenuClose,
     }
+    let liked = match resolved_track(s, target) {
+        .Some(tr) => s.library.is_liked(bloodwave.media.media_for_track(tr)),
+        .None => false,
+    }
+    let disliked = match resolved_track(s, target) {
+        .Some(tr) => s.library.is_disliked(bloodwave.media.media_for_track(tr)),
+        .None => false,
+    }
     v.row("menuoverlay", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 96.0, right: 32.0, bottom: 0.0 } }) { mut v =>
         v.spacer("menuspace", .Fill, .Fixed(1.0))
         v.col("contextmenu", ui.Box { w: .Fixed(300.0), style: st.panel, gap: 6.0 }) { mut v =>
@@ -274,6 +282,13 @@ fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             v.button_box("menuplaynow", "Putar sekarang", .Fixed(260.0), .Fixed(44.0), st.btn_red, Msg.MenuPlayNow)
             v.button_box("menuplaynext", "Putar berikutnya", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuPlayNext)
             v.button_box("menuaddqueue", "Tambah ke antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuAddQueue)
+            if has_detail {
+                v.button_box("menulike", if liked { "Batal suka" } else { "Suka" }, .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_like"))
+                v.button_box("menudislike", if disliked { "Batal tidak suka" } else { "Tidak suka" }, .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_dislike"))
+                v.button_box("menusavepl", "Simpan ke playlist", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_save_playlist"))
+                v.button_box("menudownload", "Tambahkan ke unduhan", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_download"))
+                v.button_box("menuupload", "Tambah ke unggahan", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_upload"))
+            }
             if target.list_id == HOME_HISTORY_LIST_ID {
                 v.button_box("menuhistremove", "Hapus dari riwayat", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.QueueRemove(target.entry_id))
             } else if is_queue_target_list(target.list_id) && target.entry_id != 0 {
@@ -377,7 +392,13 @@ fn bw_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         .Lyrics => bw_lyrics(s, mut v, st),
         .Artist => bw_detail_page(s, mut v, st),
         .Album => bw_detail_page(s, mut v, st),
-        .Playlist => bw_detail_page(s, mut v, st),
+        .Playlist => {
+            if s.detail.is_some() {
+                bw_detail_page(s, mut v, st)
+            } else {
+                bw_playlists(s, mut v, st)
+            }
+        },
         .Settings => bw_settings(s, mut v, st),
         .Recap => bw_recap(s, mut v, st),
     }

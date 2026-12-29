@@ -22,6 +22,10 @@ fn is_home_target_list(list_id: u64) -> bool {
     list_id == HOME_HISTORY_LIST_ID || list_id == HOME_QUICK_LIST_ID
 }
 
+fn is_library_target_list(list_id: u64) -> bool {
+    list_id == LIBRARY_ITEMS_LIST_ID
+}
+
 fn validate_row_target(s: State, t: RowTarget) -> bool {
     if t.list_id == SEARCH_LIST_ID {
         if t.revision != s.search_revision {
@@ -37,6 +41,8 @@ fn validate_row_target(s: State, t: RowTarget) -> bool {
         validate_home_quick_target(s, t)
     } else if t.list_id == DETAIL_ITEMS_LIST_ID {
         validate_detail_target(s, t)
+    } else if is_library_target_list(t.list_id) {
+        validate_library_target(s, t)
     } else if is_queue_target_list(t.list_id) {
         if t.revision != s.player.revision {
             return false
@@ -60,6 +66,8 @@ fn resolved_track(s: State, t: RowTarget) -> Option<bloodwave.track.Track> {
         resolved_home_track(s, t)
     } else if t.list_id == DETAIL_ITEMS_LIST_ID {
         resolved_detail_track(s, t)
+    } else if is_library_target_list(t.list_id) {
+        resolved_library_track(s, t)
     } else {
         let idx = s.player.find_entry(t.entry_id)
         if idx == std.u64.MAX {
@@ -110,6 +118,8 @@ fn pick_playable_row(mut s: State, t: RowTarget) -> bool {
         pick_home_row(mut s, t)
     } else if t.list_id == DETAIL_ITEMS_LIST_ID {
         pick_detail_row(mut s, t)
+    } else if is_library_target_list(t.list_id) {
+        pick_library_row(mut s, t)
     } else {
         false
     }
@@ -124,6 +134,8 @@ fn origin_for_target(t: RowTarget) -> str {
         "home"
     } else if t.list_id == DETAIL_ITEMS_LIST_ID {
         "detail"
+    } else if is_library_target_list(t.list_id) {
+        "library"
     } else {
         "queue"
     }
@@ -205,6 +217,15 @@ fn apply_search_results(mut s: State, found: Vec<bloodwave.track.Track>) {
         s.search_status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
     } else {
         s.search_status = "${s.search_results.len()} hasil"
+        for i in 0..s.search_results.len() {
+            match s.search_results.get_cloned(i) {
+                .Some(track) => if !track.video_id.is_empty() {
+                    let _added = s.library.add_catalog_track(track)
+                },
+                .None => {}
+            }
+        }
+        s.lib_revision += 1
     }
 }
 
@@ -223,13 +244,14 @@ fn load_local(mut s: State) -> bool needs { std.sys.Fs, bloodwave.audioengine.Bw
             s.player = bloodwave.queue.Player.from_entries([entry])
             s.pcm = pcm
             s.lines = []
+            let _indexed = host_add_device_only(mut s, path.clone(), track)
             s.status = "Local audio ready. Press Play."
             true
         }
     }
 }
 
-fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.Fs } {
+fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
     match msg {
         .Navigate(target) => {
             desktop_navigate(mut s, target)
@@ -271,6 +293,20 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
                 }
                 s.menu_target = .None
                 handled
+            } else if tab.starts_with("__lib:") {
+                let handled = match handle_library_command(mut s, tab.clone()) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else if tab.starts_with("__pl:") {
+                let handled = match handle_playlist_command(mut s, tab.clone()) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
             } else {
                 if tab == "__history_clear" {
                     let _cleared = clear_search_history(mut s)
@@ -306,10 +342,9 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
             } else if ix == 3 {
                 s.set_big_lyrics = !s.set_big_lyrics
             } else if ix == 4 {
-                s.set_save_history = !s.set_save_history
-                s.play_history.set_paused(!s.set_save_history)
-                s.home_revision += 1
-                let _saved = save_play_history(s.play_history.clone(), s.profile.clone())
+                let next_save = !s.set_save_history
+                let _changed = host_set_history_paused_only(mut s, !next_save)
+                let _saved = host_persist_library(mut s)
             } else if ix == 5 {
                 s.set_yearly_recap = !s.set_yearly_recap
             }
@@ -385,7 +420,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     if pick_search_row(mut s, row) {
                         play_current(mut s, mut cmds)
                     }
-                } else if is_home_target_list(row.list_id) || row.list_id == DETAIL_ITEMS_LIST_ID {
+                } else if is_home_target_list(row.list_id) || row.list_id == DETAIL_ITEMS_LIST_ID || is_library_target_list(row.list_id) {
                     if pick_playable_row(mut s, row) {
                         stop_playback(mut s)
                         play_current(mut s, mut cmds)
@@ -489,18 +524,31 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             let _saved = save_state_snapshot(s)
         }
         .QueryChanged(text) => {
-            s.query = text
-            s.search_input_seq += 1
-            let seq = s.search_input_seq
-            refresh_search_suggestions(mut s)
-            cmds.after(std.time.millis(180), .SearchTabPicked("__debounce:${seq}"))
+            if s.page == Page.Library {
+                s.lib_query = text
+                s.lib_revision += 1
+            } else {
+                s.query = text
+                s.search_input_seq += 1
+                let seq = s.search_input_seq
+                refresh_search_suggestions(mut s)
+                cmds.after(std.time.millis(180), .SearchTabPicked("__debounce:${seq}"))
+            }
         }
         .PathChanged(text) => {
-            s.path = text
+            if s.page == Page.Playlist {
+                s.lib_input = text
+            } else if s.page == Page.Library {
+                s.lib_query = text
+                s.lib_revision += 1
+            } else {
+                s.path = text
+            }
         }
         .OpenLocal => {
             if load_local(mut s) {
                 let _saved = save_state_snapshot(s)
+                let _lib_saved = host_persist_library(mut s)
             }
         }
         .Search => {
@@ -513,6 +561,12 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             } else if tab.starts_with("__detail:") {
                 let _handled = handle_detail_command(mut s, tab, mut cmds)
                 let _saved = save_state_snapshot(s)
+            } else if tab.starts_with("__lib:") {
+                let _handled = handle_library_command(mut s, tab)
+                s.menu_target = .None
+            } else if tab.starts_with("__pl:") {
+                let _handled = handle_playlist_command(mut s, tab)
+                s.menu_target = .None
             } else if tab == "__history_clear" {
                 let _cleared = clear_search_history(mut s)
                 s.menu_target = .None

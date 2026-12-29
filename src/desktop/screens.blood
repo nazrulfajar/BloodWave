@@ -125,7 +125,7 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         }
     }
 }
-fn bw_library(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+fn bw_library_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("library", ui.Box { gap: 20.0 }) { mut v =>
         v.row("libtop", ui.Box { gap: 20.0 }) { mut v =>
             v.col("libpanelwrap", ui.Box { w: .Fixed(540.0) }) { mut v =>
@@ -163,7 +163,7 @@ fn bw_library(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
-fn bw_local(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+fn bw_local_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("local", ui.Box { gap: 16.0 }) { mut v =>
         v.text_box("ltitle", "File audio", .Fill, .Fixed(30.0), st.txt_section24)
         v.text_box("ldetail", "Pilih file WAV atau FLAC.", .Fill, .Fixed(22.0), st.txt_muted16)
@@ -187,7 +187,7 @@ fn bw_local(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
-fn bw_recent(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+fn bw_recent_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("recent", ui.Box { gap: 14.0 }) { mut v =>
         v.text_box("rtitle", "Lagu di sesi ini", .Fill, .Fixed(28.0), st.txt_section24)
         if s.player.entries.is_empty() {
@@ -200,7 +200,7 @@ fn bw_recent(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
-fn bw_liked(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+fn bw_liked_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("liked", ui.Box { gap: 14.0 }) { mut v =>
         v.text_box("dtitle", "Belum ada lagu yang disukai", .Fill, .Fixed(30.0), st.txt_section24)
         v.text_box("ddetail", "Data lagu yang disukai belum tersedia di pemutar ini.", .Fill, .Fixed(22.0), st.txt_muted16)
@@ -369,7 +369,7 @@ fn bw_album(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
-fn bw_playlist(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+fn bw_playlist_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let tracks = state_tracks(s)
     let total = bw_total_ms(tracks)
     v.row("plrow", ui.Box { gap: 32.0 }) { mut v =>

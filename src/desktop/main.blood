@@ -6,7 +6,19 @@ fn self_test_ok() -> bool {
         demo_track("b", "B", "Artist", 1000),
     ])
     let lines = bloodwave.lrc.parse_lrc("[00:01.00]hello world\n[00:03.50]next\n", 10000)
-    p.advance() && bloodwave.lrc.active_index(lines, 3500) == .Some(1) && bloodwave.track.parse_duration_ms("3:45") == 225000
+    let a = demo_track("a", "A", "Artist", 1000)
+    let lib = bloodwave.library.Library.new("guest")
+    let liked = lib.like(a.clone())
+    let pl_id = match lib.create_owned_playlist("guest", "Smoke", "", "") {
+        .Some(id) => id,
+        .None => "",
+    }
+    let added = if pl_id.is_empty() { 0u64 } else { lib.add_playlist_album_tracks("guest", pl_id.clone(), [a.clone()], true) }
+    let shared = match lib.share_playlist("guest", pl_id.clone(), false) {
+        .Some(text) => text,
+        .None => "",
+    }
+    p.advance() && bloodwave.lrc.active_index(lines, 3500) == .Some(1) && bloodwave.track.parse_duration_ms("3:45") == 225000 && liked && added == 1u64 && shared.contains("Smoke")
 }
 
 fn join_from(args: Vec<str>, start: u64) -> str {
@@ -80,6 +92,7 @@ fn run_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost, http.Clie
     ui.Window.run_with(mut sh, mut scene, mut state, 16u64, draw, on)
     let _saved = save_state_snapshot(state)
     let _plays_saved = save_play_history(state.play_history.clone(), state.profile.clone())
+    let _library_saved = save_library(state.library.clone(), state.profile.clone())
     0u8
 }
 

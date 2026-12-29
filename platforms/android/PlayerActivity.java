@@ -1,6 +1,7 @@
 package com.nazrulfajar.bloodwave;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.*;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
@@ -14,6 +15,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.*;
@@ -65,10 +67,17 @@ public final class PlayerActivity extends Activity {
     private static final int S_HOME = 0, S_SEARCH = 1, S_LIBRARY = 2, S_DEVICE = 3, S_RECENT = 4;
     private static final int S_LIKED = 5, S_ARTIST = 6, S_ALBUM = 7, S_PLAYLIST = 8, S_SETTINGS = 9;
     private static final int S_RECAP = 10, S_PLAYER = 11, S_QUEUE = 12, S_LYRICS = 13, S_TRACK = 14;
+    private static final int S_SAVED = 15, S_PODCASTS = 16, S_DOWNLOADS = 17;
     private static final String[] HOME_MOODS = {"Semua", "Senja akustik", "Fokus", "Jazz malam", "Indie lokal"};
     private static final int PLAY_HISTORY_LIMIT = 100;
     private static final int PLAY_HISTORY_MAX_BYTES = 1024 * 1024;
     private static final int SAVED_DETAILS_LIMIT = 500;
+    private static final int LIBRARY_MAX_ITEMS = 5000;
+    private static final int LIBRARY_MAX_DEVICE_FILES = 5000;
+    private static final int LIBRARY_MAX_BYTES = 4 * 1024 * 1024;
+    private static final int PLAYLIST_MAX_ITEMS = 5000;
+    private static final int PLAYLIST_MAX_COUNT = 500;
+    private static final int PLAYLIST_MAX_BYTES = 4 * 1024 * 1024;
 
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final ArrayList<Song> queue = new ArrayList<>();
@@ -102,6 +111,7 @@ public final class PlayerActivity extends Activity {
     private TextView playerState, playerCover, searchHeading, queueCount, queueTitle, queueArtist;
     private TextView queueState, queueCover, lyricsTitle, lyricsArtist, lyricsCover, recapCardSub;
     private TextView libLikedRight, libPlaylistRight, libDeviceRight, libRecentRight;
+    private TextView libSavedRight, libFollowingRight, libPodcastRight, libDownloadRight;
     private TextView nextTitle, nextArtist, nextCover, nextNumber, nextDuration;
     private View miniPlayer, tabBar, lyricsWave;
     private LinearLayout nextCard;
@@ -119,12 +129,15 @@ public final class PlayerActivity extends Activity {
     private GlyphView queueToggleGlyph;
     private SeekBar queueSeek;
     private LinearLayout homeDyn, deviceDyn, recentDyn, likedDyn, artistDyn, albumDyn, playlistDyn, recapDyn, trackDetailDyn;
+    private LinearLayout savedDyn, podcastDyn, downloadDyn;
     private int section = S_HOME, lastTab = S_HOME, moodSelected, searchFilterSelected, overlayReturn = -1;
     private ArrayList<Long> shuffledOrder;
     private QueueSnapshot undoSnapshot;
     private MediaRef artistDetailRef, albumDetailRef, playlistDetailRef, trackDetailRef;
     private final PlayHistory playHistory = new PlayHistory();
-    private final ArrayList<String> savedRefs = new ArrayList<>();
+    private final Library library = new Library();
+    private final PlaylistStore playlists = new PlaylistStore();
+    private boolean artistsFollowedOnly;
     private final HashMap<String, String> detailNames = new HashMap<>();
     private final ArrayList<BackState> backStack = new ArrayList<>();
     private int[] sectionScroll = new int[20];
@@ -136,6 +149,7 @@ public final class PlayerActivity extends Activity {
         int section, moodSelected, searchFilterSelected, scrollY, homeHistoryLimit, homeQuickLimit, recentLimit;
         MediaRef artistRef, albumRef, playlistRef, trackRef;
         String queryText;
+        boolean artistsFollowedOnly;
     }
 
     private static final class QueueSnapshot {
@@ -328,6 +342,13 @@ public final class PlayerActivity extends Activity {
                 removed = true;
             }
         }
+        return removed;
+    }
+
+    static int clearPlayHistory(PlayHistory history) {
+        if (history == null) return 0;
+        int removed = history.entries.size();
+        history.entries.clear();
         return removed;
     }
 
@@ -711,19 +732,15 @@ public final class PlayerActivity extends Activity {
 
     static String shareText(MediaRef ref, String title, List<Song> tracks) {
         if (ref == null || !ref.valid()) return null;
-        if ("youtube_music".equals(ref.source) && "track".equals(ref.kind)) {
-            return "https://music.youtube.com/watch?v=" + ref.id;
-        }
-        if ("youtube_music".equals(ref.source) && "playlist".equals(ref.kind)) {
-            return "https://music.youtube.com/playlist?list=" + ref.id;
-        }
+        String url = safeShareUrl(ref);
+        if (url != null) return url;
         if ("local".equals(ref.source) && "playlist".equals(ref.kind) && tracks != null && !tracks.isEmpty()) {
             StringBuilder out = new StringBuilder();
             for (Song song : tracks) {
                 if (song == null || song.name.trim().isEmpty()) continue;
                 if (out.length() > 0) out.append('\n');
-                out.append(song.name.trim());
-                if (!song.artist.trim().isEmpty()) out.append(" - ").append(song.artist.trim());
+                out.append(singleLineText(song.name));
+                if (!song.artist.trim().isEmpty()) out.append(" - ").append(singleLineText(song.artist));
             }
             return out.length() == 0 ? null : out.toString();
         }
@@ -775,6 +792,1104 @@ public final class PlayerActivity extends Activity {
     private static Long nonNegativeLong(JSONObject object, String key) {
         if (object == null || !object.has(key)) return null;
         return nonNegativeLongValue(object.opt(key));
+    }
+
+    static final class DeviceFile {
+        String id, title, artist, album, folder, mime;
+        long durationMs, sizeBytes, lastModified;
+        boolean selected = true;
+        final LinkedHashSet<String> tags = new LinkedHashSet<>();
+        DeviceFile(String id, String title, String artist, String album, String folder, String mime,
+                long durationMs, long sizeBytes, long lastModified, boolean selected) {
+            this.id = id == null ? "" : id;
+            this.title = title == null ? "" : title;
+            this.artist = artist == null ? "" : artist;
+            this.album = album == null ? "" : album;
+            this.folder = folder == null ? "" : folder;
+            this.mime = mime == null ? "" : mime;
+            this.durationMs = Math.max(0, durationMs);
+            this.sizeBytes = Math.max(0, sizeBytes);
+            this.lastModified = Math.max(0, lastModified);
+            this.selected = selected;
+        }
+    }
+
+    static final class Library {
+        String profile = PROFILE_GUEST;
+        final LinkedHashMap<String, String> reactions = new LinkedHashMap<>();
+        final LinkedHashSet<String> saved = new LinkedHashSet<>();
+        final LinkedHashSet<String> followedArtists = new LinkedHashSet<>();
+        final LinkedHashSet<String> podcasts = new LinkedHashSet<>();
+        final LinkedHashSet<String> downloads = new LinkedHashSet<>();
+        final ArrayList<DeviceFile> deviceFiles = new ArrayList<>();
+    }
+
+    static boolean validLibraryKey(String key) {
+        return parseMediaRefKey(key) != null;
+    }
+
+    static String reactionOf(Library library, String key) {
+        if (library == null || key == null) return "";
+        String value = library.reactions.get(key);
+        return "like".equals(value) || "dislike".equals(value) ? value : "";
+    }
+
+    static boolean likeItem(Library library, String key) {
+        if (library == null || !validLibraryKey(key)) return false;
+        library.reactions.remove(key);
+        library.reactions.put(key, "like");
+        return true;
+    }
+
+    static boolean dislikeItem(Library library, String key) {
+        if (library == null || !validLibraryKey(key)) return false;
+        library.reactions.remove(key);
+        library.reactions.put(key, "dislike");
+        return true;
+    }
+
+    static boolean unlikeItem(Library library, String key) {
+        if (library == null || key == null) return false;
+        return library.reactions.remove(key) != null;
+    }
+
+    static ArrayList<String> likedKeys(Library library) {
+        ArrayList<String> out = new ArrayList<>();
+        if (library == null) return out;
+        for (Map.Entry<String, String> entry : library.reactions.entrySet()) {
+            if ("like".equals(entry.getValue()) && validLibraryKey(entry.getKey())) out.add(entry.getKey());
+        }
+        return out;
+    }
+
+    static ArrayList<String> dislikedKeys(Library library) {
+        ArrayList<String> out = new ArrayList<>();
+        if (library == null) return out;
+        for (Map.Entry<String, String> entry : library.reactions.entrySet()) {
+            if ("dislike".equals(entry.getValue()) && validLibraryKey(entry.getKey())) out.add(entry.getKey());
+        }
+        return out;
+    }
+
+    static boolean saveItem(Library library, String key) {
+        if (library == null || !validLibraryKey(key)) return false;
+        return library.saved.add(key);
+    }
+
+    static boolean removeSavedItem(Library library, String key) {
+        if (library == null || key == null) return false;
+        return library.saved.remove(key);
+    }
+
+    static boolean isSavedItem(Library library, String key) {
+        return library != null && key != null && library.saved.contains(key);
+    }
+
+    static boolean followArtist(Library library, MediaRef ref) {
+        return ref != null && followArtist(library, ref.key());
+    }
+
+    static boolean followArtist(Library library, String key) {
+        if (library == null || !validLibraryKey(key)) return false;
+        return library.followedArtists.add(key);
+    }
+
+    static boolean unfollowArtist(Library library, String key) {
+        if (library == null || key == null) return false;
+        return library.followedArtists.remove(key);
+    }
+
+    static boolean isFollowedArtist(Library library, String key) {
+        return library != null && key != null && library.followedArtists.contains(key);
+    }
+
+    static boolean isFollowedArtist(Library library, MediaRef ref) {
+        return ref != null && isFollowedArtist(library, ref.key());
+    }
+
+    static boolean addPodcast(Library library, String key) {
+        if (library == null || !validLibraryKey(key)) return false;
+        return library.podcasts.add(key);
+    }
+
+    static boolean removePodcast(Library library, String key) {
+        if (library == null || key == null) return false;
+        return library.podcasts.remove(key);
+    }
+
+    static boolean isPodcast(Library library, String key) {
+        return library != null && key != null && library.podcasts.contains(key);
+    }
+
+    static boolean addDownload(Library library, String key) {
+        if (library == null || !validLibraryKey(key)) return false;
+        return library.downloads.add(key);
+    }
+
+    static boolean removeDownload(Library library, String key) {
+        if (library == null || key == null) return false;
+        return library.downloads.remove(key);
+    }
+
+    static boolean isDownload(Library library, String key) {
+        return library != null && key != null && library.downloads.contains(key);
+    }
+
+    static boolean isDeviceMedia(MediaRef ref) {
+        return ref != null && ref.valid() && "local".equals(ref.source) && "file".equals(ref.kind);
+    }
+
+    static boolean isOnlineMedia(MediaRef ref) {
+        return ref != null && ref.valid() && "youtube_music".equals(ref.source);
+    }
+
+    private static String deviceFolder(Uri uri) {
+        if (uri == null) return "";
+        String path = uri.getPath();
+        if (path == null) return "";
+        int slash = path.lastIndexOf('/');
+        return slash > 0 ? path.substring(0, slash) : "";
+    }
+
+    static DeviceFile deviceFileFromSong(Song song) {
+        if (song == null || song.file == null) return null;
+        return new DeviceFile(song.file.toString(), song.name, song.artist, song.album, deviceFolder(song.file),
+            "", song.durationMs, 0, 0, true);
+    }
+
+    static Song songFromDeviceFile(DeviceFile file) {
+        if (file == null || file.id.isEmpty()) return null;
+        String title = file.title.isEmpty() ? file.id : file.title;
+        return new Song(title, file.artist, file.album, file.durationMs, file.id, Uri.parse(file.id), 0, "device");
+    }
+
+    private static boolean validDeviceFile(DeviceFile file) {
+        if (file == null || file.id.isEmpty() || file.id.length() > 4096) return false;
+        if (file.id.indexOf('\n') >= 0 || file.id.indexOf('\r') >= 0) return false;
+        if (file.title.length() > 16384 || file.artist.length() > 16384 || file.album.length() > 16384) return false;
+        if (file.folder.length() > 4096 || file.mime.length() > 128) return false;
+        if (file.durationMs < 0 || file.sizeBytes < 0 || file.lastModified < 0) return false;
+        if (file.tags.size() > 64) return false;
+        for (String tag : file.tags) {
+            if (tag == null || tag.isEmpty() || tag.length() > 64) return false;
+        }
+        return true;
+    }
+
+    static int addDeviceFiles(Library library, List<DeviceFile> files) {
+        if (library == null || files == null) return 0;
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (DeviceFile existing : library.deviceFiles) if (validDeviceFile(existing)) seen.add(existing.id);
+        int added = 0;
+        for (DeviceFile file : files) {
+            if (!validDeviceFile(file) || !seen.add(file.id)) continue;
+            if (library.deviceFiles.size() >= LIBRARY_MAX_DEVICE_FILES) break;
+            library.deviceFiles.add(file);
+            added++;
+        }
+        return added;
+    }
+
+    static ArrayList<DeviceFile> mergeDeviceScan(List<DeviceFile> existing, List<DeviceFile> scanned) {
+        ArrayList<DeviceFile> out = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        if (existing != null) {
+            for (DeviceFile file : existing) {
+                if (!validDeviceFile(file) || !seen.add(file.id) || out.size() >= LIBRARY_MAX_DEVICE_FILES) continue;
+                out.add(file);
+            }
+        }
+        if (scanned != null) {
+            for (DeviceFile file : scanned) {
+                if (!validDeviceFile(file) || !seen.add(file.id) || out.size() >= LIBRARY_MAX_DEVICE_FILES) continue;
+                out.add(file);
+            }
+        }
+        return out;
+    }
+
+    static int rescanDeviceFiles(Library library, List<DeviceFile> scanned) {
+        if (library == null) return 0;
+        ArrayList<DeviceFile> merged = mergeDeviceScan(library.deviceFiles, scanned);
+        int added = Math.max(0, merged.size() - library.deviceFiles.size());
+        library.deviceFiles.clear();
+        library.deviceFiles.addAll(merged);
+        return added;
+    }
+
+    static boolean removeDeviceFile(Library library, String id) {
+        if (library == null || id == null) return false;
+        for (int i = library.deviceFiles.size() - 1; i >= 0; i--) {
+            if (id.equals(library.deviceFiles.get(i).id)) {
+                library.deviceFiles.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean tagDeviceFile(Library library, String id, String tag) {
+        if (library == null || id == null || tag == null) return false;
+        String value = tag.trim();
+        if (value.isEmpty() || value.length() > 64) return false;
+        for (DeviceFile file : library.deviceFiles) {
+            if (id.equals(file.id)) {
+                if (file.tags.contains(value) || file.tags.size() >= 64) return false;
+                file.tags.add(value);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean untagDeviceFile(Library library, String id, String tag) {
+        if (library == null || id == null || tag == null) return false;
+        for (DeviceFile file : library.deviceFiles) {
+            if (id.equals(file.id)) return file.tags.remove(tag);
+        }
+        return false;
+    }
+
+    static ArrayList<DeviceFile> deviceFilesInFolder(Library library, String folder) {
+        ArrayList<DeviceFile> out = new ArrayList<>();
+        if (library == null) return out;
+        String wanted = folder == null ? "" : folder;
+        for (DeviceFile file : library.deviceFiles) if (wanted.equals(file.folder)) out.add(file);
+        return out;
+    }
+
+    private static JSONObject encodeDeviceFile(DeviceFile file) throws JSONException {
+        JSONObject object = new JSONObject();
+        object.put("id", file.id);
+        object.put("title", file.title);
+        object.put("artist", file.artist);
+        object.put("album", file.album);
+        object.put("folder", file.folder);
+        object.put("mime", file.mime);
+        object.put("duration_ms", file.durationMs);
+        object.put("size", file.sizeBytes);
+        object.put("modified", file.lastModified);
+        object.put("selected", file.selected);
+        JSONArray tags = new JSONArray();
+        for (String tag : file.tags) tags.put(tag);
+        object.put("tags", tags);
+        return object;
+    }
+
+    private static DeviceFile parseDeviceFile(JSONObject object) {
+        if (object == null) return null;
+        String id = stringValue(object, "id", false);
+        String title = stringValue(object, "title", true);
+        String artist = stringValue(object, "artist", true);
+        String album = stringValue(object, "album", true);
+        String folder = stringValue(object, "folder", true);
+        String mime = stringValue(object, "mime", true);
+        Long durationMs = nonNegativeLong(object, "duration_ms");
+        Long size = nonNegativeLong(object, "size");
+        Long modified = nonNegativeLong(object, "modified");
+        Object selectedValue = object.opt("selected");
+        JSONArray tagsValue = object.optJSONArray("tags");
+        if (id == null || title == null || artist == null || album == null || folder == null || mime == null
+                || durationMs == null || size == null || modified == null || !(selectedValue instanceof Boolean)
+                || tagsValue == null || tagsValue.length() > 64) return null;
+        DeviceFile file = new DeviceFile(id, title, artist, album, folder, mime, durationMs.longValue(),
+            size.longValue(), modified.longValue(), ((Boolean)selectedValue).booleanValue());
+        for (int i = 0; i < tagsValue.length(); i++) {
+            Object raw = tagsValue.opt(i);
+            if (!(raw instanceof String)) return null;
+            String tag = (String)raw;
+            if (tag.isEmpty() || tag.length() > 64 || !file.tags.add(tag)) return null;
+        }
+        return validDeviceFile(file) ? file : null;
+    }
+
+    private static JSONArray encodeLibraryKeys(Iterable<String> keys) throws JSONException {
+        JSONArray array = new JSONArray();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (String key : keys) {
+            if (!validLibraryKey(key) || !seen.add(key) || seen.size() > LIBRARY_MAX_ITEMS) continue;
+            array.put(key);
+        }
+        return array;
+    }
+
+    private static ArrayList<String> parseLibraryKeys(JSONArray array, int max) {
+        if (array == null || array.length() > max) return null;
+        ArrayList<String> out = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (int i = 0; i < array.length(); i++) {
+            Object raw = array.opt(i);
+            if (!(raw instanceof String)) return null;
+            String key = (String)raw;
+            if (!validLibraryKey(key) || !seen.add(key)) return null;
+            out.add(key);
+        }
+        return out;
+    }
+
+    static String encodeLibrary(Library library, String profile) {
+        if (library == null) return null;
+        String name = safeProfile(profile);
+        if (!validProfileName(name)) return null;
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 1);
+            root.put("profile", name);
+            JSONArray likes = new JSONArray();
+            JSONArray dislikes = new JSONArray();
+            LinkedHashSet<String> seenReactions = new LinkedHashSet<>();
+            for (Map.Entry<String, String> entry : library.reactions.entrySet()) {
+                String key = entry.getKey();
+                String value = entry.getValue();
+                if (!validLibraryKey(key) || !seenReactions.add(key) || seenReactions.size() > LIBRARY_MAX_ITEMS) continue;
+                if ("like".equals(value)) likes.put(key);
+                else if ("dislike".equals(value)) dislikes.put(key);
+            }
+            root.put("likes", likes);
+            root.put("dislikes", dislikes);
+            root.put("saved", encodeLibraryKeys(library.saved));
+            root.put("followed_artists", encodeLibraryKeys(library.followedArtists));
+            root.put("podcasts", encodeLibraryKeys(library.podcasts));
+            root.put("downloads", encodeLibraryKeys(library.downloads));
+            JSONArray device = new JSONArray();
+            LinkedHashSet<String> seenDevice = new LinkedHashSet<>();
+            for (DeviceFile file : library.deviceFiles) {
+                if (!validDeviceFile(file) || !seenDevice.add(file.id) || device.length() >= LIBRARY_MAX_DEVICE_FILES) continue;
+                device.put(encodeDeviceFile(file));
+            }
+            root.put("device_files", device);
+            return root.toString();
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static Library parseLibrary(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        if (raw.getBytes(StandardCharsets.UTF_8).length > LIBRARY_MAX_BYTES) return null;
+        try {
+            JSONObject root = new JSONObject(raw);
+            Long version = nonNegativeLong(root, "version");
+            if (version == null || version.longValue() != 1) return null;
+            String profile = stringValue(root, "profile", false);
+            if (profile == null || !validProfileName(profile)) return null;
+            ArrayList<String> likes = parseLibraryKeys(root.optJSONArray("likes"), LIBRARY_MAX_ITEMS);
+            ArrayList<String> dislikes = parseLibraryKeys(root.optJSONArray("dislikes"), LIBRARY_MAX_ITEMS);
+            ArrayList<String> saved = parseLibraryKeys(root.optJSONArray("saved"), LIBRARY_MAX_ITEMS);
+            ArrayList<String> followed = parseLibraryKeys(root.optJSONArray("followed_artists"), LIBRARY_MAX_ITEMS);
+            ArrayList<String> podcasts = parseLibraryKeys(root.optJSONArray("podcasts"), LIBRARY_MAX_ITEMS);
+            ArrayList<String> downloads = parseLibraryKeys(root.optJSONArray("downloads"), LIBRARY_MAX_ITEMS);
+            if (likes == null || dislikes == null || saved == null || followed == null || podcasts == null || downloads == null) return null;
+            for (String key : likes) if (dislikes.contains(key)) return null;
+            JSONArray deviceValue = root.optJSONArray("device_files");
+            if (deviceValue == null || deviceValue.length() > LIBRARY_MAX_DEVICE_FILES) return null;
+            Library library = new Library();
+            library.profile = profile;
+            for (String key : likes) library.reactions.put(key, "like");
+            for (String key : dislikes) library.reactions.put(key, "dislike");
+            library.saved.addAll(saved);
+            library.followedArtists.addAll(followed);
+            library.podcasts.addAll(podcasts);
+            library.downloads.addAll(downloads);
+            LinkedHashSet<String> seenDevice = new LinkedHashSet<>();
+            for (int i = 0; i < deviceValue.length(); i++) {
+                DeviceFile file = parseDeviceFile(deviceValue.optJSONObject(i));
+                if (file == null || !seenDevice.add(file.id)) return null;
+                library.deviceFiles.add(file);
+            }
+            return library;
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static File libraryFile(Context context, String profile) {
+        String safe = safeProfile(profile);
+        return new File(new File(context.getFilesDir(), "profiles"), safe + ".library.json");
+    }
+
+    private static boolean writeAtomicFile(File file, String raw) {
+        if (file == null || raw == null) return false;
+        File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return false;
+        File temp = new File(dir, file.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(raw.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            try { out.getFD().sync(); } catch (IOException ignored) { }
+        } catch (Exception failure) {
+            temp.delete();
+            return false;
+        }
+        if (!temp.renameTo(file)) {
+            if (file.exists() && !file.delete()) {
+                temp.delete();
+                return false;
+            }
+            if (!temp.renameTo(file)) {
+                temp.delete();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean deleteFileAndTemp(File file) {
+        if (file == null) return false;
+        File temp = new File(file.getParentFile(), file.getName() + ".tmp");
+        boolean removed = false;
+        if (file.exists()) removed = file.delete() || removed;
+        if (temp.exists()) removed = temp.delete() || removed;
+        return removed;
+    }
+
+    static boolean saveLibrary(Context context, String profile, Library library) {
+        if (context == null || library == null) return false;
+        String name = safeProfile(profile);
+        String raw = encodeLibrary(library, name);
+        if (raw == null) return false;
+        return writeAtomicFile(libraryFile(context, name), raw);
+    }
+
+    static Library loadLibrary(Context context, String profile) {
+        String name = safeProfile(profile);
+        Library empty = new Library();
+        empty.profile = name;
+        if (context == null) return empty;
+        File file = libraryFile(context, name);
+        if (!file.exists()) return empty;
+        try {
+            if (file.length() > LIBRARY_MAX_BYTES) {
+                deleteLibraryFile(context, name);
+                return empty;
+            }
+            Library parsed = parseLibrary(readSnapshotFile(file));
+            if (parsed == null || !name.equals(parsed.profile)) {
+                deleteLibraryFile(context, name);
+                return empty;
+            }
+            return parsed;
+        } catch (Exception failure) {
+            deleteLibraryFile(context, name);
+            return empty;
+        }
+    }
+
+    static boolean deleteLibraryFile(Context context, String profile) {
+        if (context == null) return false;
+        return deleteFileAndTemp(libraryFile(context, profile));
+    }
+
+    static final class Playlist {
+        String id, owner, title, description, cover, visibility = "private";
+        final LinkedHashMap<String, String> roles = new LinkedHashMap<>();
+        final ArrayList<HistoryItem> items = new ArrayList<>();
+        long nextOccurrence = 1;
+    }
+
+    static final class PlaylistStore {
+        String profile = PROFILE_GUEST;
+        long nextId = 1;
+        final ArrayList<Playlist> playlists = new ArrayList<>();
+    }
+
+    private static final String VIS_PUBLIC = "public", VIS_UNLISTED = "unlisted", VIS_PRIVATE = "private";
+    private static final String ROLE_OWNER = "owner", ROLE_COLLABORATOR = "collaborator", ROLE_READER = "reader";
+
+    static boolean validVisibility(String visibility) {
+        return VIS_PUBLIC.equals(visibility) || VIS_UNLISTED.equals(visibility) || VIS_PRIVATE.equals(visibility);
+    }
+
+    private static boolean validRole(String role) {
+        return ROLE_OWNER.equals(role) || ROLE_COLLABORATOR.equals(role) || ROLE_READER.equals(role);
+    }
+
+    private static boolean validPlaylistId(String id) {
+        if (id == null || id.isEmpty() || id.length() > 64) return false;
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static String normalizePlaylistTitle(String raw) {
+        if (raw == null) return null;
+        String text = raw.trim();
+        if (text.isEmpty()) return null;
+        return text.length() > 200 ? text.substring(0, 200) : text;
+    }
+
+    private static String normalizePlaylistText(String raw, int max) {
+        if (raw == null) return "";
+        String text = raw.trim();
+        return text.length() > max ? text.substring(0, max) : text;
+    }
+
+    static Playlist findPlaylist(PlaylistStore store, String id) {
+        if (store == null || id == null) return null;
+        for (Playlist playlist : store.playlists) {
+            if (playlist != null && id.equals(playlist.id)) return playlist;
+        }
+        return null;
+    }
+
+    static Playlist findPlaylistById(PlaylistStore store, String id) {
+        return findPlaylist(store, id);
+    }
+
+    static String playlistRole(Playlist playlist, String profile) {
+        if (playlist == null || profile == null) return "";
+        String role = playlist.roles.get(profile);
+        return validRole(role) ? role : "";
+    }
+
+    static boolean canViewPlaylist(Playlist playlist, String profile) {
+        if (playlist == null || !validProfileName(profile)) return false;
+        String role = playlistRole(playlist, profile);
+        if (!role.isEmpty()) return true;
+        return VIS_PUBLIC.equals(playlist.visibility) || VIS_UNLISTED.equals(playlist.visibility);
+    }
+
+    static boolean canEditPlaylist(Playlist playlist, String profile) {
+        String role = playlistRole(playlist, profile);
+        return ROLE_OWNER.equals(role) || ROLE_COLLABORATOR.equals(role);
+    }
+
+    static boolean canManagePlaylist(Playlist playlist, String profile) {
+        return ROLE_OWNER.equals(playlistRole(playlist, profile));
+    }
+
+    static Playlist createPlaylist(PlaylistStore store, String profile, String title, String description, String cover) {
+        if (store == null || !validProfileName(profile) || store.playlists.size() >= PLAYLIST_MAX_COUNT) return null;
+        String name = normalizePlaylistTitle(title);
+        if (name == null) return null;
+        long sequence = Math.max(1, store.nextId);
+        while (findPlaylist(store, "pl-" + sequence) != null) sequence++;
+        Playlist playlist = new Playlist();
+        playlist.id = "pl-" + sequence;
+        playlist.owner = profile;
+        playlist.title = name;
+        playlist.description = normalizePlaylistText(description, 2000);
+        playlist.cover = normalizePlaylistText(cover, 4096);
+        playlist.visibility = VIS_PRIVATE;
+        playlist.roles.put(profile, ROLE_OWNER);
+        store.nextId = sequence + 1;
+        store.playlists.add(playlist);
+        return playlist;
+    }
+
+    static boolean renamePlaylist(Playlist playlist, String title, String actor) {
+        if (playlist == null || !canEditPlaylist(playlist, actor)) return false;
+        String name = normalizePlaylistTitle(title);
+        if (name == null) return false;
+        playlist.title = name;
+        return true;
+    }
+
+    static boolean updatePlaylistMeta(Playlist playlist, String title, String description, String cover, String actor) {
+        if (playlist == null || !canEditPlaylist(playlist, actor)) return false;
+        String name = normalizePlaylistTitle(title);
+        if (name == null) return false;
+        playlist.title = name;
+        playlist.description = normalizePlaylistText(description, 2000);
+        playlist.cover = normalizePlaylistText(cover, 4096);
+        return true;
+    }
+
+    static boolean setPlaylistVisibility(Playlist playlist, String visibility, String actor) {
+        if (playlist == null || !canManagePlaylist(playlist, actor) || !validVisibility(visibility)) return false;
+        playlist.visibility = visibility;
+        return true;
+    }
+
+    static boolean setPlaylistRole(Playlist playlist, String member, String role, String actor) {
+        if (playlist == null || !canManagePlaylist(playlist, actor) || !validProfileName(member)) return false;
+        if (member.equals(playlist.owner)) return false;
+        if (role == null || role.isEmpty() || "none".equals(role)) {
+            return playlist.roles.remove(member) != null;
+        }
+        if (!ROLE_COLLABORATOR.equals(role) && !ROLE_READER.equals(role)) return false;
+        playlist.roles.put(member, role);
+        return true;
+    }
+
+    static Playlist copyPlaylist(PlaylistStore store, Playlist source, String actor) {
+        return copyPlaylist(store, source, actor, null);
+    }
+
+    static Playlist copyPlaylist(PlaylistStore store, Playlist source, String actor, String title) {
+        if (store == null || source == null || !canViewPlaylist(source, actor)) return null;
+        String copyTitle = title == null || title.trim().isEmpty() ? source.title + " (salinan)" : title;
+        Playlist copy = createPlaylist(store, actor, copyTitle, source.description, source.cover);
+        if (copy == null) return null;
+        for (HistoryItem item : source.items) {
+            if (!validHistoryItem(item) || copy.items.size() >= PLAYLIST_MAX_ITEMS) continue;
+            long occurrenceId = nextPlaylistOccurrence(copy);
+            HistoryItem duplicate = new HistoryItem(occurrenceId, item.media, "playlist", item.videoId, item.title,
+                item.artist, item.album, item.durationMs, item.artistId, item.albumId, item.discNo, item.trackNo, item.kind);
+            if (validHistoryItem(duplicate)) copy.items.add(duplicate);
+        }
+        return copy;
+    }
+
+    static boolean deletePlaylist(PlaylistStore store, String playlistId, String actor) {
+        if (store == null || playlistId == null) return false;
+        for (int i = 0; i < store.playlists.size(); i++) {
+            Playlist playlist = store.playlists.get(i);
+            if (playlist != null && playlistId.equals(playlist.id)) {
+                if (!canManagePlaylist(playlist, actor)) return false;
+                store.playlists.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean saveOtherPlaylist(Library library, Playlist playlist, String profile) {
+        if (library == null || playlist == null || !validProfileName(profile) || !canViewPlaylist(playlist, profile)) return false;
+        if (canEditPlaylist(playlist, profile)) return false;
+        return saveItem(library, new MediaRef("local", "playlist", playlist.id).key());
+    }
+
+    static boolean isPlaylistSaved(Library library, Playlist playlist) {
+        return library != null && playlist != null && isSavedItem(library, new MediaRef("local", "playlist", playlist.id).key());
+    }
+
+    private static long nextPlaylistOccurrence(Playlist playlist) {
+        long next = Math.max(1, playlist.nextOccurrence);
+        for (HistoryItem item : playlist.items) if (item.entryId >= next) next = item.entryId + 1;
+        playlist.nextOccurrence = next + 1;
+        return next;
+    }
+
+    static HistoryItem playlistItemOf(Song song, long occurrenceId) {
+        if (song == null || occurrenceId <= 0) return null;
+        MediaRef media = mediaRefOf(song);
+        if (!validHistoryMedia(media)) return null;
+        HistoryItem item = new HistoryItem(occurrenceId, media, "playlist", song.file == null ? song.id : "",
+            song.name, song.artist, song.album, song.durationMs, song.artistId, song.albumId, song.discNo, song.trackNo, song.kind);
+        return validHistoryItem(item) ? item : null;
+    }
+
+    static Song songFromPlaylistItem(HistoryItem item) {
+        if (item == null || item.media == null || !item.media.valid()) return null;
+        boolean local = "local".equals(item.media.source);
+        Uri file = local ? Uri.parse(item.media.id) : null;
+        String songId = local ? item.media.id : (item.videoId.isEmpty() ? item.media.id : item.videoId);
+        String title = item.title.isEmpty() ? item.media.id : item.title;
+        return new Song(title, item.artist, item.album, item.durationMs, songId, file, 0, "playlist",
+            item.artistId, item.albumId, item.discNo, item.trackNo, item.kind);
+    }
+
+    static int addPlaylistItem(Playlist playlist, Song song, String actor) {
+        if (playlist == null || song == null || !canEditPlaylist(playlist, actor) || playlist.items.size() >= PLAYLIST_MAX_ITEMS) return 0;
+        if (!validHistoryMedia(mediaRefOf(song))) return 0;
+        HistoryItem item = playlistItemOf(song, nextPlaylistOccurrence(playlist));
+        if (item == null) return 0;
+        playlist.items.add(item);
+        return 1;
+    }
+
+    static int addPlaylistItems(Playlist playlist, List<Song> songs, String actor) {
+        if (playlist == null || songs == null || !canEditPlaylist(playlist, actor)) return 0;
+        int added = 0;
+        for (Song song : songs) {
+            if (song == null || playlist.items.size() >= PLAYLIST_MAX_ITEMS) continue;
+            if (!validHistoryMedia(mediaRefOf(song))) continue;
+            HistoryItem item = playlistItemOf(song, nextPlaylistOccurrence(playlist));
+            if (item == null) continue;
+            playlist.items.add(item);
+            added++;
+        }
+        return added;
+    }
+
+    static int addPlaylistHistoryItems(Playlist playlist, List<HistoryItem> entries, String actor) {
+        if (playlist == null || entries == null || !canEditPlaylist(playlist, actor)) return 0;
+        int added = 0;
+        for (HistoryItem entry : entries) {
+            if (entry == null || !validHistoryItem(entry) || playlist.items.size() >= PLAYLIST_MAX_ITEMS) continue;
+            long occurrenceId = nextPlaylistOccurrence(playlist);
+            HistoryItem item = new HistoryItem(occurrenceId, entry.media, "playlist", entry.videoId, entry.title,
+                entry.artist, entry.album, entry.durationMs, entry.artistId, entry.albumId, entry.discNo, entry.trackNo, entry.kind);
+            if (!validHistoryItem(item)) continue;
+            playlist.items.add(item);
+            added++;
+        }
+        return added;
+    }
+
+    static boolean removePlaylistOccurrence(Playlist playlist, long occurrenceId, String actor) {
+        if (playlist == null || !canEditPlaylist(playlist, actor)) return false;
+        for (int i = 0; i < playlist.items.size(); i++) {
+            if (playlist.items.get(i).entryId == occurrenceId) {
+                playlist.items.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static int removePlaylistOccurrences(Playlist playlist, List<Long> occurrenceIds, String actor) {
+        if (playlist == null || occurrenceIds == null || !canEditPlaylist(playlist, actor)) return 0;
+        int removed = 0;
+        for (Long id : occurrenceIds) {
+            if (id != null && removePlaylistOccurrence(playlist, id.longValue(), actor)) removed++;
+        }
+        return removed;
+    }
+
+    static boolean movePlaylistOccurrence(Playlist playlist, long occurrenceId, int toIndex, String actor) {
+        if (playlist == null || !canEditPlaylist(playlist, actor) || playlist.items.isEmpty()) return false;
+        int from = -1;
+        for (int i = 0; i < playlist.items.size(); i++) {
+            if (playlist.items.get(i).entryId == occurrenceId) {
+                from = i;
+                break;
+            }
+        }
+        if (from < 0) return false;
+        int target = Math.max(0, Math.min(toIndex, playlist.items.size() - 1));
+        if (from == target) return true;
+        HistoryItem item = playlist.items.remove(from);
+        playlist.items.add(target, item);
+        return true;
+    }
+
+    static boolean sortPlaylist(Playlist playlist, String key, final boolean descending, String actor) {
+        if (playlist == null || !canEditPlaylist(playlist, actor) || key == null) return false;
+        final String field = key.trim().toLowerCase(Locale.ROOT);
+        if (!"title".equals(field) && !"artist".equals(field) && !"album".equals(field) && !"duration".equals(field)) return false;
+        Collections.sort(playlist.items, new Comparator<HistoryItem>() {
+            private String compareText(HistoryItem item) {
+                String value = "title".equals(field) ? item.title : ("artist".equals(field) ? item.artist : item.album);
+                return value == null ? "" : value.toLowerCase(Locale.ROOT);
+            }
+            @Override public int compare(HistoryItem first, HistoryItem second) {
+                int result = "duration".equals(field)
+                    ? Long.compare(first.durationMs, second.durationMs)
+                    : compareText(first).compareTo(compareText(second));
+                return descending ? -result : result;
+            }
+        });
+        return true;
+    }
+
+    static boolean playlistHasDuplicates(Playlist playlist) {
+        if (playlist == null) return false;
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (HistoryItem item : playlist.items) {
+            if (item == null || item.media == null) continue;
+            if (!seen.add(item.media.key())) return true;
+        }
+        return false;
+    }
+
+    static int dedupePlaylist(Playlist playlist, String actor) {
+        if (playlist == null || !canEditPlaylist(playlist, actor)) return 0;
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        int removed = 0;
+        for (int i = 0; i < playlist.items.size(); ) {
+            HistoryItem item = playlist.items.get(i);
+            String key = item == null || item.media == null ? "" : item.media.key();
+            if (key.isEmpty() || !seen.add(key)) {
+                playlist.items.remove(i);
+                removed++;
+            } else {
+                i++;
+            }
+        }
+        return removed;
+    }
+
+    private static boolean safeShareId(String id) {
+        if (id == null || id.isEmpty() || id.length() > 128) return false;
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static String safeShareUrl(MediaRef ref) {
+        if (ref == null || !ref.valid() || !"youtube_music".equals(ref.source) || !safeShareId(ref.id)) return null;
+        if ("track".equals(ref.kind)) return "https://music.youtube.com/watch?v=" + ref.id;
+        if ("playlist".equals(ref.kind)) return "https://music.youtube.com/playlist?list=" + ref.id;
+        return null;
+    }
+
+    private static String singleLineText(String raw) {
+        if (raw == null) return "";
+        return raw.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
+    }
+
+    static String sharePlaylistText(Playlist playlist, String viewer) {
+        if (playlist == null || !canViewPlaylist(playlist, viewer)) return null;
+        StringBuilder out = new StringBuilder();
+        String title = singleLineText(playlist.title);
+        out.append(title.isEmpty() ? "Playlist" : title);
+        for (HistoryItem item : playlist.items) {
+            if (item == null) continue;
+            String itemTitle = singleLineText(item.title);
+            String artist = singleLineText(item.artist);
+            out.append('\n');
+            out.append(itemTitle.isEmpty() ? "Lagu" : itemTitle);
+            if (!artist.isEmpty()) out.append(" - ").append(artist);
+            String url = safeShareUrl(item.media);
+            if (url != null) out.append('\n').append(url);
+        }
+        return out.toString();
+    }
+
+    private static boolean validPlaylist(Playlist playlist) {
+        if (playlist == null || !validPlaylistId(playlist.id) || !validProfileName(playlist.owner)) return false;
+        if (playlist.title == null || playlist.title.length() > 200 || playlist.title.trim().isEmpty()) return false;
+        if (playlist.description == null || playlist.description.length() > 2000) return false;
+        if (playlist.cover == null || playlist.cover.length() > 4096) return false;
+        if (!validVisibility(playlist.visibility)) return false;
+        if (playlist.roles.isEmpty() || playlist.roles.size() > 1000) return false;
+        boolean ownerPresent = false;
+        for (Map.Entry<String, String> entry : playlist.roles.entrySet()) {
+            if (!validProfileName(entry.getKey()) || !validRole(entry.getValue())) return false;
+            if (ROLE_OWNER.equals(entry.getValue())) {
+                if (!entry.getKey().equals(playlist.owner)) return false;
+                ownerPresent = true;
+            }
+        }
+        if (!ownerPresent) return false;
+        if (playlist.nextOccurrence < 1 || playlist.items.size() > PLAYLIST_MAX_ITEMS) return false;
+        LinkedHashSet<Long> ids = new LinkedHashSet<>();
+        for (HistoryItem item : playlist.items) {
+            if (!validHistoryItem(item) || !ids.add(Long.valueOf(item.entryId))) return false;
+        }
+        return true;
+    }
+
+    private static JSONObject encodePlaylist(Playlist playlist) throws JSONException {
+        JSONObject object = new JSONObject();
+        object.put("id", playlist.id);
+        object.put("owner", playlist.owner);
+        object.put("title", playlist.title);
+        object.put("description", playlist.description);
+        object.put("cover", playlist.cover);
+        object.put("visibility", playlist.visibility);
+        JSONObject roles = new JSONObject();
+        for (Map.Entry<String, String> entry : playlist.roles.entrySet()) roles.put(entry.getKey(), entry.getValue());
+        object.put("roles", roles);
+        object.put("next_occurrence", playlist.nextOccurrence);
+        JSONArray items = new JSONArray();
+        for (HistoryItem item : playlist.items) items.put(encodeHistoryItem(item));
+        object.put("items", items);
+        return object;
+    }
+
+    private static ArrayList<HistoryItem> parsePlaylistItems(JSONArray array) {
+        if (array == null || array.length() > PLAYLIST_MAX_ITEMS) return null;
+        ArrayList<HistoryItem> items = new ArrayList<>();
+        LinkedHashSet<Long> ids = new LinkedHashSet<>();
+        for (int i = 0; i < array.length(); i++) {
+            HistoryItem item = parseHistoryItem(array.optJSONObject(i));
+            if (item == null || !ids.add(Long.valueOf(item.entryId))) return null;
+            items.add(item);
+        }
+        return items;
+    }
+
+    private static Playlist parsePlaylistObject(JSONObject object) {
+        if (object == null) return null;
+        String id = stringValue(object, "id", false);
+        String owner = stringValue(object, "owner", false);
+        String title = stringValue(object, "title", false);
+        String description = stringValue(object, "description", true);
+        String cover = stringValue(object, "cover", true);
+        String visibility = stringValue(object, "visibility", false);
+        JSONObject rolesValue = object.optJSONObject("roles");
+        Long nextOccurrenceValue = nonNegativeLong(object, "next_occurrence");
+        JSONArray itemsValue = object.optJSONArray("items");
+        if (id == null || owner == null || title == null || description == null || cover == null || visibility == null
+                || rolesValue == null || nextOccurrenceValue == null || itemsValue == null) return null;
+        if (title.length() > 200 || description.length() > 2000 || cover.length() > 4096 || rolesValue.length() > 1000) return null;
+        Playlist playlist = new Playlist();
+        playlist.id = id;
+        playlist.owner = owner;
+        playlist.title = title;
+        playlist.description = description;
+        playlist.cover = cover;
+        playlist.visibility = visibility;
+        try {
+            Iterator<String> keys = rolesValue.keys();
+            while (keys.hasNext()) {
+                String member = keys.next();
+                Object rawRole = rolesValue.opt(member);
+                if (!(rawRole instanceof String)) return null;
+                playlist.roles.put(member, (String)rawRole);
+            }
+        } catch (RuntimeException failure) {
+            return null;
+        }
+        ArrayList<HistoryItem> items = parsePlaylistItems(itemsValue);
+        if (items == null) return null;
+        playlist.items.addAll(items);
+        long maxOccurrence = 0;
+        for (HistoryItem item : items) if (item.entryId > maxOccurrence) maxOccurrence = item.entryId;
+        playlist.nextOccurrence = Math.max(nextOccurrenceValue.longValue(), maxOccurrence + 1);
+        return validPlaylist(playlist) ? playlist : null;
+    }
+
+    static String encodePlaylistStore(PlaylistStore store, String profile) {
+        if (store == null) return null;
+        String name = safeProfile(profile);
+        if (!validProfileName(name) || store.playlists.size() > PLAYLIST_MAX_COUNT) return null;
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 1);
+            root.put("profile", name);
+            long nextId = Math.max(1, store.nextId);
+            JSONArray list = new JSONArray();
+            LinkedHashSet<String> seenIds = new LinkedHashSet<>();
+            for (Playlist playlist : store.playlists) {
+                if (!validPlaylist(playlist) || !seenIds.add(playlist.id)) return null;
+                if (playlist.id.startsWith("pl-")) {
+                    try {
+                        long number = Long.parseLong(playlist.id.substring(3));
+                        if (number >= nextId) nextId = number + 1;
+                    } catch (NumberFormatException ignored) { }
+                }
+                list.put(encodePlaylist(playlist));
+            }
+            root.put("next_id", nextId);
+            root.put("playlists", list);
+            return root.toString();
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static PlaylistStore parsePlaylistStore(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        if (raw.getBytes(StandardCharsets.UTF_8).length > PLAYLIST_MAX_BYTES) return null;
+        try {
+            JSONObject root = new JSONObject(raw);
+            Long version = nonNegativeLong(root, "version");
+            if (version == null || version.longValue() != 1) return null;
+            String profile = stringValue(root, "profile", false);
+            if (profile == null || !validProfileName(profile)) return null;
+            Long nextId = nonNegativeLong(root, "next_id");
+            JSONArray list = root.optJSONArray("playlists");
+            if (nextId == null || nextId.longValue() < 1 || list == null || list.length() > PLAYLIST_MAX_COUNT) return null;
+            PlaylistStore store = new PlaylistStore();
+            store.profile = profile;
+            store.nextId = nextId.longValue();
+            LinkedHashSet<String> ids = new LinkedHashSet<>();
+            for (int i = 0; i < list.length(); i++) {
+                Playlist playlist = parsePlaylistObject(list.optJSONObject(i));
+                if (playlist == null || !ids.add(playlist.id)) return null;
+                if (playlist.id.startsWith("pl-")) {
+                    try {
+                        long number = Long.parseLong(playlist.id.substring(3));
+                        if (number >= store.nextId) store.nextId = number + 1;
+                    } catch (NumberFormatException ignored) { }
+                }
+                store.playlists.add(playlist);
+            }
+            return store;
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static String exportPlaylist(Playlist playlist, String actor) {
+        if (playlist == null || !validPlaylist(playlist) || !canViewPlaylist(playlist, actor)) return null;
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 1);
+            root.put("format", "bloodwave.playlist");
+            root.put("title", playlist.title);
+            root.put("description", playlist.description);
+            root.put("cover", playlist.cover);
+            root.put("visibility", playlist.visibility);
+            JSONArray items = new JSONArray();
+            for (HistoryItem item : playlist.items) items.put(encodeHistoryItem(item));
+            root.put("items", items);
+            return root.toString();
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static Playlist importPlaylist(PlaylistStore store, String profile, String raw) {
+        if (store == null || !validProfileName(profile) || raw == null || raw.trim().isEmpty()) return null;
+        if (raw.getBytes(StandardCharsets.UTF_8).length > PLAYLIST_MAX_BYTES) return null;
+        try {
+            JSONObject root = new JSONObject(raw);
+            Long version = nonNegativeLong(root, "version");
+            if (version == null || version.longValue() != 1 || !"bloodwave.playlist".equals(stringValue(root, "format", false))) return null;
+            String title = stringValue(root, "title", false);
+            String description = stringValue(root, "description", true);
+            String cover = stringValue(root, "cover", true);
+            String visibility = stringValue(root, "visibility", false);
+            JSONArray itemsValue = root.optJSONArray("items");
+            if (title == null || title.trim().isEmpty() || title.length() > 200) return null;
+            if (description == null || description.length() > 2000 || cover == null || cover.length() > 4096) return null;
+            if (!validVisibility(visibility) || itemsValue == null) return null;
+            ArrayList<HistoryItem> items = parsePlaylistItems(itemsValue);
+            if (items == null) return null;
+            Playlist created = createPlaylist(store, profile, title, description, cover);
+            if (created == null) return null;
+            created.visibility = visibility;
+            created.items.addAll(items);
+            long maxOccurrence = 0;
+            for (HistoryItem item : items) if (item.entryId > maxOccurrence) maxOccurrence = item.entryId;
+            created.nextOccurrence = Math.max(created.nextOccurrence, maxOccurrence + 1);
+            return created;
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    static File playlistStoreFile(Context context, String profile) {
+        String safe = safeProfile(profile);
+        return new File(new File(context.getFilesDir(), "profiles"), safe + ".playlists.json");
+    }
+
+    static boolean savePlaylistStore(Context context, String profile, PlaylistStore store) {
+        if (context == null || store == null) return false;
+        String name = safeProfile(profile);
+        String raw = encodePlaylistStore(store, name);
+        if (raw == null) return false;
+        return writeAtomicFile(playlistStoreFile(context, name), raw);
+    }
+
+    static PlaylistStore loadPlaylistStore(Context context, String profile) {
+        String name = safeProfile(profile);
+        PlaylistStore empty = new PlaylistStore();
+        empty.profile = name;
+        if (context == null) return empty;
+        File file = playlistStoreFile(context, name);
+        if (!file.exists()) return empty;
+        try {
+            if (file.length() > PLAYLIST_MAX_BYTES) {
+                deletePlaylistStoreFile(context, name);
+                return empty;
+            }
+            PlaylistStore parsed = parsePlaylistStore(readSnapshotFile(file));
+            if (parsed == null || !name.equals(parsed.profile)) {
+                deletePlaylistStoreFile(context, name);
+                return empty;
+            }
+            return parsed;
+        } catch (Exception failure) {
+            deletePlaylistStoreFile(context, name);
+            return empty;
+        }
+    }
+
+    static boolean deletePlaylistStoreFile(Context context, String profile) {
+        if (context == null) return false;
+        return deleteFileAndTemp(playlistStoreFile(context, profile));
     }
 
     static JSONObject parseSnapshot(String raw) {
@@ -928,14 +2043,24 @@ public final class PlayerActivity extends Activity {
         try {
             JSONObject normalized = parseSnapshot(readSnapshotFile(file));
             if (normalized == null || !name.equals(normalized.optString("profile", ""))) {
-                clearProfileData(context, name);
+                deleteSnapshotFile(context, name);
                 return null;
             }
             return normalized.toString();
         } catch (Exception failure) {
-            clearProfileData(context, name);
+            deleteSnapshotFile(context, name);
             return null;
         }
+    }
+
+    static boolean deleteSnapshotFile(Context context, String profile) {
+        if (context == null) return false;
+        File file = profileFile(context, profile);
+        File temp = new File(file.getParentFile(), file.getName() + ".tmp");
+        boolean removed = false;
+        if (file.exists()) removed = file.delete() || removed;
+        if (temp.exists()) removed = temp.delete() || removed;
+        return removed;
     }
 
     static boolean saveSnapshot(Context context, String profile, String raw) {
@@ -976,6 +2101,8 @@ public final class PlayerActivity extends Activity {
         boolean removed = deleteSearchHistoryFile(context, name);
         removed = deletePlayHistoryFile(context, name) || removed;
         removed = deleteSavedDetailsFile(context, name) || removed;
+        removed = deleteLibraryFile(context, name) || removed;
+        removed = deletePlaylistStoreFile(context, name) || removed;
         if (file.exists()) removed = file.delete() || removed;
         if (temp.exists()) removed = temp.delete() || removed;
         return removed;
@@ -1190,9 +2317,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private int localCount() {
-        int n = 0;
-        for (Song s : queue) if (s.file != null) n++;
-        return n;
+        return library.deviceFiles.size();
     }
 
     private ArrayList<String> distinct(boolean artist) {
@@ -1449,7 +2574,7 @@ public final class PlayerActivity extends Activity {
             restoredPaused = false;
             nextEntryId = 1;
             undoSnapshot = null;
-            clearProfileData(this, PROFILE_GUEST);
+            deleteSnapshotFile(this, PROFILE_GUEST);
         }
     }
 
@@ -1912,6 +3037,11 @@ public final class PlayerActivity extends Activity {
             MediaRef ref = mediaRefOf(song);
             if (ref.valid() && !unique.containsKey(ref.key())) unique.put(ref.key(), song);
         }
+        for (DeviceFile file : library.deviceFiles) {
+            Song song = songFromDeviceFile(file);
+            MediaRef ref = mediaRefOf(song);
+            if (ref.valid() && !unique.containsKey(ref.key())) unique.put(ref.key(), song);
+        }
         return new ArrayList<>(unique.values());
     }
 
@@ -1960,6 +3090,7 @@ public final class PlayerActivity extends Activity {
             else addQueueResolved(song);
             return true;
         });
+        addPlaylistQuickMenuItems(menu, source);
         menu.getMenu().add("Detail lagu").setOnMenuItemClickListener(item -> {
             Song song = source.resolve();
             if (song == null) notice("Item ini sudah tidak tersedia.");
@@ -2025,6 +3156,10 @@ public final class PlayerActivity extends Activity {
             else openTrackDetail(song);
             return true;
         });
+        addPlaylistQuickMenuItems(menu, () -> {
+            HistoryItem current = findHistoryItem(entryId, mediaKey);
+            return current == null ? null : songFromHistory(current);
+        });
         menu.getMenu().add("Hapus dari riwayat").setOnMenuItemClickListener(choice -> {
             if (removePlayHistory(playHistory, entryId, mediaKey)) {
                 savePlayHistory(this, PROFILE_GUEST, playHistory);
@@ -2043,23 +3178,88 @@ public final class PlayerActivity extends Activity {
         return null;
     }
 
+    private void persistLibrary() {
+        if (!saveLibrary(this, PROFILE_GUEST, library)) notice("Gagal menyimpan pustaka.");
+    }
+
+    private void persistPlaylists() {
+        if (!savePlaylistStore(this, PROFILE_GUEST, playlists)) notice("Gagal menyimpan playlist.");
+    }
+
     private void toggleSaved(MediaRef ref, String title, List<Song> tracks) {
         if (ref == null || !ref.valid()) {
             notice("Item ini tidak dapat disimpan.");
             return;
         }
         String key = ref.key();
-        if (savedRefs.contains(key)) {
-            savedRefs.remove(key);
-            saveSavedDetails(this, PROFILE_GUEST, savedRefs);
+        if (isSavedItem(library, key)) {
+            removeSavedItem(library, key);
+            persistLibrary();
             notice("Dihapus dari tersimpan.");
         } else {
-            savedRefs.add(0, key);
-            while (savedRefs.size() > SAVED_DETAILS_LIMIT) savedRefs.remove(savedRefs.size() - 1);
-            saveSavedDetails(this, PROFILE_GUEST, savedRefs);
+            saveItem(library, key);
+            persistLibrary();
             if (title != null && !title.isEmpty()) detailNames.put(key, title);
             notice("Disimpan di perangkat ini.");
         }
+        rebuildLists();
+    }
+
+    private void toggleLike(Song song) {
+        if (song == null) return;
+        MediaRef ref = mediaRefOf(song);
+        if (!ref.valid()) {
+            notice("Lagu ini tidak dapat disukai.");
+            return;
+        }
+        String key = ref.key();
+        if ("like".equals(reactionOf(library, key))) {
+            unlikeItem(library, key);
+            notice("Batal suka.");
+        } else {
+            likeItem(library, key);
+            detailNames.put(key, song.name);
+            notice("Disukai.");
+        }
+        persistLibrary();
+        rebuildLists();
+    }
+
+    private void toggleDislike(Song song) {
+        if (song == null) return;
+        MediaRef ref = mediaRefOf(song);
+        if (!ref.valid()) {
+            notice("Lagu ini tidak dapat ditandai.");
+            return;
+        }
+        String key = ref.key();
+        if ("dislike".equals(reactionOf(library, key))) {
+            unlikeItem(library, key);
+            notice("Batal tidak suka.");
+        } else {
+            dislikeItem(library, key);
+            detailNames.put(key, song.name);
+            notice("Ditandai tidak suka.");
+        }
+        persistLibrary();
+        rebuildLists();
+    }
+
+    private void toggleFollow(MediaRef ref, String title) {
+        if (ref == null || !ref.valid()) {
+            notice("Artis ini tidak dapat diikuti.");
+            return;
+        }
+        String key = ref.key();
+        if (isFollowedArtist(library, key)) {
+            unfollowArtist(library, key);
+            notice("Berhenti mengikuti artis.");
+        } else {
+            followArtist(library, key);
+            if (title != null && !title.isEmpty()) detailNames.put(key, title);
+            notice("Mengikuti artis.");
+        }
+        persistLibrary();
         rebuildLists();
     }
 
@@ -2087,6 +3287,607 @@ public final class PlayerActivity extends Activity {
         } catch (RuntimeException failure) {
             notice("Tidak ada aplikasi untuk membagikan item ini.");
         }
+    }
+
+    private interface TextCallback {
+        void run(String text);
+    }
+
+    private void promptText(String heading, String initial, boolean multiline, final TextCallback callback) {
+        final EditText input = new EditText(this);
+        input.setText(initial == null ? "" : initial);
+        input.setSelection(input.getText().length());
+        input.setTextColor(TEXT);
+        input.setHintTextColor(MUTED);
+        if (multiline) {
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            input.setMinLines(4);
+            input.setMaxLines(10);
+            input.setGravity(Gravity.TOP | Gravity.START);
+        } else {
+            input.setInputType(InputType.TYPE_CLASS_TEXT);
+        }
+        new AlertDialog.Builder(this).setTitle(heading).setView(input)
+            .setPositiveButton("Simpan", (dialog, which) -> callback.run(input.getText().toString()))
+            .setNegativeButton("Batal", null).show();
+    }
+
+    private String visibilityLabel(String visibility) {
+        if (VIS_PUBLIC.equals(visibility)) return "Publik";
+        if (VIS_UNLISTED.equals(visibility)) return "Tidak tercantum";
+        return "Privat";
+    }
+
+    private String roleLabel(String role) {
+        if (ROLE_OWNER.equals(role)) return "Pemilik";
+        if (ROLE_COLLABORATOR.equals(role)) return "Kolaborator";
+        if (ROLE_READER.equals(role)) return "Pembaca";
+        return "Pembaca";
+    }
+
+    private void createPlaylistFlow() {
+        promptText("Playlist baru", "", false, text -> {
+            String title = text.trim().isEmpty() ? "Playlist baru" : text;
+            Playlist created = createPlaylist(playlists, PROFILE_GUEST, title, "", "");
+            if (created == null) {
+                notice("Playlist tidak dapat dibuat.");
+                return;
+            }
+            persistPlaylists();
+            openDetail(new MediaRef("local", "playlist", created.id), S_PLAYLIST, created.title);
+        });
+    }
+
+    private void importPlaylistFlow() {
+        promptText("Impor referensi playlist", "", true, text -> {
+            Playlist imported = importPlaylist(playlists, PROFILE_GUEST, text);
+            if (imported == null) {
+                notice("Data playlist tidak valid.");
+                return;
+            }
+            persistPlaylists();
+            openDetail(new MediaRef("local", "playlist", imported.id), S_PLAYLIST, imported.title);
+        });
+    }
+
+    private void exportPlaylistFlow(Playlist playlist) {
+        String raw = exportPlaylist(playlist, PROFILE_GUEST);
+        if (raw == null) {
+            notice("Playlist ini tidak dapat diekspor.");
+            return;
+        }
+        ClipboardManager clipboard = (ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("BloodWave playlist", raw));
+        notice("Referensi playlist diekspor ke papan klip.");
+    }
+
+    private void sharePlaylistFlow(Playlist playlist) {
+        String text = sharePlaylistText(playlist, PROFILE_GUEST);
+        if (text == null || text.trim().isEmpty()) {
+            notice("Playlist ini tidak dapat dibagikan.");
+            return;
+        }
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, text);
+        try {
+            startActivity(Intent.createChooser(send, "Bagikan playlist"));
+        } catch (RuntimeException failure) {
+            notice("Tidak ada aplikasi untuk membagikan playlist ini.");
+        }
+    }
+
+    private void confirmDeletePlaylist(final Playlist playlist) {
+        if (playlist == null) return;
+        new AlertDialog.Builder(this).setTitle("Hapus playlist?")
+            .setMessage("Hapus \"" + playlist.title + "\"? Tindakan ini tidak dapat dibatalkan.")
+            .setPositiveButton("Hapus", (dialog, which) -> {
+                if (deletePlaylist(playlists, playlist.id, PROFILE_GUEST)) {
+                    persistPlaylists();
+                    if (playlistDetailRef != null && playlist.id.equals(playlistDetailRef.id)) playlistDetailRef = null;
+                    rebuildLists();
+                    showSection(S_PLAYLIST);
+                    notice("Playlist dihapus.");
+                } else {
+                    notice("Playlist ini tidak dapat dihapus.");
+                }
+            })
+            .setNegativeButton("Batal", null).show();
+    }
+
+    private void choosePlaylistVisibility(final Playlist playlist) {
+        final String[] labels = {"Publik", "Tidak tercantum", "Privat"};
+        final String[] values = {VIS_PUBLIC, VIS_UNLISTED, VIS_PRIVATE};
+        int checked = 0;
+        for (int i = 0; i < values.length; i++) if (values[i].equals(playlist.visibility)) checked = i;
+        final AlertDialog[] holder = new AlertDialog[1];
+        holder[0] = new AlertDialog.Builder(this).setTitle("Visibilitas playlist")
+            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                if (setPlaylistVisibility(playlist, values[which], PROFILE_GUEST)) {
+                    persistPlaylists();
+                    rebuildLists();
+                } else {
+                    notice("Hanya pemilik yang dapat mengubah visibilitas.");
+                }
+                if (holder[0] != null) holder[0].dismiss();
+            })
+            .setNegativeButton("Batal", null).show();
+    }
+
+    private void copyPlaylistFlow(final Playlist playlist) {
+        Playlist copy = copyPlaylist(playlists, playlist, PROFILE_GUEST, null);
+        if (copy == null) {
+            notice("Playlist ini tidak dapat disalin.");
+            return;
+        }
+        persistPlaylists();
+        notice("Playlist disalin.");
+        openDetail(new MediaRef("local", "playlist", copy.id), S_PLAYLIST, copy.title);
+    }
+
+    private void showPlaylistMenu(View anchor, final Playlist playlist) {
+        if (playlist == null) return;
+        PopupMenu menu = new PopupMenu(this, anchor);
+        final boolean canEdit = canEditPlaylist(playlist, PROFILE_GUEST);
+        final boolean canManage = canManagePlaylist(playlist, PROFILE_GUEST);
+        if (canEdit) {
+            menu.getMenu().add("Ubah nama").setOnMenuItemClickListener(item -> {
+                promptText("Ubah nama playlist", playlist.title, false, text -> {
+                    if (renamePlaylist(playlist, text, PROFILE_GUEST)) {
+                        persistPlaylists();
+                        rebuildLists();
+                    } else notice("Nama playlist tidak valid.");
+                });
+                return true;
+            });
+            menu.getMenu().add("Ubah deskripsi").setOnMenuItemClickListener(item -> {
+                promptText("Deskripsi playlist", playlist.description, true, text -> {
+                    if (updatePlaylistMeta(playlist, playlist.title, text, playlist.cover, PROFILE_GUEST)) {
+                        persistPlaylists();
+                        rebuildLists();
+                    }
+                });
+                return true;
+            });
+            menu.getMenu().add("Ubah sampul").setOnMenuItemClickListener(item -> {
+                promptText("Sampul playlist", playlist.cover, false, text -> {
+                    if (updatePlaylistMeta(playlist, playlist.title, playlist.description, text, PROFILE_GUEST)) {
+                        persistPlaylists();
+                        rebuildLists();
+                    }
+                });
+                return true;
+            });
+            menu.getMenu().add("Urutkan judul A-Z").setOnMenuItemClickListener(item -> {
+                sortPlaylist(playlist, "title", false, PROFILE_GUEST);
+                persistPlaylists();
+                rebuildLists();
+                return true;
+            });
+            menu.getMenu().add("Urutkan artis A-Z").setOnMenuItemClickListener(item -> {
+                sortPlaylist(playlist, "artist", false, PROFILE_GUEST);
+                persistPlaylists();
+                rebuildLists();
+                return true;
+            });
+            menu.getMenu().add("Hapus duplikat").setOnMenuItemClickListener(item -> {
+                int removed = dedupePlaylist(playlist, PROFILE_GUEST);
+                persistPlaylists();
+                rebuildLists();
+                notice(removed > 0 ? removed + " duplikat dihapus." : "Tidak ada duplikat.");
+                return true;
+            });
+        }
+        if (canManage) {
+            menu.getMenu().add("Visibilitas").setOnMenuItemClickListener(item -> {
+                choosePlaylistVisibility(playlist);
+                return true;
+            });
+            menu.getMenu().add("Hapus playlist").setOnMenuItemClickListener(item -> {
+                confirmDeletePlaylist(playlist);
+                return true;
+            });
+        }
+        menu.getMenu().add("Salin playlist").setOnMenuItemClickListener(item -> {
+            copyPlaylistFlow(playlist);
+            return true;
+        });
+        menu.getMenu().add("Ekspor referensi").setOnMenuItemClickListener(item -> {
+            exportPlaylistFlow(playlist);
+            return true;
+        });
+        menu.getMenu().add("Tutup");
+        menu.show();
+    }
+
+    private void addQueueToPlaylist(final Playlist playlist) {
+        if (queue.isEmpty()) {
+            notice("Antrean kosong.");
+            return;
+        }
+        int added = addPlaylistItems(playlist, new ArrayList<>(queue), PROFILE_GUEST);
+        persistPlaylists();
+        rebuildLists();
+        notice(added > 0 ? added + " lagu ditambahkan ke playlist." : "Tidak ada lagu yang dapat ditambahkan.");
+    }
+
+    private void choosePlaylistForSongs(final List<Song> songs) {
+        if (songs == null || songs.isEmpty()) {
+            notice("Tidak ada lagu untuk ditambahkan.");
+            return;
+        }
+        final ArrayList<Playlist> editable = new ArrayList<>();
+        for (Playlist playlist : playlists.playlists) if (canEditPlaylist(playlist, PROFILE_GUEST)) editable.add(playlist);
+        String[] labels = new String[editable.size() + 1];
+        for (int i = 0; i < editable.size(); i++) labels[i] = editable.get(i).title + " (" + editable.get(i).items.size() + ")";
+        labels[editable.size()] = "Buat playlist baru";
+        new AlertDialog.Builder(this).setTitle("Tambah ke playlist").setItems(labels, (dialog, which) -> {
+            if (which == editable.size()) {
+                promptText("Playlist baru", "", false, text -> {
+                    String title = text.trim().isEmpty() ? "Playlist baru" : text;
+                    Playlist created = createPlaylist(playlists, PROFILE_GUEST, title, "", "");
+                    if (created == null) {
+                        notice("Playlist tidak dapat dibuat.");
+                        return;
+                    }
+                    int added = addPlaylistItems(created, songs, PROFILE_GUEST);
+                    persistPlaylists();
+                    rebuildLists();
+                    notice(added + " lagu ditambahkan ke playlist baru.");
+                });
+                return;
+            }
+            Playlist target = editable.get(which);
+            int added = addPlaylistItems(target, songs, PROFILE_GUEST);
+            persistPlaylists();
+            rebuildLists();
+            notice(added + " lagu ditambahkan ke " + target.title + ".");
+        }).show();
+    }
+
+    private void addPlaylistQuickMenuItems(PopupMenu menu, final TrackMenuTarget source) {
+        Song probe = source.resolve();
+        if (probe == null) return;
+        final MediaRef ref = mediaRefOf(probe);
+        if (!ref.valid()) return;
+        final String key = ref.key();
+        final String reaction = reactionOf(library, key);
+        if ("like".equals(reaction)) {
+            menu.getMenu().add("Batal suka").setOnMenuItemClickListener(item -> {
+                Song song = source.resolve();
+                if (song != null) toggleLike(song);
+                return true;
+            });
+        } else {
+            menu.getMenu().add("Suka").setOnMenuItemClickListener(item -> {
+                Song song = source.resolve();
+                if (song != null) toggleLike(song);
+                return true;
+            });
+        }
+        if ("dislike".equals(reaction)) {
+            menu.getMenu().add("Batal tidak suka").setOnMenuItemClickListener(item -> {
+                Song song = source.resolve();
+                if (song != null) toggleDislike(song);
+                return true;
+            });
+        } else {
+            menu.getMenu().add("Tidak suka").setOnMenuItemClickListener(item -> {
+                Song song = source.resolve();
+                if (song != null) toggleDislike(song);
+                return true;
+            });
+        }
+        menu.getMenu().add(isSavedItem(library, key) ? "Hapus tersimpan" : "Simpan").setOnMenuItemClickListener(item -> {
+            Song song = source.resolve();
+            if (song == null) notice("Item ini sudah tidak tersedia.");
+            else toggleSaved(mediaRefOf(song), song.name, null);
+            return true;
+        });
+        menu.getMenu().add("Tambah ke playlist").setOnMenuItemClickListener(item -> {
+            Song song = source.resolve();
+            if (song == null) {
+                notice("Item ini sudah tidak tersedia.");
+                return true;
+            }
+            ArrayList<Song> single = new ArrayList<>();
+            single.add(song);
+            choosePlaylistForSongs(single);
+            return true;
+        });
+    }
+
+    private void rescanDeviceIndex() {
+        ArrayList<DeviceFile> scanned = new ArrayList<>();
+        for (Song song : queue) {
+            DeviceFile file = deviceFileFromSong(song);
+            if (file != null) scanned.add(file);
+        }
+        int added = rescanDeviceFiles(library, scanned);
+        persistLibrary();
+        rebuildLists();
+        notice("Pemindaian selesai. " + library.deviceFiles.size() + " file di indeks"
+            + (added > 0 ? ", " + added + " baru." : "."));
+    }
+
+    private void showDeviceFileMenu(View anchor, final DeviceFile file) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Putar").setOnMenuItemClickListener(item -> {
+            Song song = songFromDeviceFile(file);
+            if (song != null) playResolvedSong(song);
+            return true;
+        });
+        menu.getMenu().add("Tambah tag").setOnMenuItemClickListener(item -> {
+            promptText("Tambah tag", "", false, text -> {
+                if (tagDeviceFile(library, file.id, text)) {
+                    persistLibrary();
+                    rebuildLists();
+                } else notice("Tag tidak valid atau sudah ada.");
+            });
+            return true;
+        });
+        menu.getMenu().add("Hapus dari indeks").setOnMenuItemClickListener(item -> {
+            if (removeDeviceFile(library, file.id)) {
+                persistLibrary();
+                rebuildLists();
+                notice("File dihapus dari indeks.");
+            }
+            return true;
+        });
+        menu.getMenu().add("Tutup");
+        menu.show();
+    }
+
+    private void addPlaylistTrackRows(LinearLayout parent, final Playlist playlist) {
+        int index = 0;
+        for (final HistoryItem item : new ArrayList<>(playlist.items)) {
+            final int rowIndex = index;
+            final Song song = songFromPlaylistItem(item);
+            if (song == null) {
+                index++;
+                continue;
+            }
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(UiKit.dp(this, 64));
+            row.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
+            row.setTag("playlist.item." + item.entryId);
+            parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            addSongNumber(row, rowIndex + 1, sameMedia(currentSong(), song));
+            TextView cover = UiKit.makeCover(this, 15);
+            bindCover(cover, song, 10);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48));
+            clp.setMargins(UiKit.dp(this, 8), 0, UiKit.dp(this, 12), 0);
+            row.addView(cover, clp);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            addSongTexts(col, song, sameMedia(currentSong(), song), false);
+            if (canEditPlaylist(playlist, PROFILE_GUEST)) {
+                FrameLayout menu = iconButton(GlyphView.DOTS, SECONDARY, 0, false, 40, 18,
+                    "Menu item playlist " + song.name, v -> showPlaylistItemMenu(v, playlist, item.entryId, rowIndex));
+                row.addView(menu, new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 48)));
+            }
+            row.setOnClickListener(v -> playPlaylistFrom(playlist, rowIndex));
+            index++;
+        }
+    }
+
+    private void showPlaylistItemMenu(View anchor, final Playlist playlist, final long occurrenceId, final int index) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Putar sekarang").setOnMenuItemClickListener(item -> {
+            playPlaylistFrom(playlist, index);
+            return true;
+        });
+        if (canEditPlaylist(playlist, PROFILE_GUEST)) {
+            menu.getMenu().add("Pindah ke atas").setOnMenuItemClickListener(item -> {
+                if (movePlaylistOccurrence(playlist, occurrenceId, index - 1, PROFILE_GUEST)) {
+                    persistPlaylists();
+                    rebuildLists();
+                }
+                return true;
+            });
+            menu.getMenu().add("Pindah ke bawah").setOnMenuItemClickListener(item -> {
+                if (movePlaylistOccurrence(playlist, occurrenceId, index + 1, PROFILE_GUEST)) {
+                    persistPlaylists();
+                    rebuildLists();
+                }
+                return true;
+            });
+            menu.getMenu().add("Hapus dari playlist").setOnMenuItemClickListener(item -> {
+                if (removePlaylistOccurrence(playlist, occurrenceId, PROFILE_GUEST)) {
+                    persistPlaylists();
+                    rebuildLists();
+                }
+                return true;
+            });
+        }
+        menu.getMenu().add("Tutup");
+        menu.show();
+    }
+
+    private ArrayList<Song> playlistSongs(Playlist playlist) {
+        ArrayList<Song> out = new ArrayList<>();
+        if (playlist == null) return out;
+        for (HistoryItem item : playlist.items) {
+            Song song = songFromPlaylistItem(item);
+            if (playableSong(song)) out.add(song);
+        }
+        return out;
+    }
+
+    private void playPlaylistFrom(Playlist playlist, int itemIndex) {
+        if (playlist == null) return;
+        ArrayList<Song> songs = new ArrayList<>();
+        int start = -1;
+        for (int i = 0; i < playlist.items.size(); i++) {
+            Song song = songFromPlaylistItem(playlist.items.get(i));
+            if (!playableSong(song)) continue;
+            if (i == itemIndex) start = songs.size();
+            songs.add(song);
+        }
+        if (songs.isEmpty()) {
+            notice("Playlist ini belum memiliki lagu.");
+            return;
+        }
+        if (start < 0) start = 0;
+        playContext(songs, start);
+    }
+
+    private void playPlaylistAll(Playlist playlist, boolean shuffle) {
+        ArrayList<Song> songs = playlistSongs(playlist);
+        if (songs.isEmpty()) {
+            notice("Playlist ini belum memiliki lagu.");
+            return;
+        }
+        if (shuffle) Collections.shuffle(songs);
+        playContext(songs, 0);
+    }
+
+    private void renderPlaylistList() {
+        LinearLayout list = playlistDyn;
+        list.removeAllViews();
+        playlistShuffle = null;
+        HorizontalScrollView tools = new HorizontalScrollView(this);
+        tools.setHorizontalScrollBarEnabled(false);
+        LinearLayout toolRow = new LinearLayout(this);
+        toolRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolRow.setGravity(Gravity.CENTER_VERTICAL);
+        tools.addView(toolRow, new HorizontalScrollView.LayoutParams(-2, UiKit.dp(this, 48)));
+        list.addView(tools, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48)));
+        addActionButton(toolRow, actionPill("Buat playlist", "playlist.create", true, v -> createPlaylistFlow()), 0);
+        addActionButton(toolRow, actionPill("Impor", "playlist.import", false, v -> importPlaylistFlow()), 8);
+        LinearLayout queueRow = detailRow("Antrean saat ini", queue.size() + " lagu", "playlist.queue",
+            v -> openDetail(queuePlaylistRef(), S_PLAYLIST, "Antrean saat ini"));
+        list.addView(queueRow, new LinearLayout.LayoutParams(-1, -2));
+        if (playlists.playlists.isEmpty()) {
+            emptyState(list, "Belum ada playlist", "Buat playlist baru atau impor referensi playlist.");
+            return;
+        }
+        countHeading(list, "Playlist kamu", playlists.playlists.size() + " playlist");
+        for (final Playlist playlist : playlists.playlists) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(UiKit.dp(this, 64));
+            row.setTag("playlist.row." + playlist.id);
+            list.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView title = UiKit.label(this, playlist.title, 16, TEXT, 600);
+            title.setMaxLines(1);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(title, new LinearLayout.LayoutParams(-1, -2));
+            String sub = visibilityLabel(playlist.visibility) + " \u00b7 " + playlist.items.size() + " lagu";
+            if (!playlist.description.isEmpty()) sub += " \u00b7 " + playlist.description;
+            TextView meta = UiKit.label(this, sub, 13, SECONDARY, 400);
+            meta.setMaxLines(1);
+            meta.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
+            mlp.topMargin = UiKit.dp(this, 3);
+            col.addView(meta, mlp);
+            row.setOnClickListener(v -> openDetail(new MediaRef("local", "playlist", playlist.id), S_PLAYLIST, playlist.title));
+            FrameLayout options = iconButton(GlyphView.DOTS, SECONDARY, 0, false, 40, 18,
+                "Opsi playlist " + playlist.title, v -> showPlaylistMenu(v, playlist));
+            row.addView(options, new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 48)));
+        }
+    }
+
+    private void renderQueuePlaylist() {
+        LinearLayout list = playlistDyn;
+        list.removeAllViews();
+        playlistShuffle = null;
+        MediaRef ref = queuePlaylistRef();
+        String name = "Antrean saat ini";
+        if (queue.isEmpty()) {
+            emptyState(list, "Playlist kosong", "Antreanmu kosong. Cari lagu atau buka file untuk membuat playlist.");
+            return;
+        }
+        TextView h = UiKit.tv(this, list, name, 26, TEXT);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        h.setPadding(0, UiKit.dp(this, 16), 0, 0);
+        long totalMs = 0;
+        for (Song song : queue) totalMs += song.durationMs;
+        String duration = totalMs > 0 ? " \u00b7 " + fmt((int)Math.min(totalMs, Integer.MAX_VALUE)) : "";
+        UiKit.tv(this, list, "Oleh kamu \u00b7 Hanya di perangkat ini \u00b7 " + queue.size() + " lagu" + duration,
+            14, SECONDARY).setPadding(0, UiKit.dp(this, 6), 0, 0);
+        UiKit.tv(this, list, "Antrean dan lagu yang kamu kumpulkan di perangkat ini.", 14, SECONDARY)
+            .setPadding(0, UiKit.dp(this, 4), 0, 0);
+        View actions = detailActions(new ArrayList<>(queue), ref, name, true);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52));
+        alp.setMargins(0, UiKit.dp(this, 12), 0, 0);
+        list.addView(actions, alp);
+        TextView listHeading = UiKit.tv(this, list, "Daftar putar", 20, TEXT);
+        listHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        listHeading.setPadding(0, UiKit.dp(this, 18), 0, UiKit.dp(this, 8));
+        for (int i = 0; i < queue.size(); i++) songRow(list, i, i + 1, false, false);
+    }
+
+    private void renderPlaylistDetail(final Playlist playlist) {
+        LinearLayout list = playlistDyn;
+        list.removeAllViews();
+        playlistShuffle = null;
+        boolean canEdit = canEditPlaylist(playlist, PROFILE_GUEST);
+        boolean canManage = canManagePlaylist(playlist, PROFILE_GUEST);
+        String role = playlistRole(playlist, PROFILE_GUEST);
+        TextView h = UiKit.tv(this, list, playlist.title, 26, TEXT);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        h.setTag("playlist.detail.title");
+        h.setPadding(0, UiKit.dp(this, 16), 0, 0);
+        long totalMs = 0;
+        for (HistoryItem item : playlist.items) totalMs += item.durationMs;
+        String duration = totalMs > 0 ? " \u00b7 " + fmt((int)Math.min(totalMs, Integer.MAX_VALUE)) : "";
+        String meta = "Oleh " + playlist.owner + " \u00b7 " + roleLabel(role) + " \u00b7 "
+            + visibilityLabel(playlist.visibility) + " \u00b7 " + playlist.items.size() + " lagu" + duration;
+        UiKit.tv(this, list, meta, 14, SECONDARY).setPadding(0, UiKit.dp(this, 6), 0, 0);
+        if (!playlist.description.isEmpty()) {
+            UiKit.tv(this, list, playlist.description, 14, SECONDARY).setPadding(0, UiKit.dp(this, 4), 0, 0);
+        }
+        if (!playlist.cover.isEmpty()) {
+            UiKit.tv(this, list, "Sampul: " + playlist.cover, 12, MUTED).setPadding(0, UiKit.dp(this, 4), 0, 0);
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        scroll.addView(row, new HorizontalScrollView.LayoutParams(-2, UiKit.dp(this, 52)));
+        list.addView(scroll, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 56)));
+        addActionButton(row, actionPill("Putar semua", "playlist.playall", true, v -> playPlaylistAll(playlist, false)), 0);
+        addActionButton(row, actionPill("Acak", "playlist.shuffle", false, v -> playPlaylistAll(playlist, true)), 8);
+        addActionButton(row, actionPill("Bagikan", "playlist.share", false, v -> sharePlaylistFlow(playlist)), 8);
+        if (canEdit) {
+            addActionButton(row, actionPill("Tambah dari antrean", "playlist.addqueue", false, v -> addQueueToPlaylist(playlist)), 8);
+        }
+        if (!canEdit && canViewPlaylist(playlist, PROFILE_GUEST)) {
+            final boolean saved = isPlaylistSaved(library, playlist);
+            addActionButton(row, actionPill(saved ? "Tersimpan" : "Simpan", "playlist.save", false, v -> {
+                if (isPlaylistSaved(library, playlist)) {
+                    removeSavedItem(library, new MediaRef("local", "playlist", playlist.id).key());
+                } else {
+                    saveOtherPlaylist(library, playlist, PROFILE_GUEST);
+                }
+                persistLibrary();
+                rebuildLists();
+            }), 8);
+            addActionButton(row, actionPill("Salin", "playlist.copy", false, v -> copyPlaylistFlow(playlist)), 8);
+        }
+        if (canEdit || canViewPlaylist(playlist, PROFILE_GUEST)) {
+            addActionButton(row, actionPill("Kelola", "playlist.manage", false, v -> showPlaylistMenu(v, playlist)), 8);
+        }
+        if (canManage) {
+            addActionButton(row, actionPill("Hapus", "playlist.delete", false, v -> confirmDeletePlaylist(playlist)), 8);
+        }
+        TextView listHeading = UiKit.tv(this, list, "Daftar putar", 20, TEXT);
+        listHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        listHeading.setPadding(0, UiKit.dp(this, 18), 0, UiKit.dp(this, 8));
+        if (playlist.items.isEmpty()) {
+            emptyState(list, "Playlist kosong", canEdit
+                ? "Tambahkan lagu dari hasil pencarian, album, atau antrean."
+                : "Playlist ini belum memiliki lagu.");
+            return;
+        }
+        addPlaylistTrackRows(list, playlist);
     }
 
     private interface TrackMenuTarget {
@@ -2534,6 +4335,9 @@ public final class PlayerActivity extends Activity {
         buildQueue();
         buildLyrics();
         buildTrackDetail();
+        buildSaved();
+        buildPodcasts();
+        buildDownloads();
         miniPlayer = buildMiniPlayer();
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 64));
         mlp.setMargins(UiKit.dp(this, 16), UiKit.dp(this, 4), UiKit.dp(this, 16), UiKit.dp(this, 10));
@@ -2550,8 +4354,28 @@ public final class PlayerActivity extends Activity {
         playHistory.paused = loadedHistory.paused;
         playHistory.entries.clear();
         playHistory.entries.addAll(loadedHistory.entries);
-        savedRefs.clear();
-        savedRefs.addAll(loadSavedDetails(this, PROFILE_GUEST));
+        Library loadedLibrary = loadLibrary(this, PROFILE_GUEST);
+        library.profile = loadedLibrary.profile;
+        library.reactions.clear();
+        library.reactions.putAll(loadedLibrary.reactions);
+        library.saved.clear();
+        library.saved.addAll(loadedLibrary.saved);
+        library.followedArtists.clear();
+        library.followedArtists.addAll(loadedLibrary.followedArtists);
+        library.podcasts.clear();
+        library.podcasts.addAll(loadedLibrary.podcasts);
+        library.downloads.clear();
+        library.downloads.addAll(loadedLibrary.downloads);
+        library.deviceFiles.clear();
+        library.deviceFiles.addAll(loadedLibrary.deviceFiles);
+        for (String key : loadSavedDetails(this, PROFILE_GUEST)) {
+            if (!library.saved.contains(key)) library.saved.add(key);
+        }
+        PlaylistStore loadedPlaylists = loadPlaylistStore(this, PROFILE_GUEST);
+        playlists.profile = loadedPlaylists.profile;
+        playlists.nextId = loadedPlaylists.nextId;
+        playlists.playlists.clear();
+        playlists.playlists.addAll(loadedPlaylists.playlists);
         detailNames.put(queuePlaylistRef().key(), "Playlist kamu");
         updateSearchSuggestions();
         restoreSession();
@@ -2957,12 +4781,20 @@ public final class PlayerActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(UiKit.rounded(this, SURFACE, 20));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 288));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 72 * 8 + 4));
         clp.topMargin = UiKit.dp(this, 19);
         body.addView(card, clp);
         libLikedRight = libEntry(card, GlyphView.HEART, "Lagu Disukai", v -> openPage(S_LIKED));
         divider(card);
         libPlaylistRight = libEntry(card, GlyphView.PLAYLIST, "Playlist", v -> openPlaylistDetail());
+        divider(card);
+        libFollowingRight = libEntry(card, GlyphView.HEADPHONES, "Artis Diikuti", v -> openFollowedArtists());
+        divider(card);
+        libSavedRight = libEntry(card, GlyphView.LIBRARY, "Tersimpan", v -> openPage(S_SAVED));
+        divider(card);
+        libPodcastRight = libEntry(card, GlyphView.MIC, "Podcast", v -> openPage(S_PODCASTS));
+        divider(card);
+        libDownloadRight = libEntry(card, GlyphView.QUEUE, "Unduhan", v -> openPage(S_DOWNLOADS));
         divider(card);
         libDeviceRight = libEntry(card, GlyphView.DEVICE, "Lagu di Perangkat", v -> openPage(S_DEVICE));
         divider(card);
@@ -2985,17 +4817,15 @@ public final class PlayerActivity extends Activity {
         h.setTypeface(Typeface.DEFAULT_BOLD);
         h.setPadding(0, UiKit.dp(this, 16), 0, 0);
         UiKit.tv(this, body, "Pilih file MP3, M4A, atau WAV.", 15, SECONDARY).setPadding(0, UiKit.dp(this, 6), 0, 0);
-        Button buka = new Button(this);
-        buka.setText("Buka file");
-        buka.setTextSize(15);
-        buka.setTextColor(TEXT);
-        buka.setAllCaps(false);
-        buka.setBackground(UiKit.rounded(this, CONTROL, 24));
-        buka.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), 0);
-        buka.setOnClickListener(v -> openFile());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 48));
-        lp.setMargins(0, UiKit.dp(this, 14), 0, 0);
-        body.addView(buka, lp);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 48));
+        alp.setMargins(0, UiKit.dp(this, 14), 0, 0);
+        body.addView(actions, alp);
+        TextView buka = actionPill("Buka file", "device.open", false, v -> openFile());
+        addActionButton(actions, buka, 0);
+        TextView rescan = actionPill("Pindai ulang", "device.rescan", false, v -> rescanDeviceIndex());
+        addActionButton(actions, rescan, 8);
         deviceDyn = new LinearLayout(this);
         deviceDyn.setOrientation(LinearLayout.VERTICAL);
         body.addView(deviceDyn, new LinearLayout.LayoutParams(-1, -2));
@@ -3059,6 +4889,36 @@ public final class PlayerActivity extends Activity {
         trackDetailDyn = new LinearLayout(this);
         trackDetailDyn.setOrientation(LinearLayout.VERTICAL);
         body.addView(trackDetailDyn, new LinearLayout.LayoutParams(-1, -2));
+        addSection(sc);
+    }
+
+    private void buildSaved() {
+        ScrollView sc = scrollSection();
+        LinearLayout body = sectionBody(sc);
+        detailHeader(body, "Tersimpan", v -> goBackOrLibrary());
+        savedDyn = new LinearLayout(this);
+        savedDyn.setOrientation(LinearLayout.VERTICAL);
+        body.addView(savedDyn, new LinearLayout.LayoutParams(-1, -2));
+        addSection(sc);
+    }
+
+    private void buildPodcasts() {
+        ScrollView sc = scrollSection();
+        LinearLayout body = sectionBody(sc);
+        detailHeader(body, "Podcast", v -> goBackOrLibrary());
+        podcastDyn = new LinearLayout(this);
+        podcastDyn.setOrientation(LinearLayout.VERTICAL);
+        body.addView(podcastDyn, new LinearLayout.LayoutParams(-1, -2));
+        addSection(sc);
+    }
+
+    private void buildDownloads() {
+        ScrollView sc = scrollSection();
+        LinearLayout body = sectionBody(sc);
+        detailHeader(body, "Unduhan", v -> goBackOrLibrary());
+        downloadDyn = new LinearLayout(this);
+        downloadDyn.setOrientation(LinearLayout.VERTICAL);
+        body.addView(downloadDyn, new LinearLayout.LayoutParams(-1, -2));
         addSection(sc);
     }
 
@@ -3783,6 +5643,7 @@ public final class PlayerActivity extends Activity {
         state.albumRef = albumDetailRef;
         state.playlistRef = playlistDetailRef;
         state.trackRef = trackDetailRef;
+        state.artistsFollowedOnly = artistsFollowedOnly;
         state.queryText = query == null ? "" : query.getText().toString();
         if (backStack.size() >= 32) backStack.remove(0);
         backStack.add(state);
@@ -3798,6 +5659,7 @@ public final class PlayerActivity extends Activity {
         albumDetailRef = state.albumRef;
         playlistDetailRef = state.playlistRef;
         trackDetailRef = state.trackRef;
+        artistsFollowedOnly = state.artistsFollowedOnly;
         if (query != null && !query.getText().toString().equals(state.queryText)) query.setText(state.queryText);
         restyleMoods();
         restyleChips(searchChips, searchFilterSelected);
@@ -3819,6 +5681,7 @@ public final class PlayerActivity extends Activity {
         albumDetailRef = null;
         playlistDetailRef = null;
         trackDetailRef = null;
+        artistsFollowedOnly = false;
         rebuildLists();
         showSection(S_LIBRARY);
     }
@@ -3845,7 +5708,21 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openPlaylistDetail() {
-        openDetail(queuePlaylistRef(), S_PLAYLIST, "Playlist kamu");
+        pushBackState();
+        playlistDetailRef = null;
+        rebuildLists();
+        showSection(S_PLAYLIST);
+    }
+
+    private void openFollowedArtists() {
+        pushBackState();
+        artistDetailRef = null;
+        albumDetailRef = null;
+        playlistDetailRef = null;
+        trackDetailRef = null;
+        artistsFollowedOnly = true;
+        rebuildLists();
+        showSection(S_ARTIST);
     }
 
     private void openArtist(MediaRef ref, String name) {
@@ -4128,8 +6005,11 @@ public final class PlayerActivity extends Activity {
                 else toggleShuffle();
             } else playCollection(tracks, true);
         }), 8);
-        String saveLabel = ref != null && savedRefs.contains(ref.key()) ? "Tersimpan" : "Simpan";
+        String saveLabel = ref != null && isSavedItem(library, ref.key()) ? "Tersimpan" : "Simpan";
         addActionButton(row, actionPill(saveLabel, "detail.save", false, v -> toggleSaved(ref, title, tracks)), 8);
+        if (tracks != null && !tracks.isEmpty()) {
+            addActionButton(row, actionPill("Ke playlist", "detail.playlist", false, v -> choosePlaylistForSongs(new ArrayList<>(tracks))), 8);
+        }
         addActionButton(row, actionPill("Bagikan", "detail.share", false, v -> shareDetail(ref, title, tracks)), 8);
         return scroll;
     }
@@ -4304,19 +6184,44 @@ public final class PlayerActivity extends Activity {
     private void rebuildDevice() {
         if (deviceDyn == null) return;
         deviceDyn.removeAllViews();
-        int local = localCount();
-        countHeading(deviceDyn, "Di perangkat ini", local + " lagu");
+        int local = library.deviceFiles.size();
+        countHeading(deviceDyn, "Indeks file perangkat", local + " file");
         if (local == 0) {
-            TextView m = UiKit.tv(this, deviceDyn, "Belum ada file di perangkat ini.", 15, SECONDARY);
+            TextView m = UiKit.tv(this, deviceDyn, "Belum ada file di perangkat ini. Pilih file lalu pindai ulang.", 15, SECONDARY);
             m.setPadding(0, UiKit.dp(this, 10), 0, 0);
             return;
         }
-        int num = 0;
-        for (int i = 0; i < queue.size(); i++) {
-            if (queue.get(i).file != null) {
-                num++;
-                songRow(deviceDyn, i, num, false, false);
-            }
+        for (final DeviceFile file : library.deviceFiles) {
+            final Song song = songFromDeviceFile(file);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(UiKit.dp(this, 64));
+            row.setTag("device.file." + file.id);
+            deviceDyn.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView title = UiKit.label(this, song == null ? file.id : song.name, 16, TEXT, 600);
+            title.setMaxLines(1);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(title, new LinearLayout.LayoutParams(-1, -2));
+            StringBuilder meta = new StringBuilder();
+            if (!file.folder.isEmpty()) meta.append(file.folder);
+            if (!file.artist.isEmpty()) meta.append(meta.length() > 0 ? " \u00b7 " : "").append(file.artist);
+            if (!file.tags.isEmpty()) meta.append(meta.length() > 0 ? " \u00b7 " : "").append("#").append(TextUtils.join(" #", file.tags));
+            TextView sub = UiKit.label(this, meta.toString(), 13, SECONDARY, 400);
+            sub.setMaxLines(1);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+            slp.topMargin = UiKit.dp(this, 3);
+            col.addView(sub, slp);
+            FrameLayout menu = iconButton(GlyphView.DOTS, SECONDARY, 0, false, 40, 18,
+                "Menu file perangkat " + file.title, v -> showDeviceFileMenu(v, file));
+            row.addView(menu, new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 48)));
+            row.setOnClickListener(v -> {
+                Song playable = songFromDeviceFile(file);
+                if (playable != null) playResolvedSong(playable);
+            });
         }
     }
 
@@ -4338,7 +6243,7 @@ public final class PlayerActivity extends Activity {
         });
         addActionButton(toolRow, pause, 0);
         TextView clear = actionPill("Hapus semua", "recent.clear", false, v -> {
-            playHistory.entries.clear();
+            clearPlayHistory(playHistory);
             savePlayHistory(this, PROFILE_GUEST, playHistory);
             rebuildLists();
         });
@@ -4364,23 +6269,63 @@ public final class PlayerActivity extends Activity {
         }
     }
 
-    private void rebuildLiked() {
-        if (likedDyn == null) return;
-        likedDyn.removeAllViews();
-        if (savedRefs.isEmpty()) {
-            emptyState(likedDyn, "Belum ada lagu disukai", "Lagu yang ditandai disukai akan muncul di sini.");
+    private void libraryKeyRow(LinearLayout parent, final String key, String actionLabel, final Runnable action) {
+        MediaRef ref = parseMediaRefKey(key);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(UiKit.dp(this, 56));
+        row.setTag("library.row." + key);
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        TextView label = UiKit.label(this, detailLabel(ref, key), 16, TEXT, 600);
+        label.setMaxLines(1);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        if (ref != null) row.setOnClickListener(v -> openDetailForRef(ref));
+        TextView button = actionPill(actionLabel, "library.action." + key, false, v -> action.run());
+        row.addView(button, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 44)));
+    }
+
+    private void rebuildKeyList(LinearLayout parent, final Collection<String> keys, String emptyHeading, String emptyMsg, String heading, String itemAction, final int kind) {
+        parent.removeAllViews();
+        if (keys.isEmpty()) {
+            emptyState(parent, emptyHeading, emptyMsg);
             return;
         }
-        countHeading(likedDyn, "Tersimpan di perangkat ini", savedRefs.size() + " item");
-        for (String key : savedRefs) {
-            MediaRef ref = parseMediaRefKey(key);
-            if (ref == null) continue;
-            TextView item = UiKit.label(this, detailLabel(ref, key), 16, TEXT, 600);
-            item.setPadding(0, UiKit.dp(this, 12), 0, UiKit.dp(this, 12));
-            final MediaRef targetRef = ref;
-            item.setOnClickListener(v -> openDetailForRef(targetRef));
-            likedDyn.addView(item, new LinearLayout.LayoutParams(-1, -2));
+        countHeading(parent, heading, keys.size() + " item");
+        for (final String key : keys) {
+            libraryKeyRow(parent, key, itemAction, () -> {
+                if (kind == 0) unlikeItem(library, key);
+                else if (kind == 1) removeSavedItem(library, key);
+                else if (kind == 2) removePodcast(library, key);
+                else removeDownload(library, key);
+                persistLibrary();
+                rebuildLists();
+            });
         }
+    }
+
+    private void rebuildLiked() {
+        if (likedDyn == null) return;
+        rebuildKeyList(likedDyn, likedKeys(library), "Belum ada lagu disukai",
+            "Lagu yang ditandai disukai akan muncul di sini.", "Lagu disukai", "Batal suka", 0);
+    }
+
+    private void rebuildSaved() {
+        if (savedDyn == null) return;
+        rebuildKeyList(savedDyn, library.saved, "Belum ada item tersimpan",
+            "Album, artis, atau playlist yang disimpan akan muncul di sini.", "Tersimpan", "Hapus", 1);
+    }
+
+    private void rebuildPodcasts() {
+        if (podcastDyn == null) return;
+        rebuildKeyList(podcastDyn, library.podcasts, "Belum ada podcast",
+            "Podcast yang kamu simpan akan muncul di sini.", "Podcast", "Hapus", 2);
+    }
+
+    private void rebuildDownloads() {
+        if (downloadDyn == null) return;
+        rebuildKeyList(downloadDyn, library.downloads, "Belum ada unduhan",
+            "Musik yang ditandai untuk didengarkan offline akan muncul di sini.", "Unduhan", "Hapus", 3);
     }
 
     private void openDetailForRef(MediaRef ref) {
@@ -4434,6 +6379,23 @@ public final class PlayerActivity extends Activity {
         if (artistDyn == null) return;
         artistDyn.removeAllViews();
         ArrayList<Song> universe = detailUniverse();
+        if (artistDetailRef == null && artistsFollowedOnly) {
+            if (library.followedArtists.isEmpty()) {
+                emptyState(artistDyn, "Belum mengikuti artis", "Ikuti artis dari halaman detail lagu agar muncul di sini.");
+                return;
+            }
+            countHeading(artistDyn, "Artis diikuti", library.followedArtists.size() + " artis");
+            for (final String key : library.followedArtists) {
+                final MediaRef ref = parseMediaRefKey(key);
+                if (ref == null) continue;
+                String label = detailLabel(ref, ref.id);
+                ArrayList<Song> tracks = tracksForDetail(universe, ref);
+                LinearLayout row = detailRow(label, tracks.size() + " lagu \u00b7 Diikuti", "following." + ref.id,
+                    v -> openArtist(ref, label));
+                artistDyn.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            return;
+        }
         if (artistDetailRef != null) {
             ArrayList<Song> tracks = tracksForDetail(universe, artistDetailRef);
             String name = detailLabel(artistDetailRef, "Artis");
@@ -4445,6 +6407,15 @@ public final class PlayerActivity extends Activity {
             LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52));
             alp.topMargin = UiKit.dp(this, 12);
             artistDyn.addView(actions, alp);
+            final MediaRef followRef = artistDetailRef;
+            final boolean following = isFollowedArtist(library, followRef.key());
+            LinearLayout followRow = new LinearLayout(this);
+            followRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52));
+            flp.topMargin = UiKit.dp(this, 6);
+            artistDyn.addView(followRow, flp);
+            addActionButton(followRow, actionPill(following ? "Diikuti" : "Ikuti", "artist.follow", !following,
+                v -> toggleFollow(followRef, name)), 0);
             TextView pop = UiKit.tv(this, artistDyn, "Lagu populer", 20, TEXT);
             pop.setTypeface(Typeface.DEFAULT_BOLD);
             pop.setPadding(0, UiKit.dp(this, 18), 0, UiKit.dp(this, 6));
@@ -4513,7 +6484,7 @@ public final class PlayerActivity extends Activity {
             name.setEllipsize(TextUtils.TruncateAt.END);
             r.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
             TextView count = new TextView(this);
-            count.setText(list.size() + " lagu");
+            count.setText(list.size() + " lagu" + (isFollowedArtist(library, ref.key()) ? " \u00b7 Diikuti" : ""));
             count.setTextSize(13);
             count.setTextColor(SECONDARY);
             r.addView(count, new LinearLayout.LayoutParams(-2, -2));
@@ -4608,30 +6579,21 @@ public final class PlayerActivity extends Activity {
         if (playlistDyn == null) return;
         playlistDyn.removeAllViews();
         playlistShuffle = null;
-        MediaRef ref = playlistDetailRef == null ? queuePlaylistRef() : playlistDetailRef;
-        String name = detailLabel(ref, "Playlist kamu");
-        if (queue.isEmpty()) {
-            emptyState(playlistDyn, "Playlist kosong", "Antreanmu kosong. Cari lagu atau buka file untuk membuat playlist.");
+        MediaRef ref = playlistDetailRef;
+        if (ref == null) {
+            renderPlaylistList();
             return;
         }
-        TextView h = UiKit.tv(this, playlistDyn, name, 26, TEXT);
-        h.setTypeface(Typeface.DEFAULT_BOLD);
-        h.setPadding(0, UiKit.dp(this, 16), 0, 0);
-        long totalMs = 0;
-        for (Song song : queue) totalMs += song.durationMs;
-        String duration = totalMs > 0 ? " \u00b7 " + fmt((int)Math.min(totalMs, Integer.MAX_VALUE)) : "";
-        UiKit.tv(this, playlistDyn, "Oleh kamu \u00b7 Hanya di perangkat ini \u00b7 " + queue.size() + " lagu" + duration,
-            14, SECONDARY).setPadding(0, UiKit.dp(this, 6), 0, 0);
-        UiKit.tv(this, playlistDyn, "Antrean dan lagu yang kamu kumpulkan di perangkat ini.", 14, SECONDARY)
-            .setPadding(0, UiKit.dp(this, 4), 0, 0);
-        View actions = detailActions(new ArrayList<>(queue), ref, name, true);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 52));
-        alp.setMargins(0, UiKit.dp(this, 12), 0, 0);
-        playlistDyn.addView(actions, alp);
-        TextView listHeading = UiKit.tv(this, playlistDyn, "Daftar putar", 20, TEXT);
-        listHeading.setTypeface(Typeface.DEFAULT_BOLD);
-        listHeading.setPadding(0, UiKit.dp(this, 18), 0, UiKit.dp(this, 8));
-        for (int i = 0; i < queue.size(); i++) songRow(playlistDyn, i, i + 1, false, false);
+        if (queuePlaylistRef().equals(ref)) {
+            renderQueuePlaylist();
+            return;
+        }
+        Playlist playlist = "local".equals(ref.source) && "playlist".equals(ref.kind) ? findPlaylist(playlists, ref.id) : null;
+        if (playlist == null) {
+            emptyState(playlistDyn, "Playlist tidak ditemukan", "Playlist ini sudah dihapus atau tidak tersedia di perangkat ini.");
+            return;
+        }
+        renderPlaylistDetail(playlist);
     }
 
     private void rebuildTrackDetail() {
@@ -4716,9 +6678,13 @@ public final class PlayerActivity extends Activity {
     }
 
     private void rebuildLibraryCounts() {
-        if (libLikedRight != null) libLikedRight.setText(savedRefs.isEmpty() ? "Kosong" : savedRefs.size() + " tersimpan");
-        if (libPlaylistRight != null) libPlaylistRight.setText(queue.size() + " lagu");
-        if (libDeviceRight != null) libDeviceRight.setText(localCount() + " lagu");
+        if (libLikedRight != null) libLikedRight.setText(likedKeys(library).isEmpty() ? "Kosong" : likedKeys(library).size() + " lagu");
+        if (libPlaylistRight != null) libPlaylistRight.setText(playlists.playlists.size() + " playlist");
+        if (libFollowingRight != null) libFollowingRight.setText(library.followedArtists.isEmpty() ? "Kosong" : library.followedArtists.size() + " artis");
+        if (libSavedRight != null) libSavedRight.setText(library.saved.isEmpty() ? "Kosong" : library.saved.size() + " item");
+        if (libPodcastRight != null) libPodcastRight.setText(library.podcasts.isEmpty() ? "Kosong" : library.podcasts.size() + " podcast");
+        if (libDownloadRight != null) libDownloadRight.setText(library.downloads.isEmpty() ? "Kosong" : library.downloads.size() + " lagu");
+        if (libDeviceRight != null) libDeviceRight.setText(localCount() + " file");
         if (libRecentRight != null) libRecentRight.setText(playHistory.entries.isEmpty() ? "Kosong" : playHistory.entries.size() + " lagu");
         if (recapCardSub != null) recapCardSub.setText(queue.isEmpty() ? "Belum ada lagu di antrean" : queue.size() + " lagu di antrean saat ini");
         if (searchHeading != null) searchHeading.setText(searchResults.isEmpty() ? "Hasil pencarian" : "Hasil pencarian \u00b7 " + searchResults.size());
@@ -4730,6 +6696,9 @@ public final class PlayerActivity extends Activity {
         rebuildDevice();
         rebuildRecent();
         rebuildLiked();
+        rebuildSaved();
+        rebuildPodcasts();
+        rebuildDownloads();
         rebuildArtists();
         rebuildAlbums();
         rebuildPlaylist();
@@ -4748,6 +6717,7 @@ public final class PlayerActivity extends Activity {
         if (section == S_ARTIST && artistDetailRef != null) { artistDetailRef = null; rebuildArtists(); return; }
         if (section == S_ALBUM && albumDetailRef != null) { albumDetailRef = null; rebuildAlbums(); return; }
         if (section == S_HOME || section == S_SEARCH) { super.onBackPressed(); return; }
+        artistsFollowedOnly = false;
         showSection(S_LIBRARY);
     }
 
@@ -4792,6 +6762,7 @@ public final class PlayerActivity extends Activity {
             if (song != null) addToQueue(song);
             return true;
         });
+        addPlaylistQuickMenuItems(menu, () -> searchTargetSong(target));
         menu.getMenu().add("Detail lagu").setOnMenuItemClickListener(item -> {
             Song song = searchTargetSong(target);
             if (song == null) notice("Hasil ini sudah berubah.");
@@ -5058,6 +7029,7 @@ public final class PlayerActivity extends Activity {
         if (request != 1 || result != RESULT_OK || data == null) return;
         ClipData clips = data.getClipData();
         ArrayList<Song> songs = new ArrayList<>();
+        ArrayList<DeviceFile> picked = new ArrayList<>();
         for (int i = 0; i < (clips == null ? 1 : clips.getItemCount()); i++) {
             Uri uri = clips == null ? data.getData() : clips.getItemAt(i).getUri();
             if (uri == null || !"content".equals(uri.getScheme())) continue;
@@ -5066,7 +7038,14 @@ public final class PlayerActivity extends Activity {
             try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                 if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
             } catch (RuntimeException ignored) { }
-            songs.add(new Song(name, "", "", 0, uri.toString(), uri, 0, "local"));
+            Song song = new Song(name, "", "", 0, uri.toString(), uri, 0, "local");
+            songs.add(song);
+            DeviceFile file = deviceFileFromSong(song);
+            if (file != null) picked.add(file);
+        }
+        if (!picked.isEmpty()) {
+            addDeviceFiles(library, picked);
+            persistLibrary();
         }
         if (!songs.isEmpty()) setQueue(songs);
     }
@@ -5288,6 +7267,9 @@ public final class PlayerActivity extends Activity {
     boolean sessionShuffleActive() { return shuffledOrder != null; }
     long sessionPositionMs() { return currentPositionMs(); }
     boolean sessionReady() { return ready; }
+    int sessionLikeCount() { return likedKeys(library).size(); }
+    int sessionPlaylistCount() { return playlists.playlists.size(); }
+    boolean sessionLibraryReady() { return library != null && playlists != null && library.profile != null; }
 
     @Override protected void onStart() { super.onStart(); foreground = true; }
     @Override protected void onPause() { saveSession(); super.onPause(); }

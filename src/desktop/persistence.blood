@@ -172,8 +172,15 @@ fn initial_persistent_state() -> State needs { std.sys.Env, std.sys.Fs } {
     let history = load_search_history(s.profile.clone())
     s.search_history = history.entries.clone()
     let plays = load_play_history(s.profile.clone())
-    s.play_history = plays.clone()
-    s.set_save_history = !plays.paused
+    let library = load_library(s.profile.clone())
+    s.library = library
+    if plays.is_empty() {
+        s.play_history = s.library.history.clone()
+    } else {
+        s.play_history = plays.clone()
+        s.library.history = plays.clone()
+    }
+    s.set_save_history = !s.play_history.paused
     refresh_search_suggestions(mut s)
     s
 }
@@ -182,5 +189,6 @@ fn clear_profile_data(profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let snapshot_gone = try { std.sys.Fs.remove(snapshot_path(profile.clone()))?; true } catch { e => false }
     let history_gone = try { std.sys.Fs.remove(history_file_path(profile.clone()))?; true } catch { e => false }
     let plays_gone = try { std.sys.Fs.remove(play_history_file_path(profile.clone()))?; true } catch { e => false }
-    snapshot_gone || history_gone || plays_gone
+    let library_gone = try { std.sys.Fs.remove(library_file_path(profile.clone()))?; true } catch { e => false }
+    snapshot_gone || history_gone || plays_gone || library_gone
 }
