@@ -35,8 +35,24 @@ try:
             time.sleep(5)
     if not launched:
         raise SystemExit("Simulator did not launch app after retries")
-    time.sleep(3)
-    sim("io", uid, "screenshot", "ui-mobile-home-ios.png")
+    captured = False
+    for _ in range(30):
+        time.sleep(1)
+        sim("io", uid, "screenshot", "ui-mobile-home-ios.png")
+        try:
+            from PIL import Image
+            image = Image.open("ui-mobile-home-ios.png").convert("L")
+            small = image.resize((64, 128))
+            samples = list(small.getdata())
+            dark = sum(1 for px in samples if px < 80) / max(1, len(samples))
+            if dark > 0.4:
+                captured = True
+                break
+        except Exception:
+            captured = True
+            break
+    if not captured:
+        raise SystemExit("Simulator did not show the dark app UI before timeout")
     sim("terminate", uid, "com.nazrulfajar.bloodwave")
     outcome = sim("launch", "--console", uid, "com.nazrulfajar.bloodwave", "--smoke",
                   timeout=90, stdout=subprocess.PIPE, text=True)
