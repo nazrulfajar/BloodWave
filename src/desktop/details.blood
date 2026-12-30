@@ -52,17 +52,19 @@ fn detail_record_has_track(tracks: Vec<bloodwave.track.Track>, track: bloodwave.
 
 fn detail_derived_artist_key(track: bloodwave.track.Track) -> bloodwave.home.DetailKey {
     let source = if track.video_id.is_empty() { "local" } else { "youtube_music" }
+    let id = if !track.artist_id.is_empty() { track.artist_id.clone() } else { "name:${track.artist}" }
     bloodwave.home.DetailKey {
         kind: "artist",
-        media: bloodwave.media.MediaRef { source: source.clone(), kind: "artist", id: "name:${track.artist}" },
+        media: bloodwave.media.MediaRef { source: source.clone(), kind: "artist", id: id },
     }
 }
 
 fn detail_derived_album_key(track: bloodwave.track.Track) -> bloodwave.home.DetailKey {
     let source = if track.video_id.is_empty() { "local" } else { "youtube_music" }
+    let id = if !track.album_id.is_empty() { track.album_id.clone() } else { "name:${track.artist}::${track.album}" }
     bloodwave.home.DetailKey {
         kind: "album",
-        media: bloodwave.media.MediaRef { source: source.clone(), kind: "album", id: "name:${track.artist}::${track.album}" },
+        media: bloodwave.media.MediaRef { source: source.clone(), kind: "album", id: id },
     }
 }
 
@@ -769,6 +771,8 @@ fn page_key_name(p: Page) -> str {
         .Playlist => "playlist",
         .Settings => "settings",
         .Recap => "recap",
+        .Explore => "explore",
+        .Podcasts => "podcasts",
     }
 }
 
@@ -795,6 +799,10 @@ fn page_from_key(key: str) -> Page {
         Page.Settings
     } else if key == "recap" {
         Page.Recap
+    } else if key == "explore" {
+        Page.Explore
+    } else if key == "podcasts" {
+        Page.Podcasts
     } else {
         Page.Home
     }

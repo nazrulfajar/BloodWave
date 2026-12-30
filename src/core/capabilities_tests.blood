@@ -1,0 +1,33 @@
+namespace bloodwave.capabilities
+
+test "local file capabilities allow playback seek offline lyrics without write cast" {
+    let c = Capabilities.local_file()
+    assert c.read && c.play_in_app && c.seek && c.offline && c.lyrics
+    assert !c.write && !c.cast && !c.video && !c.background
+    assert c.can_play(true)
+    assert !c.can_play(false)
+}
+
+test "public catalog capabilities exclude offline lyrics background video and write" {
+    let c = Capabilities.public_catalog()
+    assert c.read && c.play_in_app && c.seek && c.share
+    assert !c.offline && !c.lyrics && !c.write && !c.video && !c.background
+    let w = c.with_write()
+    assert w.write && w.read
+}
+
+test "operation status distinguishes retryable safe reads from terminal errors" {
+    assert operation_retryable_safe_read(.Offline)
+    assert operation_retryable_safe_read(.Timeout)
+    assert operation_retryable_safe_read(.Quota)
+    assert !operation_retryable_safe_read(.AuthRequired)
+    assert !operation_retryable_safe_read(.Forbidden)
+    assert !operation_retryable_safe_read(.Unavailable)
+    assert !operation_retryable_safe_read(.Unsupported)
+    assert !operation_retryable_safe_read(.InvalidData)
+    assert !operation_retryable_safe_read(.Cancelled)
+    assert operation_message(.Forbidden).contains("ditolak")
+    assert operation_message(.Ok).is_empty()
+    assert !voice_search_capability(true)
+    assert !voice_search_capability(false)
+}

@@ -43,8 +43,15 @@ struct State {
     search_request_id: u64 = 0
     search_inflight: bool = false
     search_pending_query: str = ""
+    search_cursor: str = ""
+    search_append: bool = false
     local_open_pending: bool = false
     pending_local_path: str = ""
+    profile_input: str = ""
+    relink_input: str = ""
+    relink_target: u64 = 0
+    missing_local: Vec<u64> = []
+    clear_profile_confirm: bool = false
     dl_url: str = ""
     manifest_url: str = ""
     dl_buf: Vec<u8>,
@@ -88,6 +95,7 @@ struct State {
     lib_share_text: str = "",
     lib_selected: Vec<u64> = [],
     lib_revision: u64 = 0,
+    list_limit: u64 = 60
     art_entries: Vec<ArtEntry> = [],
     art_inflight: bool = false
     art_pending_video: str = ""

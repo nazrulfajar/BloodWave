@@ -218,7 +218,23 @@ fn apply_url_destination(mut s: State, media: bloodwave.media.MediaRef) -> bool 
         refresh_search_suggestions(mut s)
         return true
     }
-    s.search_status = "Jenis URL tidak didukung. Gunakan tautan lagu, playlist, atau artis YouTube Music."
+    if media.kind == "album" {
+        s.page = Page.SearchPage
+        s.search_tab = "Album"
+        s.query = media.id.clone()
+        s.search_status = "Album terdeteksi (${media.id}). Pilih Cari atau tempel tautan lagu untuk memutar."
+        refresh_search_suggestions(mut s)
+        return true
+    }
+    if media.kind == "podcast" || media.kind == "episode" {
+        s.page = Page.SearchPage
+        s.search_tab = if media.kind == "podcast" { "Podcast" } else { "Episode" }
+        s.query = media.id.clone()
+        s.search_status = "Tautan ${media.kind} terdeteksi (${media.id}). Hasil podcast/episode dari penyedia belum tersedia; cari judul atau buka di YouTube Music."
+        refresh_search_suggestions(mut s)
+        return true
+    }
+    s.search_status = "Jenis URL tidak didukung. Gunakan tautan lagu, album, playlist, artis, podcast, atau episode YouTube Music."
     false
 }
 
@@ -286,6 +302,7 @@ fn submit_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.E
     let req = s.search_request_id
     s.search_pending_query = text.clone()
     s.search_inflight = true
+    s.search_append = false
     s.search_status = "Mencari..."
     s.menu_target = .None
     if work_submit_text(WORK_CH_SEARCH, JOB_SEARCH, req, 0, 0, 0, text) {
@@ -315,19 +332,95 @@ fn poll_search_result(mut s: State) needs { std.sys.Env, std.sys.Fs, BwWork } {
     let query = s.search_pending_query.clone()
     s.search_pending_query = ""
     if r.kind == RES_SEARCH_OK {
-        match decode_search_payload(r.data) {
-            .Some(tracks) => {
-                apply_search_results(mut s, tracks)
-                let _added = add_search_history(mut s, query)
-                s.search_suggestions = []
+        match decode_search_page_payload(r.data) {
+            .Some(page) => {
+                if s.search_append {
+                    apply_search_page_append(mut s, page.tracks, page.cursor)
+                } else {
+                    apply_search_results(mut s, page.tracks)
+                    s.search_cursor = page.cursor
+                    let _added = add_search_history(mut s, query)
+                    s.search_suggestions = []
+                }
+                s.search_append = false
             }
             .None => {
+                s.search_append = false
                 apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
                 s.search_suggestions = []
             }
         }
     } else if r.kind == RES_SEARCH_ERR {
+        s.search_append = false
         apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
         s.search_suggestions = []
+    }
+}
+
+fn search_has_track(tracks: Vec<bloodwave.track.Track>, track: bloodwave.track.Track) -> bool {
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(existing) => {
+                if !track.video_id.is_empty() && existing.video_id == track.video_id {
+                    return true
+                }
+                if track.video_id.is_empty() && existing.title == track.title && existing.artist == track.artist {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn apply_search_page_append(mut s: State, tracks: Vec<bloodwave.track.Track>, cursor: str) {
+    let added = 0u64
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(track) => {
+                if !search_has_track(s.search_results.clone(), track.clone()) {
+                    s.search_results.push(track.clone())
+                    added += 1
+                    if !track.video_id.is_empty() {
+                        let _lib_added = s.library.add_catalog_track(track)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    if added > 0 {
+        s.search_revision += 1
+        s.lib_revision += 1
+    }
+    s.search_cursor = cursor.clone()
+    s.menu_target = .None
+    s.search_status = "${s.search_results.len()} hasil"
+}
+
+fn load_more_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork } {
+    if s.search_inflight {
+        s.search_status = "Pencarian masih berjalan..."
+        return false
+    }
+    if s.search_cursor.is_empty() {
+        s.search_status = "Tidak ada halaman berikutnya."
+        return false
+    }
+    s.search_request_id += 1
+    let req = s.search_request_id
+    s.search_inflight = true
+    s.search_append = true
+    s.search_status = "Memuat lebih banyak..."
+    let token = s.search_cursor.clone()
+    if work_submit_text(WORK_CH_SEARCH, JOB_SEARCH, req, 1, 0, 0, token) {
+        cmds.after(std.time.millis(16), .SearchTick(req))
+        true
+    } else {
+        s.search_inflight = false
+        s.search_append = false
+        s.search_status = "Gagal memuat halaman berikutnya. Coba lagi."
+        false
     }
 }

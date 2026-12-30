@@ -64,6 +64,9 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         if !s.search_status.is_empty() {
             v.text_box("searchstatus", s.search_status.clone(), .Fill, .Fixed(20.0), st.txt_muted14)
         }
+        if !s.search_cursor.is_empty() && !s.search_inflight {
+            v.button_box("searchmore", "Muat lebih banyak", .Fixed(190.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__search:more"))
+        }
         if s.search_results.is_empty() {
             bw_empty(mut v, st, "Tidak ada hasil", "Cari lagu, artis, atau album, atau buka file audio lokal.")
         } else if visible.is_empty() {
@@ -227,6 +230,38 @@ fn bw_settings(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             v.text_box("snote", "Riwayat dipakai untuk membuat rekap musik tahunan.", .Fill, .Fixed(22.0), st.txt_muted14)
             v.text_box("st4", "Rekap musik", .Fill, .Fixed(30.0), st.txt_section24)
             bw_recap_card(mut v, st)
+            v.text_box("st5", "Profil & file lokal", .Fill, .Fixed(30.0), st.txt_section24)
+            v.col("spanel5", ui.Box { style: st.panel, gap: 10.0 }) { mut v =>
+                v.text_box("pactive", "Profil aktif: ${s.profile}", .Fill, .Fixed(22.0), st.txt_white16)
+                v.field("profilefield", "Nama profil", s.profile_input.clone(), ui.FieldSpec { style: st.field }, |move text| .ProfileChanged(move text))
+                v.button_box("papply", "Ganti profil", .Fixed(150.0), .Fixed(40.0), st.btn_red, Msg.SearchTabPicked("__set:profile_apply"))
+                if s.missing_local.is_empty() {
+                    v.text_box("relinknone", "Semua file lokal di antrean dapat diakses.", .Fill, .Fixed(20.0), st.txt_muted14)
+                } else {
+                    v.text_box("relinkcount", "${s.missing_local.len()} file lokal hilang atau berpindah. Pilih entri lalu tautkan ulang.", .Fill, .Fixed(20.0), st.txt_muted14)
+                    for i in 0..s.missing_local.len() {
+                        let eid = match s.missing_local.get_cloned(i) {
+                            .Some(x) => x,
+                            .None => 0,
+                        }
+                        let selected = eid == s.relink_target
+                        let path_text = item_path_for_entry(s, eid)
+                        v.row_ix(i, ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+                            v.text_box("relinkpath", path_text, .Fill, .Fixed(20.0), if selected { st.txt_white16 } else { st.txt_muted14 })
+                            v.button_box("relinkpick", if selected { "Dipilih" } else { "Pilih" }, .Fixed(84.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__set:relink_pick:${eid}"))
+                        }
+                    }
+                    v.field("relinkfield", "Path file pengganti", s.relink_input.clone(), ui.FieldSpec { style: st.field }, |move text| .RelinkChanged(move text))
+                    v.button_box("relinkapply", "Tautkan ulang", .Fixed(150.0), .Fixed(40.0), st.btn_red, Msg.SearchTabPicked("__set:relink_apply"))
+                }
+                v.text_box("clearnote", "Hapus data profil hanya menghapus snapshot, riwayat, pustaka, dan pengaturan profil. File audio asli tidak disentuh.", .Fill, .Fixed(20.0), st.txt_muted14)
+                v.row("clearconfirmrow", ui.Box { gap: 8.0, align: .Center, h: .Fixed(40.0) }) { mut v =>
+                    v.button_box("clearprofile", if s.clear_profile_confirm { "Konfirmasi hapus" } else { "Hapus data profil" }, .Fixed(170.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__set:clear_data"))
+                    if s.clear_profile_confirm {
+                        v.button_box("clearprofilescancel", "Batal", .Fixed(84.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__set:clear_cancel"))
+                    }
+                }
+            }
         }
     }
 }

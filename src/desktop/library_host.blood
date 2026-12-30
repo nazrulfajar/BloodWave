@@ -227,6 +227,28 @@ fn host_device_file_for_local(path: str, track: bloodwave.track.Track) -> bloodw
     file
 }
 
+fn host_relink_device_path(mut s: State, old_path: str, new_path: str) -> bool {
+    for i in 0..s.library.device_files.len() {
+        match s.library.device_files.get_cloned(i) {
+            .Some(old) => if old.path == old_path {
+                let f = old.clone()
+                f.path = new_path.clone()
+                f.file_id = host_device_file_id(new_path.clone())
+                if f.title.is_empty() || f.title == old_path {
+                    f.title = new_path.clone()
+                }
+                let ok = s.library.upsert_device_file(f)
+                if ok {
+                    s.lib_revision += 1
+                }
+                return ok
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
 fn host_add_device_only(mut s: State, path: str, track: bloodwave.track.Track) -> bool {
     let file = host_device_file_for_local(path, track)
     let ok = s.library.upsert_device_file(file)
@@ -1120,7 +1142,12 @@ fn handle_library_command(mut s: State, cmd: str) -> Option<bool> needs { std.sy
         return .None
     }
     let rest = host_parse_after(cmd, 6)
-    if rest == "sort" {
+    if rest == "more_list" {
+        s.list_limit += 60
+        s.lib_revision += 1
+        s.lib_status = "Batas tampilan item ditambah 60"
+        .Some(true)
+    } else if rest == "sort" {
         if s.lib_sort == "judul" {
             s.lib_sort = "artis"
         } else if s.lib_sort == "artis" {
@@ -1727,12 +1754,27 @@ fn bw_lib_tab_row(s: State, mut v: ui.View<Msg>, st: DesignStyles, labels: Vec<s
     }
 }
 
+fn bw_list_window(s: State, total: u64) -> u64 {
+    if total > s.list_limit { s.list_limit } else { total }
+}
+
+fn library_has_more(s: State) -> bool {
+    s.library.catalog.len() > s.list_limit || s.library.likes.len() > s.list_limit || s.library.uploaded.len() > s.list_limit || s.library.device_files.len() > s.list_limit || s.play_history.entries.len() > s.list_limit || s.library.downloads.len() > s.list_limit
+}
+
+fn bw_list_more_button(s: State, mut v: ui.View<Msg>, st: DesignStyles, total: u64) {
+    if total > bw_list_window(s, total) {
+        v.button_box("listmore", "Tampilkan lebih banyak (${bw_list_window(s, total)} / ${total})", .Fixed(280.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:more_list"))
+    }
+}
+
 fn bw_library_track_list(s: State, mut v: ui.View<Msg>, st: DesignStyles, empty_title: str, empty_detail: str) {
     let items = library_page_items(s)
     if items.is_empty() {
         bw_empty(mut v, st, empty_title, empty_detail)
     } else {
-        for i in 0..items.len() {
+        let shown = bw_list_window(s, items.len())
+        for i in 0..shown {
             match items.get_cloned(i) {
                 .Some(item) => {
                     let row = library_row_target(s, i, item.media.clone())
@@ -1742,6 +1784,7 @@ fn bw_library_track_list(s: State, mut v: ui.View<Msg>, st: DesignStyles, empty_
                 .None => {}
             }
         }
+        bw_list_more_button(s, mut v, st, items.len())
     }
 }
 
@@ -1771,6 +1814,9 @@ fn bw_library_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             }
             v.button_box("libsort", "Urutkan: ${s.lib_sort}", .Fixed(170.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:sort"))
             v.button_box("librefresh", "Muat ulang", .Fixed(130.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:refresh"))
+            if library_has_more(s) {
+                v.button_box("libmore", "Tampilkan lebih banyak", .Fixed(200.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:more_list"))
+            }
         }
         if !s.lib_status.is_empty() {
             v.text_box("libstatus", s.lib_status.clone(), .Fill, .Fixed(20.0), st.txt_muted14)
@@ -1985,7 +2031,8 @@ fn bw_local_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         if items.is_empty() {
             bw_empty(mut v, st, "Belum ada file", "Masukkan path file WAV atau FLAC lalu pilih Buka file.")
         } else {
-            for i in 0..items.len() {
+            let shown = bw_list_window(s, items.len())
+            for i in 0..shown {
                 match items.get_cloned(i) {
                     .Some(item) => {
                         let row = library_row_target(s, i, item.media.clone())
@@ -2006,6 +2053,7 @@ fn bw_local_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     .None => {}
                 }
             }
+            bw_list_more_button(s, mut v, st, items.len())
         }
     }
 }
@@ -2024,7 +2072,8 @@ fn bw_recent_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         if items.is_empty() {
             bw_empty(mut v, st, "Belum ada riwayat", "Lagu yang diputar akan muncul di sini.")
         } else {
-            for i in 0..items.len() {
+            let shown = bw_list_window(s, items.len())
+            for i in 0..shown {
                 match items.get_cloned(i) {
                     .Some(item) => {
                         let row = library_row_target(s, i, item.media.clone())
@@ -2043,6 +2092,7 @@ fn bw_recent_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     .None => {}
                 }
             }
+            bw_list_more_button(s, mut v, st, items.len())
         }
     }
 }

@@ -1,0 +1,122 @@
+namespace bloodwave
+
+fn explore_shortcuts() -> Vec<(str, str)> {
+    [
+        ("Santai", "musik santai indonesia"),
+        ("Fokus", "musik fokus belajar"),
+        ("Olahraga", "musik olahraga semangat"),
+        ("Tidur", "musik tidur tenang"),
+        ("Perjalanan", "musik perjalanan"),
+        ("Pesta", "musik pesta dansa"),
+    ]
+}
+
+fn explore_official_shortcuts() -> Vec<(str, str)> {
+    [
+        ("Rilisan baru", "rilisan musik baru"),
+        ("Genre pop", "lagu pop terbaru"),
+        ("Genre dangdut", "lagu dangdut terbaru"),
+        ("Genre rock", "lagu rock terbaru"),
+        ("Genre jazz", "lagu jazz"),
+        ("Genre lo-fi", "lagu lo-fi"),
+        ("Tangga lagu", "tangga lagu hits"),
+        ("Tren video musik", "video musik trending"),
+    ]
+}
+
+fn explore_play_shortcut(mut s: State, query: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+    s.query = query.clone()
+    s.search_input_seq += 1
+    refresh_search_suggestions(mut s)
+    if s.page != Page.SearchPage {
+        let _nav = desktop_navigate(mut s, Page.SearchPage)
+    }
+    submit_search(mut s, mut cmds)
+}
+
+fn handle_explore_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, BwWork } {
+    if !cmd.starts_with("__explore:") {
+        return .None
+    }
+    if cmd.starts_with("__explore:search:") {
+        let query = cmd[17..cmd.len()].clone()
+        return .Some(explore_play_shortcut(mut s, query, mut cmds))
+    }
+    .None
+}
+
+fn bw_explore(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let moods = explore_shortcuts()
+    let official = explore_official_shortcuts()
+    v.col("explorepage", ui.Box { gap: 18.0 }) { mut v =>
+        v.text_box("exploretitle", "Jelajah", .Fill, .Fixed(34.0), st.txt_section24)
+        v.text_box("exploresub", "Mulai dari suasana, rilisan, genre, atau tangga lagu. Pilihan di bawah menjalankan pencarian YouTube Music di dalam aplikasi.", .Fill, .Fixed(20.0), st.txt_muted14)
+        v.text_box("moodtitle", "Suasana & aktivitas", .Fill, .Fixed(26.0), st.txt_section24)
+        v.col("moodpanel", ui.Box { style: st.panel, gap: 10.0 }) { mut v =>
+            for i in 0..moods.len() {
+                let pair = match moods.get_cloned(i) { .Some(x) => x, .None => ("", "") }
+                let label = pair.0
+                let query = pair.1
+                v.row_ix(i, ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center }) { mut v =>
+                    v.text_box("mlabel", label, .Fixed(150.0), .Fixed(20.0), st.txt_card)
+                    v.button_box("mgo", "Cari \"${query}\"", .Fixed(320.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__explore:search:${query}"))
+                }
+            }
+        }
+        v.text_box("officialtitle", "Rilisan, genre, tangga lagu, dan tren", .Fill, .Fixed(26.0), st.txt_section24)
+        v.col("officialpanel", ui.Box { style: st.panel, gap: 10.0 }) { mut v =>
+            v.text_box("officialnote", "Data Jelajah resmi per wilayah memerlukan integrasi YouTube Data API/OAuth resmi yang belum aktif pada build ini. Pintasan berikut memakai pencarian yang tersedia dan tidak mengklaim data resmi.", .Fill, .Fixed(40.0), st.txt_muted14)
+            for i in 0..official.len() {
+                let pair = match official.get_cloned(i) { .Some(x) => x, .None => ("", "") }
+                let label = pair.0
+                let query = pair.1
+                v.row_ix(i, ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center }) { mut v =>
+                    v.text_box("olabel", label, .Fixed(170.0), .Fixed(20.0), st.txt_card)
+                    v.button_box("ogo", "Cari \"${query}\"", .Fixed(320.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__explore:search:${query}"))
+                }
+            }
+        }
+    }
+}
+
+fn bw_podcasts(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("podcastpage", ui.Box { gap: 18.0 }) { mut v =>
+        v.text_box("podcasttitle", "Podcast", .Fill, .Fixed(34.0), st.txt_section24)
+        v.text_box("podcastsub", "Podcast yang Anda ikuti dan episode tersimpan dari pustaka. Feed RSS kustom dikelola terpisah dari katalog YouTube Music.", .Fill, .Fixed(20.0), st.txt_muted14)
+        v.col("podcastsearch", ui.Box { style: st.panel, gap: 10.0 }) { mut v =>
+            v.text_box("podsearchtitle", "Cari podcast", .Fill, .Fixed(24.0), st.txt_card)
+            v.row("podsearchrow", ui.Box { h: .Fixed(40.0), gap: 10.0 }) { mut v =>
+                v.button_box("podsearch1", "Cari \"podcast indonesia\"", .Fixed(260.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__explore:search:podcast indonesia"))
+                v.button_box("podsearch2", "Cari \"podcast berita\"", .Fixed(240.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__explore:search:podcast berita"))
+                v.button_box("podsearch3", "Cari \"podcast sains\"", .Fixed(240.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__explore:search:podcast sains"))
+            }
+        }
+        if s.library.podcasts.is_empty() {
+            bw_empty(mut v, st, "Belum ada podcast diikuti", "Cari podcast di atas atau tambahkan feed RSS dari Pengaturan untuk mulai mengikuti episode.")
+        } else {
+            v.text_box("followedtitle", "Podcast diikuti", .Fill, .Fixed(26.0), st.txt_section24)
+            for i in 0..s.library.podcasts.len() {
+                match s.library.podcasts.get_cloned(i) {
+                    .Some(pod) => {
+                        v.col_ix(i, ui.Box { style: st.panel, gap: 6.0 }) { mut v =>
+                            v.text_box("podtitle", pod.title.clone(), .Fill, .Fixed(22.0), st.txt_card)
+                            v.text_box("podmeta", "${pod.publisher}  ·  ${pod.episodes.len()} episode", .Fill, .Fixed(18.0), st.txt_muted14)
+                            for e in 0..std.num.min(8u64, pod.episodes.len()) {
+                                match pod.episodes.get_cloned(e) {
+                                    .Some(ep) => {
+                                        v.row_ix(e, ui.Box { h: .Fixed(42.0), gap: 8.0, align: .Center }) { mut v =>
+                                            v.text_box("eptitle", ep.title.clone(), .Fill, .Fixed(20.0), st.txt_white16)
+                                            v.text_box("epdur", bloodwave.track.fmt_duration_ms(ep.duration_ms), .Fixed(64.0), .Fixed(18.0), st.txt_muted14)
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+}

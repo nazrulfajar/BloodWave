@@ -39,3 +39,29 @@ test "search body escapes quotes in the query" {
     let body = search_body("a \"quoted\" song")
     assert body.contains("a \\\"quoted\\\" song")
 }
+
+test "search page extracts continuation token and continuation body escapes it" {
+    let payload = "{\"contents\":[{\"musicListItemWrapperModel\":{\"musicListItemData\":{\"title\":\"Lagu\",\"subtitle\":\"Song • Artis\",\"onTap\":{\"innertubeCommand\":{\"watchEndpoint\":{\"videoId\":\"vid-page\"}}}}}},{\"continuationItemRenderer\":{\"continuationEndpoint\":{\"continuationCommand\":{\"token\":\"tok\\\"en-1\"}}}}]}"
+    let root = std.json.Value.parse(payload)?
+    let page = parse_search_page(root)
+    assert page.tracks.len() == 1
+    assert page.cursor == "tok\"en-1"
+    assert parse_search_page(std.json.Value.parse("{\"contents\":[]}")?).cursor.is_empty()
+    let body = search_continuation_body("tok\"en-1")
+    assert body.contains("\"continuation\":\"tok\\\"en-1\"")
+    assert !body.contains("\"query\":")
+}
+test "search parses artist and album browse ids from flex runs" {
+    let payload = "{\"contents\":[{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Song One\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artist One\",\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"UC_artist_1\"}}},{\"text\":\" • \"},{\"text\":\"Album One\",\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"MPREb_album_1\"}}},{\"text\":\" • \"},{\"text\":\"3:45\"}]}}}],\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"vid001\"}}}}]}"
+    let root = std.json.Value.parse(payload)?
+    let tracks = parse_search(root)
+    assert tracks.len() == 1
+    match tracks.get_cloned(0) {
+        .Some(tr) => {
+            assert tr.artist_id == "UC_artist_1"
+            assert tr.album_id == "MPREb_album_1"
+            assert tr.duration_ms == 0
+        }
+        .None => assert false,
+    }
+}

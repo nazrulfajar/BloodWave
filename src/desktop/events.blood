@@ -538,6 +538,14 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 cmds.after(std.time.millis(180), .SearchTabPicked("__debounce:${seq}"))
             }
         }
+        .ProfileChanged(text) => {
+            s.profile_input = text
+            s.clear_profile_confirm = false
+        }
+        .RelinkChanged(text) => {
+            s.relink_input = text
+            s.clear_profile_confirm = false
+        }
         .PathChanged(text) => {
             if s.page == Page.Playlist {
                 s.lib_input = text
@@ -566,6 +574,19 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.menu_target = .None
             } else if tab.starts_with("__pl:") {
                 let _handled = handle_playlist_command(mut s, tab)
+                s.menu_target = .None
+            } else if tab.starts_with("__set:") {
+                let _handled = handle_settings_command(mut s, tab, mut cmds)
+                s.menu_target = .None
+            } else if tab.starts_with("__explore:") {
+                let handled = match handle_explore_command(mut s, tab, mut cmds) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else if tab == "__search:more" {
+                let _more = load_more_search(mut s, mut cmds)
                 s.menu_target = .None
             } else if tab == "__history_clear" {
                 let _cleared = clear_search_history(mut s)

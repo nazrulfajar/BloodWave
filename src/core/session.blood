@@ -1,11 +1,26 @@
 namespace bloodwave.session
 
-pub const SNAPSHOT_VERSION: u64 = 1
+pub const SNAPSHOT_VERSION: u64 = 2
 pub const MAX_SNAPSHOT_BYTES: u64 = 4194304
 const MAX_QUEUE_ENTRIES: u64 = 10000
 
 @derive(Eq, std.Json)
 pub struct SessionSnapshot {
+    pub version: u64 = 1,
+    pub profile: str = "guest",
+    pub queue: Vec<bloodwave.media.QueueEntry> = [],
+    pub index: u64 = 0,
+    pub repeat: str = "off",
+    pub shuffle: bool = false,
+    pub original: Vec<u64> = [],
+    pub seed: u64 = 22222,
+    pub position_ms: u64 = 0,
+    pub volume: u64 = 100,
+    pub muted: bool = false,
+}
+
+@derive(Eq, std.Json)
+struct SessionSnapshotV1 {
     pub version: u64 = 1,
     pub profile: str = "guest",
     pub queue: Vec<bloodwave.media.QueueEntry> = [],
@@ -190,7 +205,7 @@ pub fn validate_snapshot(snap: SessionSnapshot) -> bool {
             }
         }
     }
-    snap.repeat == "off" || snap.repeat == "all" || snap.repeat == "one"
+    snap.volume <= 100 && (snap.repeat == "off" || snap.repeat == "all" || snap.repeat == "one")
 }
 
 fn parse_queue_entry(v: std.json.Value) -> Option<()> {
@@ -248,7 +263,7 @@ pub fn decode_snapshot(text: str) -> Option<SessionSnapshot> {
         return .None
     }
     let version = req_u64(root.clone(), "version")?
-    if version != SNAPSHOT_VERSION {
+    if version != SNAPSHOT_VERSION && version != 1 {
         return .None
     }
     let _profile = req_text(root.clone(), "profile")?
@@ -270,6 +285,28 @@ pub fn decode_snapshot(text: str) -> Option<SessionSnapshot> {
             return .None
         }
     }
+    if version == 1 {
+        let old = try { std.json.decode<SessionSnapshotV1>(text)? } catch { e => return .None }
+        let migrated = SessionSnapshot {
+            version: SNAPSHOT_VERSION,
+            profile: old.profile,
+            queue: old.queue,
+            index: old.index,
+            repeat: old.repeat,
+            shuffle: old.shuffle,
+            original: old.original,
+            seed: old.seed,
+            position_ms: old.position_ms,
+            volume: 100,
+            muted: false,
+        }
+        if !validate_snapshot(migrated.clone()) {
+            return .None
+        }
+        return .Some(migrated)
+    }
+    let _volume = req_u64(root.clone(), "volume")?
+    let _muted = req_bool(root, "muted")?
     let snap = try { std.json.decode<SessionSnapshot>(text)? } catch { e => return .None }
     if !validate_snapshot(snap.clone()) {
         return .None
@@ -292,6 +329,8 @@ pub fn snapshot_from_player(profile: str, player: bloodwave.queue.Player) -> Ses
         original: player.original.clone(),
         seed: player.seed,
         position_ms: player.position_ms,
+        volume: player.volume,
+        muted: player.muted,
     }
 }
 
@@ -316,6 +355,8 @@ pub fn apply_snapshot(snap: SessionSnapshot) -> Option<bloodwave.queue.Player> {
     player.shuffle = snap.shuffle
     player.repeat = bloodwave.queue.repeat_from_label(snap.repeat.clone())
     player.position_ms = snap.position_ms
+    player.volume = snap.volume
+    player.muted = snap.muted
     player.original = snap.original.clone()
     player.seed = snap.seed
     player.next_entry_id = max_entry_id(snap.queue.clone()) + 1

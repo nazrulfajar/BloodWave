@@ -12,7 +12,8 @@ pub struct Track {
     pub disc_no: u64 = 0
     pub track_no: u64 = 0
     pub kind: str = ""
-}
+    pub artist_id: str = ""
+    pub album_id: str = ""}
 
 /// Parses a decimal u64, or returns `fallback` instead of failing.
 pub fn parse_u64_or(text: str, fallback: u64) -> u64 {

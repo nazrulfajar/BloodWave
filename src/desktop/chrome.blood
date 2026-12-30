@@ -16,6 +16,8 @@ fn bw_is_library_page(p: Page) -> bool {
         .Home => false,
         .SearchPage => false,
         .Lyrics => false,
+        .Explore => false,
+        .Podcasts => false,
     }
 }
 
@@ -33,6 +35,8 @@ fn bw_page_title(p: Page) -> str {
         .Playlist => "Playlist",
         .Settings => "Pengaturan",
         .Recap => "Rekap 2026",
+        .Explore => "Jelajah",
+        .Podcasts => "Podcast",
     }
 }
 
@@ -53,6 +57,8 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         v.col("navlist", ui.Box { gap: 3.0, pad: padx }) { mut v =>
             bw_side_row(mut v, st, "nav-home", "Beranda", if s.page == Page.Home { .Home } else { .HomeOff }, s.page == Page.Home, s.page == Page.Home, Msg.Navigate(Page.Home))
             bw_side_row(mut v, st, "nav-search", "Cari", .Search, s.page == Page.SearchPage, false, Msg.Navigate(Page.SearchPage))
+            bw_side_row(mut v, st, "nav-explore", "Jelajah", .Sunset, s.page == Page.Explore, false, Msg.Navigate(Page.Explore))
+            bw_side_row(mut v, st, "nav-podcasts", "Podcast", .Mic, s.page == Page.Podcasts, false, Msg.Navigate(Page.Podcasts))
             let lib_on = s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked || s.page == Page.Artist || s.page == Page.Album || s.page == Page.Playlist || s.page == Page.Settings || s.page == Page.Recap
             bw_side_row(mut v, st, "nav-library", "Pustaka", .Library, lib_on, false, Msg.Navigate(Page.Library))
         }
@@ -359,5 +365,7 @@ fn bw_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
         },
         .Settings => bw_settings(s, mut v, st),
         .Recap => bw_recap(s, mut v, st),
+        .Explore => bw_explore(s, mut v, st),
+        .Podcasts => bw_podcasts(s, mut v, st),
     }
 }

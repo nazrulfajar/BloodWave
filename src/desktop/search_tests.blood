@@ -131,7 +131,10 @@ test "desktop url destination validates playlist artist and rejects unknown kind
     let unknown_track = bloodwave.media.MediaRef { source: "youtube_music", kind: "track", id: "vid2" }
     let fallback = url_destination_track(s, unknown_track)
     assert fallback.video_id == "vid2" && fallback.title == "vid2" && fallback.artist == "YouTube Music"
-    let bad = bloodwave.media.MediaRef { source: "youtube_music", kind: "album", id: "X" }
+    let album = bloodwave.media.MediaRef { source: "youtube_music", kind: "album", id: "MPRE7" }
+    assert apply_url_destination(mut s, album)
+    assert s.page == Page.SearchPage && s.search_tab == "Album" && s.query == "MPRE7" && s.search_status.contains("MPRE7")
+    let bad = bloodwave.media.MediaRef { source: "youtube_music", kind: "video", id: "X" }
     assert !apply_url_destination(mut s, bad)
     assert s.search_status.contains("tidak didukung")
     assert s.search_results.len() == 1
@@ -191,4 +194,49 @@ test "desktop history dedupe newest first limits twenty and supports remove clea
     assert h.entries[0] == "query-23"
     h.clear()
     assert h.entries.is_empty()
+}
+
+test "search page append keeps existing results unique and advances cursor" {
+    let s = initial_state()
+    s.search_results = [demo_track("v1", "Satu", "A", 1000)]
+    s.search_revision = 3
+    let tracks: Vec<bloodwave.track.Track> = []
+    tracks.push(demo_track("v1", "Satu", "A", 1000))
+    tracks.push(demo_track("v2", "Dua", "B", 2000))
+    tracks.push(demo_track("v3", "Tiga", "C", 3000))
+    tracks.push(demo_track("v2", "Dua", "B", 2000))
+    apply_search_page_append(mut s, tracks, "cursor-2")
+    assert s.search_results.len() == 3
+    assert s.search_revision == 4
+    assert s.search_cursor == "cursor-2"
+    assert !search_has_track(s.search_results.clone(), demo_track("v9", "Sembilan", "Z", 0))
+    assert search_has_track(s.search_results.clone(), demo_track("v3", "Tiga", "C", 3000))
+}
+test "media url parser recognizes album podcast episode and video links" {
+    let album = bloodwave.media.parse_media_url("https://music.youtube.com/browse/MPREb_12345")
+    assert album.is_some()
+    match album {
+        .Some(m) => assert m.kind == "album" && m.id == "MPREb_12345",
+        .None => assert false,
+    }
+    let podcast = bloodwave.media.parse_media_url("https://music.youtube.com/podcasts/MPSPPL12345")
+    assert podcast.is_some()
+    match podcast {
+        .Some(m) => assert m.kind == "podcast" && m.id == "MPSPPL12345",
+        .None => assert false,
+    }
+    let episode = bloodwave.media.parse_media_url("https://music.youtube.com/episode/MPSPP12345")
+    assert episode.is_some()
+    match episode {
+        .Some(m) => assert m.kind == "episode" && m.id == "MPSPP12345",
+        .None => assert false,
+    }
+    let video = bloodwave.media.parse_media_url("https://www.youtube.com/watch?v=abcDEF_-12")
+    assert video.is_some()
+    match video {
+        .Some(m) => assert m.kind == "track" && m.id == "abcDEF_-12",
+        .None => assert false,
+    }
+    assert bloodwave.media.parse_media_url("https://evil.test/watch?v=abc").is_none()
+    assert bloodwave.media.parse_media_url("https://music.youtube.com/episode/bad/id").is_none()
 }

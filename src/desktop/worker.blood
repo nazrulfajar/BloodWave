@@ -62,6 +62,7 @@ const AUDIO_CLOSED: u64 = 107
 @derive(std.Json)
 struct SearchTracksPayload {
     tracks: Vec<bloodwave.track.Track> = [],
+    cursor: str = "",
 }
 
 struct WorkResult {
@@ -489,10 +490,16 @@ fn search_worker_loop() -> () needs { BwWork, http.Client, std.tasks.Tasks } {
             let data = read_worker_payload(WORK_CH_SEARCH, len)
             let _ = BwWork.done(WORK_CH_SEARCH)
             let query = try { std.text.from_utf8(data)? } catch { e => "" }
-            let found: Option<Vec<bloodwave.track.Track>> = try { .Some(bloodwave.ytmusic.search(query)?) } catch { e => .None }
-            match found {
-                .Some(tracks) => {
-                    let wrapped = SearchTracksPayload { tracks: tracks }
+            let page_opt: Option<bloodwave.ytmusic.SearchPage> = try {
+                if a == 1 {
+                    .Some(bloodwave.ytmusic.search_page("", query)?)
+                } else {
+                    .Some(bloodwave.ytmusic.search_page(query, "")?)
+                }
+            } catch { e => .None }
+            match page_opt {
+                .Some(page) => {
+                    let wrapped = SearchTracksPayload { tracks: page.tracks, cursor: page.cursor }
                     let encoded = std.json.encode<SearchTracksPayload>(wrapped)
                     complete_text(WORK_CH_SEARCH, RES_SEARCH_OK, gen, 0, 0, 0, encoded)
                 }
@@ -540,7 +547,14 @@ fn art_worker_loop() -> () needs { BwWork, http.Client, std.tasks.Tasks } {
 }
 
 fn decode_search_payload(data: Vec<u8>) -> Option<Vec<bloodwave.track.Track>> {
+    match decode_search_page_payload(data) {
+        .Some(page) => .Some(page.tracks),
+        .None => .None,
+    }
+}
+
+fn decode_search_page_payload(data: Vec<u8>) -> Option<SearchTracksPayload> {
     let text = try { std.text.from_utf8(data)? } catch { e => return .None }
     let decoded = try { std.json.decode<SearchTracksPayload>(text)? } catch { e => return .None }
-    .Some(decoded.tracks)
+    .Some(decoded)
 }

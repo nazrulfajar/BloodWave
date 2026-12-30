@@ -25,13 +25,15 @@ fn sample_snapshot() -> SessionSnapshot {
     p.original = [7, 3, 9]
     p.seed = 424242
     p.position_ms = 42000
+    p.volume = 65
+    p.muted = true
     snapshot_from_player("guest", p)
 }
 
 test "snapshot roundtrip keeps unicode duration duplicates shuffle original and seed" {
     let snap = sample_snapshot()
     let encoded = encode_snapshot(snap.clone())
-    assert encoded.contains("\"version\":1")
+    assert encoded.contains("\"version\":2")
     assert encoded.contains("\"duration_ms\":185000")
     assert encoded.contains("Lagu")
     let decoded_opt = decode_snapshot(encoded)
@@ -43,6 +45,7 @@ test "snapshot roundtrip keeps unicode duration duplicates shuffle original and 
     assert decoded == snap
     assert decoded.queue.len() == 3 && decoded.original.len() == 3
     assert decoded.seed == 424242 && decoded.position_ms == 42000
+    assert decoded.volume == 65 && decoded.muted
     assert decoded.queue.get_cloned(0).is_some()
     match decoded.queue.get_cloned(0) {
         .Some(a) => match decoded.queue.get_cloned(1) {
@@ -72,6 +75,7 @@ test "apply snapshot restores paused player with current position and repeat shu
     assert player.original == [7, 3, 9]
     assert player.seed == 424242
     assert player.position_ms == 42000
+    assert player.volume == 65 && player.muted
     assert player.current_id() == 3
     assert player.next_entry_id == 10
     assert player.current_source() == "youtube_music"
@@ -86,7 +90,7 @@ test "corrupt malformed and missing snapshot fields are rejected safely" {
     assert decode_snapshot("null").is_none()
     assert decode_snapshot("{}").is_none()
     assert decode_snapshot("not json").is_none()
-    let missing_version = std.text.replace(valid.clone(), "\"version\":1,", "")
+    let missing_version = std.text.replace(valid.clone(), "\"version\":2,", "")
     assert decode_snapshot(missing_version).is_none()
     let missing_queue = std.text.replace(valid.clone(), "\"queue\":", "\"queueX\":")
     assert decode_snapshot(missing_queue).is_none()
@@ -101,17 +105,32 @@ test "corrupt malformed and missing snapshot fields are rejected safely" {
     let wrong_index = std.text.replace(valid.clone(), "\"index\":1", "\"index\":99")
     assert decode_snapshot(wrong_index).is_none()
     let negative = std.text.replace(valid.clone(), "\"position_ms\":42000", "\"position_ms\":-1")
+    let bad_volume = std.text.replace(valid.clone(), "\"volume\":65", "\"volume\":101")
+    assert decode_snapshot(bad_volume).is_none()
+    let missing_volume = std.text.replace(valid.clone(), "\"volume\":65,", "")
+    assert decode_snapshot(missing_volume).is_none()
     assert decode_snapshot(negative).is_none()
     let trailing = "$valid trailing"
     assert decode_snapshot(trailing).is_none()
 }
 
-test "unknown snapshot version is rejected" {
+test "unknown snapshot version is rejected and v1 migrates to v2 defaults" {
     let valid = encode_snapshot(sample_snapshot())
-    let v2 = std.text.replace(valid.clone(), "\"version\":1", "\"version\":2")
-    assert decode_snapshot(v2).is_none()
-    let v0 = std.text.replace(valid, "\"version\":1", "\"version\":0")
+    let v3 = std.text.replace(valid.clone(), "\"version\":2", "\"version\":3")
+    assert decode_snapshot(v3).is_none()
+    let v0 = std.text.replace(valid.clone(), "\"version\":2", "\"version\":0")
     assert decode_snapshot(v0).is_none()
+    let old = "{\"version\":1,\"profile\":\"guest\",\"queue\":[{\"entry_id\":1,\"media\":{\"source\":\"youtube_music\",\"kind\":\"track\",\"id\":\"v1\"},\"origin\":\"test\",\"track\":{\"video_id\":\"v1\",\"title\":\"Satu\",\"artist\":\"A\",\"album\":\"B\",\"duration_ms\":185000}}],\"index\":0,\"repeat\":\"off\",\"shuffle\":false,\"original\":[1],\"seed\":22222,\"position_ms\":42000}"
+    let migrated = decode_snapshot(old)
+    assert migrated.is_some()
+    match migrated {
+        .Some(s) => {
+            assert s.version == 2 && s.volume == 100 && !s.muted
+            assert s.queue.len() == 1 && s.position_ms == 42000
+            assert apply_snapshot(s).is_some()
+        }
+        .None => assert false,
+    }
 }
 
 test "duplicate entry ids and mismatched original are rejected" {
@@ -123,7 +142,7 @@ test "duplicate entry ids and mismatched original are rejected" {
     let second = bloodwave.media.entry_from_track(7, "queue", sample_track("vid-2", "Dup", "Artis", 1000))
     let dup_entries: Vec<bloodwave.media.QueueEntry> = [first, second]
     let bad = SessionSnapshot {
-        version: 1,
+        version: 2,
         profile: "guest",
         queue: dup_entries,
         index: 0,
@@ -138,7 +157,7 @@ test "duplicate entry ids and mismatched original are rejected" {
     assert decode_snapshot(encode_snapshot(bad)).is_none()
     let ok_snap = sample_snapshot()
     let bad_original = SessionSnapshot {
-        version: 1,
+        version: 2,
         profile: "guest",
         queue: ok_snap.queue.clone(),
         index: 0,
@@ -151,7 +170,7 @@ test "duplicate entry ids and mismatched original are rejected" {
     assert !validate_snapshot(bad_original.clone())
     assert decode_snapshot(encode_snapshot(bad_original)).is_none()
     let bad_index = SessionSnapshot {
-        version: 1,
+        version: 2,
         profile: "guest",
         queue: ok_snap.queue.clone(),
         index: 3,
@@ -179,7 +198,7 @@ test "empty queue snapshot roundtrips and profile must be safe" {
         .None => assert false,
     }
     let bad_profile = SessionSnapshot {
-        version: 1,
+        version: 2,
         profile: "../escape",
         queue: [],
         index: 0,

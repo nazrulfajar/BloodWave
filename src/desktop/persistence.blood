@@ -214,6 +214,7 @@ fn initial_persistent_state() -> State needs { std.sys.Env, std.sys.Fs } {
     }
     s.set_save_history = !s.play_history.paused
     refresh_search_suggestions(mut s)
+    refresh_missing_local(mut s)
     s
 }
 

@@ -239,3 +239,17 @@ test "desktop detail track rows menus and open command roundtrip" {
     assert handle_detail_ui_command(mut s, "__detail:open:bad").is_some()
     assert s.status.contains("tidak valid")
 }
+
+test "derived detail keys prefer stable artist and album ids over names" {
+    let t1 = bloodwave.track.Track { video_id: "v1", title: "A", artist: "Maya", album: "Satu", duration_ms: 1000, artist_id: "UC1", album_id: "MPRE1" }
+    let t2 = bloodwave.track.Track { video_id: "v2", title: "B", artist: "Maya", album: "Satu", duration_ms: 1000, artist_id: "UC2", album_id: "MPRE2" }
+    let k1 = detail_derived_artist_key(t1.clone())
+    let k2 = detail_derived_artist_key(t2.clone())
+    assert k1.media.id == "UC1" && k2.media.id == "UC2" && !k1.same(k2)
+    let a1 = detail_derived_album_key(t1.clone())
+    let a2 = detail_derived_album_key(t2.clone())
+    assert a1.media.id == "MPRE1" && a2.media.id == "MPRE2" && !a1.same(a2)
+    let named = bloodwave.track.Track { video_id: "v3", title: "C", artist: "Maya", album: "Satu", duration_ms: 1000 }
+    assert detail_derived_artist_key(named.clone()).media.id == "name:Maya"
+    assert detail_derived_album_key(named).media.id == "name:Maya::Satu"
+}

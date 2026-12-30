@@ -1,7 +1,7 @@
 namespace bloodwave
 
 @derive(Copy, Eq)
-enum Page { Home, SearchPage, Library, LocalSongs, Recent, Liked, Lyrics, Artist, Album, Playlist, Settings, Recap }
+enum Page { Home, SearchPage, Library, LocalSongs, Recent, Liked, Lyrics, Artist, Album, Playlist, Settings, Recap, Explore, Podcasts }
 
 @derive(Copy, Eq)
 struct RowTarget {
@@ -26,6 +26,8 @@ enum Msg {
     ArtTick,
     TrackPicked(RowTarget),
     QueryChanged(str),
+    ProfileChanged(str),
+    RelinkChanged(str),
     Navigate(Page),
     PageBack,
     ToggleQueue,

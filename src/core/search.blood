@@ -455,7 +455,29 @@ pub fn parse_media_url(text: str) -> Option<MediaRef> {
         if id.contains("/") || !pm_valid_id(id.clone()) {
             return .None
         }
+        if id.starts_with("MPRE") {
+            return .Some(pm_media("album", id))
+        }
+        if id.starts_with("VL") && id.len() > 2 {
+            return .Some(pm_media("playlist", id[2..id.len()].clone()))
+        }
         return .Some(pm_media("artist", id))
+    }
+    let podcast_prefix = "/podcasts/"
+    if path.starts_with(podcast_prefix) {
+        let id = s[au_end + podcast_prefix.len()..path_end].clone()
+        if id.contains("/") || !pm_valid_id(id.clone()) {
+            return .None
+        }
+        return .Some(pm_media("podcast", id))
+    }
+    let episode_prefix = "/episode/"
+    if path.starts_with(episode_prefix) {
+        let id = s[au_end + episode_prefix.len()..path_end].clone()
+        if id.contains("/") || !pm_valid_id(id.clone()) {
+            return .None
+        }
+        return .Some(pm_media("episode", id))
     }
     let channel_prefix = "/channel/"
     if path.starts_with(channel_prefix) {

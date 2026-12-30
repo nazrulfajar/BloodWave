@@ -1,0 +1,229 @@
+namespace bloodwave
+
+fn canonical_profile_name(raw: str) -> str {
+    let name = raw.trim().clone()
+    if bloodwave.playlist.user_valid(name.clone()) { name } else { "guest" }
+}
+
+fn profile_input_valid(raw: str) -> bool {
+    bloodwave.playlist.user_valid(raw.trim().clone())
+}
+
+fn refresh_missing_local(mut s: State) needs { std.sys.Fs } {
+    let missing: Vec<u64> = []
+    for i in 0..s.player.entries.len() {
+        match s.player.entries.get_cloned(i) {
+            .Some(entry) => {
+                if entry.media.source == "local" && entry.media.kind == "file" {
+                    let ok = try { std.sys.Fs.exists(entry.media.id.clone())? } catch { e => false }
+                    if !ok {
+                        missing.push(entry.entry_id)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    s.missing_local = missing
+    if s.relink_target == 0 || !s.missing_local.contains(s.relink_target) {
+        s.relink_target = if s.missing_local.is_empty() {
+            0
+        } else {
+            match s.missing_local.get_cloned(0) {
+                .Some(id) => id,
+                .None => 0,
+            }
+        }
+    }
+}
+
+fn item_path_for_entry(s: State, entry_id: u64) -> str {
+    let idx = s.player.find_entry(entry_id)
+    if idx == std.u64.MAX {
+        return ""
+    }
+    match s.player.entries.get_cloned(idx) {
+        .Some(entry) => entry.media.id.clone(),
+        .None => "",
+    }
+}
+
+fn apply_relink_to_player(mut s: State, entry_id: u64, new_path: str) -> bool {
+    let idx = s.player.find_entry(entry_id)
+    if idx == std.u64.MAX {
+        return false
+    }
+    let entry = match s.player.entries.get_cloned(idx) {
+        .Some(e) => e,
+        .None => return false,
+    }
+    if entry.media.source != "local" || entry.media.kind != "file" {
+        return false
+    }
+    let old_path = entry.media.id.clone()
+    let new_title = if entry.track.title.is_empty() || entry.track.title == old_path {
+        new_path.clone()
+    } else {
+        entry.track.title.clone()
+    }
+    let mut_track = entry.track.clone()
+    mut_track.title = new_title
+    mut_track.video_id = ""
+    mut_track.duration_ms = 0
+    let updated = bloodwave.media.QueueEntry {
+        entry_id: entry.entry_id,
+        media: bloodwave.media.local_media(new_path),
+        origin: entry.origin.clone(),
+        track: mut_track,
+    }
+    s.player.entries[idx] = updated
+    s.player.revision += 1
+    true
+}
+
+fn load_profile_into_state(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, BwWork } {
+    stop_playback(mut s, mut cmds)
+    s.profile = name.clone()
+    s.player = match load_state_snapshot(name.clone()) {
+        .Some(p) => p,
+        .None => bloodwave.queue.Player.new([]),
+    }
+    s.player.playing = false
+    s.phase = .Idle
+    s.audio_state = .Closed
+    s.pcm = bloodwave.audiofile.PcmSource { data: [] }
+    s.lines = []
+    s.segment_start_ms = 0
+    s.engine_pos = 0
+    s.dl_buf = []
+    s.detail = .None
+    s.artist_details = []
+    s.album_details = []
+    s.playlist_details = []
+    s.track_details = []
+    s.back_stack = bloodwave.home.BackStack.new()
+    s.page = .Settings
+    s.prev_page = .Settings
+    s.menu_target = .None
+    s.search_results = []
+    s.search_revision += 1
+    s.search_status = ""
+    s.search_tab = "Semua"
+    s.search_history = load_search_history(name.clone()).entries
+    s.search_suggestions = []
+    s.search_input_seq += 1
+    refresh_search_suggestions(mut s)
+    s.play_history = load_play_history(name.clone())
+    s.library = load_library(name.clone())
+    s.lib_revision += 1
+    s.lib_selected = []
+    s.lib_input = ""
+    s.lib_query = ""
+    s.lib_status = ""
+    s.list_limit = 60
+    s.set_bitperfect = load_bit_perfect(name.clone())
+    s.set_save_history = !s.play_history.paused
+    s.profile_input = name.clone()
+    s.relink_input = ""
+    s.clear_profile_confirm = false
+    refresh_missing_local(mut s)
+    if s.player.entries.is_empty() {
+        s.status = "Profil aktif: ${name}"
+    } else {
+        s.status = "Profil ${name}: sesi dipulihkan dalam keadaan jeda. Tekan Play untuk melanjutkan."
+    }
+}
+
+fn switch_profile(mut s: State, raw_name: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+    let name = raw_name.trim().clone()
+    if !profile_input_valid(name.clone()) {
+        s.profile_input = raw_name.clone()
+        s.status = "Nama profil tidak valid. Gunakan 1-64 huruf, angka, garis bawah, atau tanda hubung."
+        return false
+    }
+    if name == s.profile {
+        s.profile_input = name
+        s.status = "Profil aktif: ${s.profile}"
+        refresh_missing_local(mut s)
+        return true
+    }
+    let _snap_saved = save_state_snapshot(s)
+    let _plays_saved = save_play_history(s.play_history.clone(), s.profile.clone())
+    let _library_saved = save_library(s.library.clone(), s.profile.clone())
+    load_profile_into_state(mut s, name.clone(), mut cmds)
+    let _saved = save_state_snapshot(s)
+    true
+}
+
+fn relink_missing_entry(mut s: State, entry_id: u64, raw_path: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+    let path = raw_path.trim().clone()
+    if path.is_empty() {
+        s.status = "Masukkan path lengkap file pengganti terlebih dahulu."
+        return false
+    }
+    let exists = try { std.sys.Fs.exists(path.clone())? } catch { e => false }
+    if !exists {
+        s.status = "File pengganti tidak ditemukan."
+        return false
+    }
+    let target = if entry_id != 0 { entry_id } else { s.relink_target }
+    let old_path = item_path_for_entry(s, target)
+    let was_current = s.player.current_id() == target
+    if was_current {
+        stop_playback(mut s, mut cmds)
+    }
+    if !apply_relink_to_player(mut s, target, path.clone()) {
+        s.status = "Entri antrean tidak dapat ditautkan ulang."
+        return false
+    }
+    let _library_updated = host_relink_device_path(mut s, old_path, path.clone())
+    s.relink_input = ""
+    refresh_missing_local(mut s)
+    let _snap_saved = save_state_snapshot(s)
+    let _library_saved = host_persist_library(mut s)
+    s.status = "File lokal ditautkan ulang: ${path}"
+    true
+}
+
+fn clear_current_profile_data(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, BwWork } {
+    let old = s.profile.clone()
+    stop_playback(mut s, mut cmds)
+    let _removed = clear_profile_data(old.clone())
+    load_profile_into_state(mut s, "guest", mut cmds)
+    s.status = "Data profil ${old} dihapus. File audio asli tidak disentuh."
+}
+
+fn handle_settings_command(mut s: State, tab: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+    if tab == "__set:profile_apply" {
+        return switch_profile(mut s, s.profile_input.clone(), mut cmds)
+    }
+    if tab == "__set:relink_apply" {
+        return relink_missing_entry(mut s, s.relink_target, s.relink_input.clone(), mut cmds)
+    }
+    if tab.starts_with("__set:relink_pick:") {
+        let id = bloodwave.track.parse_u64_or(tab[18..tab.len()].clone(), 0u64)
+        if s.missing_local.contains(id) {
+            s.relink_target = id
+            s.status = "Target tautkan ulang dipilih."
+            s.clear_profile_confirm = false
+            return true
+        }
+        return false
+    }
+    if tab == "__set:clear_data" {
+        if !s.clear_profile_confirm {
+            s.clear_profile_confirm = true
+            s.status = "Tekan Hapus data profil sekali lagi untuk mengonfirmasi."
+            return true
+        }
+        clear_current_profile_data(mut s, mut cmds)
+        s.clear_profile_confirm = false
+        return true
+    }
+    if tab == "__set:clear_cancel" {
+        s.clear_profile_confirm = false
+        s.status = "Penghapusan data profil dibatalkan."
+        return true
+    }
+    false
+}

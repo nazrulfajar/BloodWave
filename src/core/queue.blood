@@ -10,6 +10,8 @@ pub struct Player {
     pub shuffle: bool = false,
     pub repeat: RepeatMode = .Off,
     pub position_ms: u64 = 0,
+    pub volume: u64 = 100,
+    pub muted: bool = false,
     pub revision: u64 = 0,
     pub next_entry_id: u64 = 1,
     original: Vec<u64> = [],

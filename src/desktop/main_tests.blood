@@ -458,7 +458,7 @@ test "state snapshot text restores paused duplicate queue repeat shuffle origina
     s.player.position_ms = 64000
     s.player.playing = true
     let text = state_snapshot_text(s)
-    assert text.contains("\"version\":1")
+    assert text.contains("\"version\":2")
     assert text.contains("\"duration_ms\":185000")
     let restored = initial_state()
     assert restore_state_from_text(mut restored, text)
@@ -491,7 +491,7 @@ test "state snapshot text restores paused duplicate queue repeat shuffle origina
     let untouched = initial_state()
     assert !restore_state_from_text(mut untouched, "{broken")
     assert untouched.player.entries.is_empty() && untouched.player.position_ms == 0
-    let future = std.text.replace(text.clone(), "\"version\":1", "\"version\":9")
+    let future = std.text.replace(text.clone(), "\"version\":2", "\"version\":9")
     assert !restore_state_from_text(mut untouched, future)
     assert untouched.player.entries.is_empty()
 }

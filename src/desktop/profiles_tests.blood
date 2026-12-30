@@ -1,0 +1,49 @@
+namespace bloodwave
+
+test "profile names canonicalize invalid input and keep separator characters" {
+    assert canonical_profile_name("guest") == "guest"
+    assert canonical_profile_name("  alice_01  ") == "alice_01"
+    assert canonical_profile_name("bad name") == "guest"
+    assert canonical_profile_name("") == "guest"
+    assert profile_input_valid("alice-2")
+    assert !profile_input_valid("bad/profile")
+    assert !profile_input_valid("")
+}
+
+test "relink updates local entry path title and revision without touching remote entries" {
+    let s = initial_state()
+    let local_track_old = bloodwave.track.Track { video_id: "", title: "C:\\Music\\old.flac", artist: "Local file", album: "", duration_ms: 1000 }
+    let local_entry_old = bloodwave.media.local_entry(4, "local", "C:\\Music\\old.flac", local_track_old)
+    let remote = bloodwave.media.entry_from_track(5, "search", demo_track("vid1", "Remote", "Artist", 185000))
+    s.player = bloodwave.queue.Player.from_entries([local_entry_old, remote])
+    let before = s.player.revision
+    assert apply_relink_to_player(mut s, 4, "C:\\Music\\new.flac")
+    assert s.player.revision == before + 1
+    match s.player.entries.get_cloned(0) {
+        .Some(e) => {
+            assert e.media.source == "local" && e.media.kind == "file"
+            assert e.media.id == "C:\\Music\\new.flac"
+            assert e.track.title == "C:\\Music\\new.flac"
+            assert e.track.duration_ms == 0
+        }
+        .None => assert false,
+    }
+    assert !apply_relink_to_player(mut s, 5, "C:\\Music\\remote.flac")
+    assert !apply_relink_to_player(mut s, 99, "C:\\Music\\missing.flac")
+}
+
+test "relink preserves custom title and queue entry id" {
+    let s = initial_state()
+    let track = bloodwave.track.Track { video_id: "", title: "Lagu Saya", artist: "Local file", album: "", duration_ms: 0 }
+    let entry = bloodwave.media.local_entry(9, "local", "D:\\a.wav", track)
+    s.player = bloodwave.queue.Player.from_entries([entry])
+    assert apply_relink_to_player(mut s, 9, "D:\\b.wav")
+    match s.player.entries.get_cloned(0) {
+        .Some(e) => {
+            assert e.entry_id == 9
+            assert e.track.title == "Lagu Saya"
+            assert e.media.id == "D:\\b.wav"
+        }
+        .None => assert false,
+    }
+}
