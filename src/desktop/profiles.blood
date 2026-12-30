@@ -81,7 +81,7 @@ fn apply_relink_to_player(mut s: State, entry_id: u64, new_path: str) -> bool {
     true
 }
 
-fn load_profile_into_state(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn load_profile_into_state(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     stop_playback(mut s, mut cmds)
     s.profile = name.clone()
     s.player = match load_state_snapshot(name.clone()) {
@@ -121,8 +121,18 @@ fn load_profile_into_state(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) need
     s.lib_query = ""
     s.lib_status = ""
     s.list_limit = 60
-    s.set_bitperfect = load_bit_perfect(name.clone())
-    s.set_save_history = !s.play_history.paused
+    s.set_autoplay = true
+    s.set_volume = true
+    s.set_transition = false
+    s.set_big_lyrics = false
+    s.set_yearly_recap = true
+    s.set_bitperfect = false
+    load_settings_into_state(mut s, name.clone())
+    s.set_save_history = s.set_save_history && !s.play_history.paused
+    s.recap_events = load_recap_events(name.clone())
+    s.listen_accum_ms = 0
+    s.sleep_remaining_ms = 0
+    s.sleep_stop_after_track = false
     s.profile_input = name.clone()
     s.relink_input = ""
     s.clear_profile_confirm = false
@@ -134,7 +144,7 @@ fn load_profile_into_state(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) need
     }
 }
 
-fn switch_profile(mut s: State, raw_name: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn switch_profile(mut s: State, raw_name: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     let name = raw_name.trim().clone()
     if !profile_input_valid(name.clone()) {
         s.profile_input = raw_name.clone()
@@ -155,7 +165,7 @@ fn switch_profile(mut s: State, raw_name: str, mut cmds: ui.Cmds<Msg>) -> bool n
     true
 }
 
-fn relink_missing_entry(mut s: State, entry_id: u64, raw_path: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn relink_missing_entry(mut s: State, entry_id: u64, raw_path: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     let path = raw_path.trim().clone()
     if path.is_empty() {
         s.status = "Masukkan path lengkap file pengganti terlebih dahulu."
@@ -185,7 +195,7 @@ fn relink_missing_entry(mut s: State, entry_id: u64, raw_path: str, mut cmds: ui
     true
 }
 
-fn clear_current_profile_data(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn clear_current_profile_data(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     let old = s.profile.clone()
     stop_playback(mut s, mut cmds)
     let _removed = clear_profile_data(old.clone())
@@ -193,7 +203,53 @@ fn clear_current_profile_data(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.
     s.status = "Data profil ${old} dihapus. File audio asli tidak disentuh."
 }
 
-fn handle_settings_command(mut s: State, tab: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn handle_settings_command(mut s: State, tab: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
+    if tab == "__set:vol_down" {
+        if s.player.volume >= 10 { s.player.volume -= 10 } else { s.player.volume = 0 }
+        s.player.muted = false
+        let _saved = save_state_snapshot(s)
+        s.status = "Volume ${s.player.volume}%"
+        return true
+    }
+    if tab == "__set:vol_up" {
+        if s.player.volume <= 90 { s.player.volume += 10 } else { s.player.volume = 100 }
+        s.player.muted = false
+        let _saved = save_state_snapshot(s)
+        s.status = "Volume ${s.player.volume}%"
+        return true
+    }
+    if tab == "__set:mute_toggle" {
+        s.player.muted = !s.player.muted
+        let _saved = save_state_snapshot(s)
+        s.status = if s.player.muted { "Bisu" } else { "Suara aktif" }
+        return true
+    }
+    if tab == "__set:sleep_15" {
+        s.sleep_remaining_ms = 900000
+        s.sleep_stop_after_track = false
+        request_tick(mut s, mut cmds)
+        s.status = "Timer tidur: 15 menit"
+        return true
+    }
+    if tab == "__set:sleep_30" {
+        s.sleep_remaining_ms = 1800000
+        s.sleep_stop_after_track = false
+        request_tick(mut s, mut cmds)
+        s.status = "Timer tidur: 30 menit"
+        return true
+    }
+    if tab == "__set:sleep_track" {
+        s.sleep_remaining_ms = 0
+        s.sleep_stop_after_track = true
+        s.status = "Timer tidur: setelah lagu ini"
+        return true
+    }
+    if tab == "__set:sleep_cancel" {
+        s.sleep_remaining_ms = 0
+        s.sleep_stop_after_track = false
+        s.status = "Timer tidur dibatalkan"
+        return true
+    }
     if tab == "__set:profile_apply" {
         return switch_profile(mut s, s.profile_input.clone(), mut cmds)
     }

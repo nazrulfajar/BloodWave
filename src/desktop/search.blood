@@ -238,7 +238,7 @@ fn apply_url_destination(mut s: State, media: bloodwave.media.MediaRef) -> bool 
     false
 }
 
-fn apply_media_url(mut s: State, media: bloodwave.media.MediaRef, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn apply_media_url(mut s: State, media: bloodwave.media.MediaRef, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     s.menu_target = .None
     if media.kind == "track" {
         let track = url_destination_track(s, media.clone())
@@ -280,7 +280,7 @@ fn classify_search_query(text: str) -> (str, Option<bloodwave.media.MediaRef>) {
     ("query", .None)
 }
 
-fn submit_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn submit_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     let text = s.query.trim().clone()
     let (kind, media_opt) = classify_search_query(text.clone())
     if kind == "empty" {

@@ -24,7 +24,7 @@ fn explore_official_shortcuts() -> Vec<(str, str)> {
     ]
 }
 
-fn explore_play_shortcut(mut s: State, query: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn explore_play_shortcut(mut s: State, query: str, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     s.query = query.clone()
     s.search_input_seq += 1
     refresh_search_suggestions(mut s)
@@ -34,13 +34,30 @@ fn explore_play_shortcut(mut s: State, query: str, mut cmds: ui.Cmds<Msg>) -> bo
     submit_search(mut s, mut cmds)
 }
 
-fn handle_explore_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn handle_explore_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     if !cmd.starts_with("__explore:") {
         return .None
     }
     if cmd.starts_with("__explore:search:") {
         let query = cmd[17..cmd.len()].clone()
         return .Some(explore_play_shortcut(mut s, query, mut cmds))
+    }
+    if cmd == "__explore:mix" {
+        let tracks = bloodwave.mix.mix_from_library(s.library.catalog.clone(), s.library.likes.clone(), s.play_history.entries.clone(), s.mix_seed, 20)
+        if tracks.is_empty() {
+            s.status = "Mix BloodWave membutuhkan minimal satu lagu di pustaka atau riwayat."
+            return .Some(false)
+        }
+        s.mix_seed += 1
+        stop_playback(mut s, mut cmds)
+        if s.player.play_context(tracks, 0, "mix") {
+            play_current(mut s, mut cmds)
+            s.status = "Mix BloodWave: ${s.player.entries.len()} lagu"
+            let _saved = save_state_snapshot(s)
+            return .Some(true)
+        }
+        s.status = "Mix BloodWave gagal dibuat."
+        return .Some(false)
     }
     .None
 }
@@ -50,6 +67,10 @@ fn bw_explore(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let official = explore_official_shortcuts()
     v.col("explorepage", ui.Box { gap: 18.0 }) { mut v =>
         v.text_box("exploretitle", "Jelajah", .Fill, .Fixed(34.0), st.txt_section24)
+        v.row("mixrow", ui.Box { h: .Fixed(44.0), gap: 12.0, align: .Center }) { mut v =>
+            v.button_box("mixplay", "Putar Mix BloodWave", .Fixed(210.0), .Fixed(40.0), st.btn_red, Msg.SearchTabPicked("__explore:mix"))
+            v.text_box("mixnote", "Rekomendasi lokal deterministik dari pustaka, suka, dan riwayat Anda. Bukan mix resmi YouTube Music.", .Fill, .Fixed(18.0), st.txt_muted14)
+        }
         v.text_box("exploresub", "Mulai dari suasana, rilisan, genre, atau tangga lagu. Pilihan di bawah menjalankan pencarian YouTube Music di dalam aplikasi.", .Fill, .Fixed(20.0), st.txt_muted14)
         v.text_box("moodtitle", "Suasana & aktivitas", .Fill, .Fixed(26.0), st.txt_section24)
         v.col("moodpanel", ui.Box { style: st.panel, gap: 10.0 }) { mut v =>

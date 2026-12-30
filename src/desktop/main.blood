@@ -81,7 +81,7 @@ fn arg_pair(args: Vec<str>, flag: str) -> (str, str) {
     (first, second)
 }
 
-fn on_with_art(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, http.Client, BwWork, bloodwave.audioengine.BwAudio, ui.WindowHost } {
+fn on_with_art(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client, BwWork, bloodwave.audioengine.BwAudio, ui.WindowHost } {
     let out = on(mut s, move msg, move cmds)
     let uploads = std.mem.replace<Vec<ArtUpload>>(mut s.art_uploads, [])
     let releases = std.mem.replace<Vec<ui.ImageId>>(mut s.art_releases, [])
@@ -115,7 +115,7 @@ fn on_with_art(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
     out
 }
 
-fn run_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, BwWork, std.tasks.Tasks } {
+fn run_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ui.WindowHost, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, BwWork, std.tasks.Tasks } {
     let sh = ui.Window.open(1440.0, 832.0, "BloodWave", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() {
         return 2u8
@@ -140,6 +140,7 @@ fn run_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost, http.Clie
         let _search_joined = std.tasks.Task.join_ok(move search_task)
         let _art_joined = std.tasks.Task.join_ok(move art_task)
     }
+    flush_listen_event(mut state)
     let _saved = save_state_snapshot(state)
     let _plays_saved = save_play_history(state.play_history.clone(), state.profile.clone())
     let _library_saved = save_library(state.library.clone(), state.profile.clone())

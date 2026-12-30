@@ -1021,7 +1021,7 @@ fn detail_set_play_order(mut s: State, shuffle: bool) -> bool {
     true
 }
 
-fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     let key = match current_detail_key(s) {
         .Some(k) => k,
         .None => return false,
@@ -1038,7 +1038,7 @@ fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys
     true
 }
 
-fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     let key = match current_detail_key(s) {
         .Some(k) => k,
         .None => return false,
@@ -1055,7 +1055,7 @@ fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std
     true
 }
 
-fn handle_detail_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, BwWork } {
+fn handle_detail_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
     if !cmd.starts_with("__detail:") {
         return .None
     }

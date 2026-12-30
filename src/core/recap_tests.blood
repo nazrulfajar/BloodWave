@@ -1,0 +1,52 @@
+namespace bloodwave.recap
+
+fn ev(at_ms: u64, ms: u64, kind: str, title: str, artist: str, album: str) -> ListenEvent {
+    ListenEvent { at_ms: at_ms, listened_ms: ms, kind: kind.clone(), video_id: title.clone(), title: title.clone(), artist: artist.clone(), album: album.clone() }
+}
+
+test "recap periods split years months and seasons from utc timestamps" {
+    assert period_key(0, "year") == "1970"
+    assert period_key(1704067200000, "month") == "2024-01"
+    assert period_key(1704067200000, "season") == "2024-Q1"
+    assert period_key(1735689599000, "year") == "2024"
+    assert period_key(1735689600000, "year") == "2025"
+    assert period_key(1735689600000, "season") == "2025-Q1"
+    assert period_key(1767225600000, "season") == "2026-Q1"
+}
+
+test "recap summarize recomputes music podcast totals and top lists by period" {
+    let events: Vec<ListenEvent> = []
+    events.push(ev(1704067200000, 120000, "music", "Lagu A", "Artis X", "Album 1"))
+    events.push(ev(1704070800000, 60000, "podcast", "Episode B", "Podcast Y", "Show"))
+    events.push(ev(1706745600000, 180000, "music", "Lagu A", "Artis X", "Album 1"))
+    events.push(ev(1735689600000, 300000, "music", "Lagu C", "Artis Z", "Album 2"))
+    events.push(ev(0, 0, "music", "Nol", "Artis Nol", "Album Nol"))
+    let y2024 = summarize(events.clone(), "year", "2024")
+    assert y2024.total_ms == 360000
+    assert y2024.music_ms == 300000 && y2024.podcast_ms == 60000
+    assert y2024.event_count == 3
+    assert y2024.top_tracks.len() == 2
+    match y2024.top_tracks.get_cloned(0) { .Some(s) => assert s.name == "Lagu A" && s.ms == 300000, .None => assert false }
+    assert y2024.badges.contains("Penjelajah Podcast")
+    let y2025 = summarize(events.clone(), "year", "2025")
+    assert y2025.total_ms == 300000 && y2025.podcast_ms == 0
+    let jan = summarize(events.clone(), "month", "2024-01")
+    assert jan.total_ms == 180000 && jan.event_count == 2
+    let q1 = summarize(events.clone(), "season", "2024-Q1")
+    assert q1.total_ms == 360000
+    let all = summarize(events.clone(), "", "")
+    assert all.total_ms == 660000 && all.event_count == 4
+    assert summarize_years(events).len() == 2
+}
+
+test "recap empty data share preview hides identity and raw history" {
+    let empty: Vec<ListenEvent> = []
+    let s0 = summarize(empty, "year", "2026")
+    assert s0.total_ms == 0 && s0.event_count == 0 && s0.top_tracks.is_empty()
+    let events: Vec<ListenEvent> = []
+    events.push(ev(1704067200000, 60000, "music", "Lagu A", "Artis X", "Album 1"))
+    let s = summarize(events, "year", "2024")
+    let shared = share_preview(s)
+    assert shared.contains("2024") && shared.contains("1 menit") && shared.contains("Lagu A")
+    assert !shared.contains("Artis X") && !shared.contains("guest") && !shared.contains("video_id")
+}

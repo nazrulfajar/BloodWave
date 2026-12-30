@@ -1,0 +1,55 @@
+namespace bloodwave.mix
+
+fn mt(video_id: str, title: str, artist: str) -> bloodwave.track.Track {
+    bloodwave.track.Track { video_id: video_id.clone(), title: title.clone(), artist: artist.clone(), album: "", duration_ms: 1000 }
+}
+
+test "mix order is deterministic and deduplicates candidate tracks" {
+    let a = mt("v1", "Satu", "A")
+    let b = mt("v2", "Dua", "B")
+    let c = mt("v3", "Tiga", "C")
+    let pool: Vec<bloodwave.track.Track> = []
+    pool.push(a.clone())
+    pool.push(b.clone())
+    pool.push(a.clone())
+    pool.push(c.clone())
+    pool.push(mt("", " ", ""))
+    let m1 = mix_order(pool, MixOptions { size: 10, seed: 42, avoid_same_artist: true })
+    let m2 = mix_order(pool, MixOptions { size: 10, seed: 42, avoid_same_artist: true })
+    assert m1.len() == 3 && m2.len() == 3
+    for i in 0..3 {
+        match m1.get_cloned(i) {
+            .Some(x) => match m2.get_cloned(i) {
+                .Some(y) => assert x.video_id == y.video_id,
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+    }
+    let m3 = mix_order(pool, MixOptions { size: 2, seed: 42, avoid_same_artist: true })
+    assert m3.len() == 2
+}
+
+test "mix order avoids consecutive same artist when alternatives exist and handles empty pool" {
+    let candidates: Vec<bloodwave.track.Track> = []
+    candidates.push(mt("a1", "A1", "Same"))
+    candidates.push(mt("a2", "A2", "Same"))
+    candidates.push(mt("b1", "B1", "Other"))
+    candidates.push(mt("b2", "B2", "Other"))
+    let out = mix_order(candidates, MixOptions { size: 4, seed: 7, avoid_same_artist: true })
+    assert out.len() == 4
+    for i in 1..out.len() {
+        match out.get_cloned(i - 1) {
+            .Some(prev) => match out.get_cloned(i) {
+                .Some(cur) => assert prev.artist != cur.artist,
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+    }
+    let empty: Vec<bloodwave.track.Track> = []
+    assert mix_order(empty, MixOptions { size: 5, seed: 1, avoid_same_artist: true }).is_empty()
+    let singles: Vec<bloodwave.track.Track> = []
+    singles.push(mt("s1", "S1", "Solo"))
+    assert mix_order(singles, MixOptions { size: 10, seed: 3, avoid_same_artist: true }).len() == 1
+}

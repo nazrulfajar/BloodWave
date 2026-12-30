@@ -87,7 +87,9 @@ fn clear_play_history_only(mut s: State) -> bool {
 }
 
 fn clear_play_history(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
-    if !clear_play_history_only(mut s) {
+    let cleared = clear_play_history_only(mut s)
+    clear_recap_history(mut s)
+    if !cleared {
         return false
     }
     let _saved = host_persist_library(mut s)

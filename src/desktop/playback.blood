@@ -13,7 +13,8 @@ fn needs_polling(s: State) -> bool {
     s.phase != .Idle || s.audio_state == .Opening || s.audio_state == .Writing || s.live_inflight || s.live_retry_wait || s.search_inflight
 }
 
-fn close_device(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
+fn close_device(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    flush_listen_event(mut s)
     s.player.playing = false
     s.generation += 1
     s.audio_epoch += 1
@@ -25,7 +26,7 @@ fn close_device(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
     let _ = work_submit(WORK_CH_AUDIO, AUDIO_CLOSE, s.audio_epoch, 0, 0, 0, [])
 }
 
-fn stop_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
+fn stop_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     close_device(mut s, mut cmds)
     reset_loading(mut s)
     s.pcm = bloodwave.audiofile.PcmSource { data: [] }
@@ -153,7 +154,9 @@ fn submit_audio_write(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWo
         return false
     }
     let bytes = std.Vec.view_range(s.pcm.data, start, end)
-    if !work_submit(WORK_CH_AUDIO, AUDIO_WRITE, s.audio_epoch, start, end, 0, bytes) {
+    let muted_bit = if s.player.muted { 1u64 } else { 0u64 }
+    let write_flags = (s.player.volume & 65535u64) | (muted_bit << 16)
+    if !work_submit(WORK_CH_AUDIO, AUDIO_WRITE, s.audio_epoch, start, end, write_flags, bytes) {
         s.audio_state = .Closed
         s.player.playing = false
         s.status = "Audio write failed"
@@ -186,6 +189,7 @@ fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
         s.status = "End of queue"
         return
     }
+    s.lines = []
     let path = current_local_path(s)
     if !path.is_empty() {
         reset_loading(mut s)
@@ -215,7 +219,41 @@ fn build_pcm(meta: u64, move data: Vec<u8>) -> bloodwave.audiofile.PcmSource {
     }
 }
 
-fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: bloodwave.audiofile.PcmSource) needs { BwWork } {
+fn lrc_sidecar_path(audio_path: str) -> str {
+    let n = audio_path.len()
+    let dot = loop (i: u64 = n) {
+        if i == 0 { break std.u64.MAX }
+        let idx = i - 1
+        let b = audio_path.byte(idx)
+        if b == 46 {
+            break idx
+        }
+        if b == 47 || b == 92 {
+            break std.u64.MAX
+        }
+        continue(idx)
+    }
+    if dot == std.u64.MAX {
+        "${audio_path}.lrc"
+    } else {
+        "${audio_path[0..dot]}.lrc"
+    }
+}
+
+fn load_lrc_sidecar(path: str, duration_ms: u64) -> Vec<bloodwave.lrc.LrcLine> needs { std.sys.Fs } {
+    if path.is_empty() {
+        return []
+    }
+    let lrc_path = lrc_sidecar_path(path)
+    let raw = try { std.sys.Fs.read(lrc_path)? } catch { e => return [] }
+    if raw.is_empty() || raw.len() > 524288 {
+        return []
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return [] }
+    bloodwave.lrc.parse_lrc(text, duration_ms)
+}
+
+fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: bloodwave.audiofile.PcmSource) needs { BwWork, std.sys.Fs } {
     s.pcm = pcm
     s.dl_buf = []
     s.hls_segments = []
@@ -223,19 +261,25 @@ fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: bloodwave.audi
     s.phase = .Idle
     s.segment_start_ms = 0
     s.engine_pos = 0
+    let local_path = current_local_path(s)
+    if !local_path.is_empty() {
+        s.lines = load_lrc_sidecar(local_path, pcm_duration_ms(s.pcm))
+    } else {
+        s.lines = []
+    }
     let rest = s.player.position_ms
     apply_seek_to(mut s, rest)
     start_playback(mut s, mut cmds)
 }
 
-fn finish_local_open(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: bloodwave.audiofile.PcmSource) needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn finish_local_open(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: bloodwave.audiofile.PcmSource) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let path = s.pending_local_path.clone()
     let track = local_track(path.clone(), pcm)
     let entry = bloodwave.media.local_entry(1, "local", path.clone(), track)
     stop_playback(mut s, mut cmds)
     s.player = bloodwave.queue.Player.from_entries([entry])
+    s.lines = load_lrc_sidecar(path.clone(), pcm_duration_ms(pcm))
     s.pcm = pcm
-    s.lines = []
     let _indexed = host_add_device_only(mut s, path.clone(), track)
     s.status = "Local audio ready. Press Play."
     let _saved = save_state_snapshot(s)
@@ -331,7 +375,7 @@ fn apply_seek_to(mut s: State, target_ms: u64) {
     s.player.position_ms = s.segment_start_ms + ((pos / fb) * 1000) / rate
 }
 
-fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
+fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if s.player.current_entry().is_none() {
         return
     }
@@ -357,7 +401,7 @@ fn tick_allowed(s: State, generation: u64) -> bool {
     generation == s.generation
 }
 
-fn handle_buffer_end(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn handle_buffer_end(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if s.live_mode && !s.hls_endlist {
         s.audio_state = .Open
         if !s.live_inflight && !s.live_retry_wait {
@@ -376,7 +420,7 @@ fn handle_buffer_end(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.s
     }
 }
 
-fn poll_audio_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn poll_audio_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let r = match poll_channel(WORK_CH_AUDIO) {
         .Some(x) => x,
         .None => return false,
@@ -425,7 +469,7 @@ fn poll_audio_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWor
     true
 }
 
-fn handle_live_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult) needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn handle_live_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if r.kind == RES_LIVE_PCM {
         s.live_inflight = false
         s.live_retry_wait = false
@@ -474,7 +518,7 @@ fn handle_live_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult) 
     }
 }
 
-fn handle_media_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult) needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn handle_media_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if r.kind == RES_LOCAL_PCM {
         let pcm = build_pcm(r.b, move r.data)
         if s.local_open_pending && s.phase == .Local {
@@ -635,7 +679,7 @@ fn handle_media_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult)
     }
 }
 
-fn poll_media_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn poll_media_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let r = match poll_channel(WORK_CH_MEDIA) {
         .Some(x) => x,
         .None => return false,
@@ -653,9 +697,12 @@ fn poll_media_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWor
     true
 }
 
-fn work_tick(mut s: State, mut cmds: ui.Cmds<Msg>, generation: u64) needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn work_tick(mut s: State, mut cmds: ui.Cmds<Msg>, generation: u64) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if s.tick_generation == generation {
         s.tick_scheduled = false
+    }
+    if s.player.playing && s.audio_state != .Closed {
+        s.listen_accum_ms += 8
     }
     poll_search_result(mut s)
     if generation == s.generation {
@@ -694,6 +741,16 @@ fn work_tick(mut s: State, mut cmds: ui.Cmds<Msg>, generation: u64) needs { BwWo
             }
         }
     }
+    if s.player.playing && s.sleep_remaining_ms > 0 {
+        if s.sleep_remaining_ms > 8 {
+            s.sleep_remaining_ms -= 8
+        } else {
+            s.sleep_remaining_ms = 0
+            close_device(mut s, mut cmds)
+            s.status = "Timer tidur selesai"
+            let _saved = save_state_snapshot(s)
+        }
+    }
     if needs_polling(s) {
         request_tick(mut s, mut cmds)
     }
@@ -706,9 +763,15 @@ fn work_tick(mut s: State, mut cmds: ui.Cmds<Msg>, generation: u64) needs { BwWo
     }
 }
 
-fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs } {
+fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let sleep_after = s.sleep_stop_after_track
     stop_playback(mut s, mut cmds)
-    if !s.player.finish_natural() {
+    if sleep_after {
+        s.sleep_stop_after_track = false
+        s.status = "Timer tidur selesai di akhir lagu"
+    } else if !s.set_autoplay {
+        s.status = "Putar otomatis nonaktif"
+    } else if !s.player.finish_natural() {
         s.status = "End of queue"
     } else {
         play_current(mut s, mut cmds)

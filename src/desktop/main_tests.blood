@@ -507,3 +507,34 @@ test "snapshot data dir resolves override platform env and safe profile names" {
     assert safe_profile("a b") == "a_b"
     assert safe_profile("../evil") == "___evil"
 }
+
+test "settings json bool parser reads true false and missing keys" {
+    let text = "{\"autoplay\":false,\"big_lyrics\":true,\"bit_perfect\":false}"
+    match parse_bool_key(text, "autoplay") { .Some(v) => assert !v, .None => assert false }
+    match parse_bool_key(text, "big_lyrics") { .Some(v) => assert v, .None => assert false }
+    match parse_bool_key(text, "bit_perfect") { .Some(v) => assert !v, .None => assert false }
+    assert parse_bool_key(text, "yearly_recap").is_none()
+}
+test "seek lands on exact sample marker frame at engine offset" {
+    let s = initial_state()
+    s.player = bloodwave.queue.Player.new([demo_track("a", "A", "Artist", 10000)])
+    let frames = 1000u64
+    let data: Vec<u8> = []
+    for f in 0..frames {
+        let lo = f % 256
+        let hi = f / 256
+        data.push(lo.to_u8())
+        data.push(hi.to_u8())
+        data.push(0u8)
+        data.push(0u8)
+    }
+    s.pcm = bloodwave.audiofile.PcmSource { data: data, sample_rate: 1000, channels: 2, bits: 16 }
+    s.segment_start_ms = 0
+    s.engine_pos = 0
+    apply_seek_to(mut s, 500)
+    assert s.engine_pos == 500 * 4
+    let lo = s.pcm.data[s.engine_pos].to_u64()
+    let hi = s.pcm.data[s.engine_pos + 1].to_u64()
+    assert lo + hi * 256 == 500
+    assert s.player.position_ms == 500
+}

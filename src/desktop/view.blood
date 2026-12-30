@@ -45,6 +45,11 @@ struct State {
     search_pending_query: str = ""
     search_cursor: str = ""
     search_append: bool = false
+    mix_seed: u64 = 1
+    sleep_remaining_ms: u64 = 0
+    sleep_stop_after_track: bool = false
+    recap_events: Vec<bloodwave.recap.ListenEvent> = [],
+    listen_accum_ms: u64 = 0
     local_open_pending: bool = false
     pending_local_path: str = ""
     profile_input: str = ""
@@ -282,6 +287,20 @@ fn status_visible_error(status: str) -> bool {
     status.contains("failed") || status.contains("Could not") || status.contains("Cannot") || status.contains("gagal") || status.contains("ditolak")
 }
 
+fn bw_keyboard_shortcuts(mut v: ui.View<Msg>) {
+    let none = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
+    v.key(ui.KeyIn.Space, none, Msg.PlayPause)
+    v.key(ui.KeyIn.Left, none, Msg.SeekBack)
+    v.key(ui.KeyIn.Right, none, Msg.SeekFwd)
+    v.key(ui.KeyIn.Char { ch: 'n' }, none, Msg.Next)
+    v.key(ui.KeyIn.Char { ch: 'p' }, none, Msg.Prev)
+    v.key(ui.KeyIn.Char { ch: 'm' }, none, Msg.SearchTabPicked("__set:mute_toggle"))
+    v.key(ui.KeyIn.Char { ch: 'l' }, none, Msg.ToggleLyrics)
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, Msg.ToggleQueue)
+    v.key(ui.KeyIn.Char { ch: '=' }, none, Msg.SearchTabPicked("__set:vol_up"))
+    v.key(ui.KeyIn.Char { ch: '-' }, none, Msg.SearchTabPicked("__set:vol_down"))
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = bw_styles(mut v)
     v.col("root", ui.Box { h: .Fill, style: st.canvas_bg }) { mut v =>
@@ -320,5 +339,6 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         bw_player_shell(s, mut v, st)
+        bw_keyboard_shortcuts(mut v)
     }
 }

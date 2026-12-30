@@ -1164,11 +1164,13 @@ fn handle_library_command(mut s: State, cmd: str) -> Option<bool> needs { std.sy
         s.lib_status = if s.play_history.paused { "Perekaman riwayat dijeda" } else { "Perekaman riwayat aktif" }
         .Some(true)
     } else if rest == "clear_history" {
-        if host_clear_history_only(mut s) {
+        let cleared = host_clear_history_only(mut s)
+        clear_recap_history(mut s)
+        if cleared {
             let _saved = host_persist_library(mut s)
             s.lib_status = "Semua riwayat dihapus"
         } else {
-            s.lib_status = "Riwayat sudah kosong"
+            s.lib_status = "Riwayat dan rekap dihapus"
         }
         .Some(true)
     } else if rest.starts_with("remove_history:") {

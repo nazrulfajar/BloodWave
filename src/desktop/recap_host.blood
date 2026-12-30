@@ -1,0 +1,106 @@
+namespace bloodwave
+
+@derive(std.Json)
+struct RecapStore {
+    version: u64 = 1,
+    profile: str = "guest",
+    events: Vec<bloodwave.recap.ListenEvent> = [],
+}
+
+const RECAP_MAX_BYTES: u64 = 4194304
+
+fn recap_file_name(profile: str) -> str {
+    "${safe_profile(profile)}.recap.json"
+}
+
+fn recap_file_path(profile: str) -> str needs { std.sys.Env } {
+    join_path_style(data_dir(), recap_file_name(profile), std.os.windows())
+}
+
+fn load_recap_events(profile: str) -> Vec<bloodwave.recap.ListenEvent> needs { std.sys.Env, std.sys.Fs } {
+    let path = recap_file_path(profile)
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return [] }
+    if raw.is_empty() || raw.len() > RECAP_MAX_BYTES {
+        return []
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return [] }
+    let store = try { std.json.decode<RecapStore>(text)? } catch { e => return [] }
+    if store.version != 1 || store.profile != profile || !bloodwave.recap.validate_events(store.events.clone()) {
+        return []
+    }
+    store.events
+}
+
+fn save_recap_events(move events: Vec<bloodwave.recap.ListenEvent>, profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !bloodwave.recap.validate_events(events.clone()) {
+        return false
+    }
+    let path = recap_file_path(profile)
+    let dir = data_dir()
+    let store = RecapStore { version: 1, profile: profile.clone(), events: events }
+    let text = std.json.encode<RecapStore>(store)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, text_to_bytes(text))?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn clear_recap_events(profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = recap_file_path(profile)
+    try { std.sys.Fs.remove(path)?; true } catch { e => false }
+}
+
+fn append_recap_event(mut s: State, move ev: bloodwave.recap.ListenEvent) needs { std.sys.Env, std.sys.Fs } {
+    if ev.listened_ms == 0 {
+        return
+    }
+    s.recap_events.push(ev)
+    while s.recap_events.len() > 5000 {
+        let kept: Vec<bloodwave.recap.ListenEvent> = []
+        for i in 1..s.recap_events.len() {
+            match s.recap_events.get_cloned(i) {
+                .Some(x) => kept.push(x),
+                .None => {}
+            }
+        }
+        s.recap_events = kept
+    }
+    let _saved = save_recap_events(s.recap_events.clone(), s.profile.clone())
+}
+
+fn flush_listen_event(mut s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if s.listen_accum_ms == 0 {
+        return
+    }
+    let ms = s.listen_accum_ms
+    s.listen_accum_ms = 0
+    let track = match s.player.current() {
+        .Some(tr) => tr,
+        .None => return,
+    }
+    let wall_ns = std.time.wall_ns()
+    let at_ms = if wall_ns > 0 { (wall_ns / 1000000).to_u64() } else { 0u64 }
+    let kind = if track.kind == "podcast" || track.kind == "episode" { "podcast" } else { "music" }
+    let ev = bloodwave.recap.ListenEvent {
+        at_ms: at_ms,
+        listened_ms: ms,
+        kind: kind,
+        video_id: track.video_id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+    }
+    append_recap_event(mut s, move ev)
+}
+
+fn reset_recap_accumulator(mut s: State) {
+    s.listen_accum_ms = 0
+}
+
+fn clear_recap_history(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    s.recap_events = []
+    let _removed = clear_recap_events(s.profile.clone())
+}

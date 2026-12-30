@@ -229,7 +229,7 @@ fn apply_search_results(mut s: State, found: Vec<bloodwave.track.Track>) {
     }
 }
 
-fn load_local(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork } {
+fn load_local(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let path = s.path.trim().clone()
     if path.is_empty() {
         s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
@@ -348,16 +348,16 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
                 s.set_yearly_recap = !s.set_yearly_recap
             } else if ix == 6 {
                 s.set_bitperfect = !s.set_bitperfect
-                let _saved = save_bit_perfect(s.profile.clone(), s.set_bitperfect)
                 s.status = if s.set_bitperfect { "Bit perfect aktif (berlaku saat mulai putar)" } else { "Bit perfect nonaktif" }
             }
+            let _settings_saved = save_settings(s, s.profile.clone())
             true
         }
         _ => false,
     }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, http.Client, BwWork, bloodwave.audioengine.BwAudio } {
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client, BwWork, bloodwave.audioengine.BwAudio } {
     match msg {
         .PlayPause => {
             if s.phase != .Idle {

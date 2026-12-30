@@ -154,3 +154,27 @@ test "worker bus keeps only newest pending job and copies bounded payloads" {
         assert BwWork.should_stop() == 0
     }
 }
+test "worker pcm gain scales 16 24 32 bit integer samples and leaves float untouched" {
+    let s16: Vec<u8> = [232u8, 3u8, 24u8, 252u8]
+    assert apply_pcm_gain(mut s16, 16, false, 50)
+    assert s16[0] == 244u8 && s16[1] == 1u8
+    assert s16[2] == 12u8 && s16[3] == 254u8
+    let muted: Vec<u8> = [232u8, 3u8]
+    assert apply_pcm_gain(mut muted, 16, false, 0)
+    assert muted[0] == 0u8 && muted[1] == 0u8
+    let unchanged: Vec<u8> = [232u8, 3u8]
+    assert !apply_pcm_gain(mut unchanged, 16, false, 100)
+    assert unchanged[0] == 232u8
+    let s24: Vec<u8> = [160u8, 134u8, 1u8]
+    assert apply_pcm_gain(mut s24, 24, false, 50)
+    assert s24[0] == 80u8 && s24[1] == 195u8 && s24[2] == 0u8
+    let flt: Vec<u8> = [0u8, 0u8, 128u8, 63u8]
+    assert !apply_pcm_gain(mut flt, 32, true, 50)
+    assert flt[2] == 128u8
+}
+
+test "worker lrc sidecar swaps extension and keeps directories" {
+    assert lrc_sidecar_path("C:\\\\Music\\\\Lagu.flac") == "C:\\\\Music\\\\Lagu.lrc"
+    assert lrc_sidecar_path("/music/song.wav") == "/music/song.lrc"
+    assert lrc_sidecar_path("C:\\\\Music\\\\folder.v1\\\\song") == "C:\\\\Music\\\\folder.v1\\\\song.lrc"
+}

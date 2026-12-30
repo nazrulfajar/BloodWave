@@ -1,4 +1,4 @@
-﻿namespace bloodwave
+namespace bloodwave
 
 shareable extern service BwWork {
     fn reset() -> i64 = "bw_work_reset"
@@ -411,8 +411,72 @@ fn media_worker_loop() -> () needs { BwWork, std.sys.Fs, http.Client, bloodwave.
     }
 }
 
+fn apply_pcm_gain(mut data: Vec<u8>, bits: u64, is_float: bool, effective_volume: u64) -> bool {
+    if effective_volume == 100 || is_float || data.is_empty() {
+        return false
+    }
+    if bits == 16 {
+        let frames = data.len() / 2
+        let vol = effective_volume.to_i64()
+        for i in 0..frames {
+            let lo = data[i * 2].to_u64()
+            let hi = data[i * 2 + 1].to_u64()
+            let u = lo + hi * 256
+            let s = if u >= 32768 { u.to_i64() - 65536 } else { u.to_i64() }
+            let scaled = s * vol / 100
+            let c = if scaled > 32767 { 32767 } else if scaled < -32768 { -32768 } else { scaled }
+            let out = if c < 0 { c + 65536 } else { c }
+            data[i * 2] = (out % 256).to_u8()
+            data[i * 2 + 1] = ((out / 256) % 256).to_u8()
+        }
+        return true
+    }
+    if bits == 24 {
+        let frames = data.len() / 3
+        let vol = effective_volume.to_i64()
+        for i in 0..frames {
+            let b0 = data[i * 3].to_u64()
+            let b1 = data[i * 3 + 1].to_u64()
+            let b2 = data[i * 3 + 2].to_u64()
+            let u = b0 + b1 * 256 + b2 * 65536
+            let s = if u >= 8388608 { u.to_i64() - 16777216 } else { u.to_i64() }
+            let scaled = s * vol / 100
+            let c = if scaled > 8388607 { 8388607 } else if scaled < -8388608 { -8388608 } else { scaled }
+            let out = if c < 0 { c + 16777216 } else { c }
+            data[i * 3] = (out % 256).to_u8()
+            data[i * 3 + 1] = ((out / 256) % 256).to_u8()
+            data[i * 3 + 2] = ((out / 65536) % 256).to_u8()
+        }
+        return true
+    }
+    if bits == 32 {
+        let frames = data.len() / 4
+        let vol = effective_volume.to_i64()
+        for i in 0..frames {
+            let b0 = data[i * 4].to_u64()
+            let b1 = data[i * 4 + 1].to_u64()
+            let b2 = data[i * 4 + 2].to_u64()
+            let b3 = data[i * 4 + 3].to_u64()
+            let u = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+            let s = if u >= 2147483648 { u.to_i64() - 4294967296 } else { u.to_i64() }
+            let scaled = s * vol / 100
+            let c = if scaled > 2147483647 { 2147483647 } else if scaled < -2147483648 { -2147483648 } else { scaled }
+            let out = if c < 0 { c + 4294967296 } else { c }
+            data[i * 4] = (out % 256).to_u8()
+            data[i * 4 + 1] = ((out / 256) % 256).to_u8()
+            data[i * 4 + 2] = ((out / 65536) % 256).to_u8()
+            data[i * 4 + 3] = ((out / 16777216) % 256).to_u8()
+        }
+        return true
+    }
+    false
+}
+
 fn audio_worker_loop() -> () needs { BwWork, bloodwave.audioengine.BwAudio, std.tasks.Tasks } {
     let handle = 0u64
+    let fmt_bits = 16u64
+    let fmt_float = false
+    let fmt_bitperfect = false
     loop (tick: u64 = 0) {
         if BwWork.should_stop() == 1 {
             if handle != 0 {
@@ -437,10 +501,15 @@ fn audio_worker_loop() -> () needs { BwWork, bloodwave.audioengine.BwAudio, std.
                 }
                 let channels = unpack_channels_audio(c)
                 let bits = unpack_bits_audio(c)
-                let is_float = if unpack_float_audio(c) { 1u64 } else { 0u64 }
-                let bit_perfect = if unpack_bitperfect_audio(c) { 1u64 } else { 0u64 }
-                let rc = bloodwave.audioengine.BwAudio.open(a, channels, bits, is_float, bit_perfect, mut handle)
+                let is_float = unpack_float_audio(c)
+                let bit_perfect = unpack_bitperfect_audio(c)
+                let is_float_u = if is_float { 1u64 } else { 0u64 }
+                let bp_u = if bit_perfect { 1u64 } else { 0u64 }
+                let rc = bloodwave.audioengine.BwAudio.open(a, channels, bits, is_float_u, bp_u, mut handle)
                 if rc == 0 {
+                    fmt_bits = bits
+                    fmt_float = is_float
+                    fmt_bitperfect = bit_perfect
                     let backend = bloodwave.audioengine.BwAudio.backend(handle)
                     let bp = bloodwave.audioengine.BwAudio.bitperfect(handle)
                     let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_OPEN_OK, gen, backend.to_u64(), bp.to_u64(), 0, [])
@@ -452,6 +521,12 @@ fn audio_worker_loop() -> () needs { BwWork, bloodwave.audioengine.BwAudio, std.
                 if handle == 0 {
                     let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_WRITE_ERR, gen, a, b, 0, [])
                 } else {
+                    let volume = c & 65535u64
+                    let muted = ((c >> 16) & 1u64) == 1u64
+                    let effective = if muted { 0u64 } else { volume }
+                    if !fmt_bitperfect {
+                        let _applied = apply_pcm_gain(mut data, fmt_bits, fmt_float, effective)
+                    }
                     let written = bloodwave.audioengine.BwAudio.write(handle, data.view_of())
                     if written >= 0 && written.to_u64() == data.len() {
                         let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_WRITE_OK, gen, a, b, written.to_u64(), [])
@@ -474,7 +549,6 @@ fn audio_worker_loop() -> () needs { BwWork, bloodwave.audioengine.BwAudio, std.
         continue(tick + 1)
     }
 }
-
 fn search_worker_loop() -> () needs { BwWork, http.Client, std.tasks.Tasks } {
     loop (tick: u64 = 0) {
         if BwWork.should_stop() == 1 {
