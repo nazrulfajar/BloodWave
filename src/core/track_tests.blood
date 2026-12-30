@@ -40,6 +40,19 @@ test "track disc and kind defaults keep older json readable" {
     assert bare.disc_no == 0 && bare.track_no == 0 && bare.kind == ""
 }
 
+test "artwork URLs accept only safe video ids and stay on the thumbnail CDN" {
+    assert artwork_video_id_ok("o7XXapNwvl0") && artwork_video_id_ok("a_b-C09")
+    assert !artwork_video_id_ok("")
+    assert !artwork_video_id_ok("../etc/passwd")
+    assert !artwork_video_id_ok("id?x=1")
+    assert !artwork_video_id_ok("id with space")
+    assert !artwork_video_id_ok("12345678901234567890123456789012345678901234567890123456789012345")
+    assert artwork_url_for("o7XXapNwvl0") == "https://i.ytimg.com/vi/o7XXapNwvl0/mqdefault.jpg"
+    assert artwork_url_highres("o7XXapNwvl0") == "https://i.ytimg.com/vi/o7XXapNwvl0/maxresdefault.jpg"
+    assert artwork_url_for("") == "" && artwork_url_for("bad/id") == ""
+    assert artwork_url_highres("../x") == ""
+}
+
 test "older session snapshots without new track fields still decode" {
     let old_snapshot = "{\"version\":1,\"profile\":\"guest\",\"queue\":[{\"entry_id\":1,\"media\":{\"source\":\"youtube_music\",\"kind\":\"track\",\"id\":\"v1\"},\"origin\":\"test\",\"track\":{\"video_id\":\"v1\",\"title\":\"Satu\",\"artist\":\"A\",\"album\":\"B\",\"duration_ms\":185000}}],\"index\":0,\"repeat\":\"off\",\"shuffle\":false,\"original\":[1],\"seed\":22222,\"position_ms\":0}"
     let decoded = bloodwave.session.decode_snapshot(old_snapshot)

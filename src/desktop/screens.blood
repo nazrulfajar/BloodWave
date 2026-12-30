@@ -2,13 +2,6 @@ namespace bloodwave
 
 // Halaman-halaman aplikasi.
 
-fn queue_row(mut v: ui.View<Msg>, st: DesignStyles, s: State, list_id: u64, i: u64, current: bool, menu: bool) {
-    match s.player.entries.get_cloned(i) {
-        .Some(entry) => bw_track_row(mut v, st, queue_row_target(s, list_id, i), entry.track, current, menu),
-        .None => {}
-    }
-}
-
 fn bw_search_tab_width(label: str) -> f32 {
     if label == "Semua" { 85.0 } else if label == "Lagu" || label == "Video" || label == "Artis" { 76.0 } else if label == "Album" { 90.0 } else if label == "Playlist" { 96.0 } else { 116.0 }
 }
@@ -94,7 +87,8 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     for k in 1..nmini {
                         let idx = match visible.get_cloned(k) { .Some(x) => x, .None => 0 }
                         let tr = track_at(s.search_results, idx)
-                        bw_track_row(mut v, st, search_row_target(s, idx), tr, false, true)
+                        let art = artwork_id(s, tr.video_id.clone())
+                        bw_track_row_art(mut v, st, search_row_target(s, idx), tr, art, false, true)
                     }
                 }
                 v.col("right", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
@@ -111,7 +105,7 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                                 shown = true
                                 v.row_ix(i, ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
                                     v.on_click(detail_open_msg(album_key_for_track(s, tr.clone())))
-                                    bw_cover(mut v, "cover", tr.album.clone(), 48.0, 28.0, st.cover_sm, st.letter_sm)
+                                    bw_cover_art(mut v, "cover", tr.album.clone(), artwork_id(s, tr.video_id.clone()), 48.0, 28.0, st.cover_sm, st.letter_sm)
                                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                                         v.text_box("title", tr.album.clone(), .Fill, .Fixed(20.0), st.txt_card)
                                         v.text_box("artist", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
@@ -130,7 +124,7 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                                 let tr = track_at(s.search_results, i)
                                 v.row_ix(i, ui.Box { h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
                                     v.on_click(detail_open_msg(artist_key_for_track(s, tr.clone())))
-                                    bw_cover(mut v, "cover", tr.artist.clone(), 48.0, 28.0, st.cover_sm, st.letter_sm)
+                                    bw_cover_art(mut v, "cover", tr.artist.clone(), artwork_id(s, tr.video_id.clone()), 48.0, 28.0, st.cover_sm, st.letter_sm)
                                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                                         v.text_box("title", tr.artist.clone(), .Fill, .Fixed(20.0), st.txt_card)
                                         v.text_box("detail", "${bw_count_artist(s.search_results, tr.artist.clone())} lagu", .Fill, .Fixed(18.0), st.txt_muted14)
@@ -144,94 +138,13 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                         for k in 0..visible.len() {
                             let idx = match visible.get_cloned(k) { .Some(x) => x, .None => 0 }
                             let tr = track_at(s.search_results, idx)
-                            bw_track_row(mut v, st, search_row_target(s, idx), tr, false, true)
+                            let art = artwork_id(s, tr.video_id.clone())
+                            bw_track_row_art(mut v, st, search_row_target(s, idx), tr, art, false, true)
                         }
                     }
                 }
             }
         }
-    }
-}
-fn bw_library_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    v.col("library", ui.Box { gap: 20.0 }) { mut v =>
-        v.row("libtop", ui.Box { gap: 20.0 }) { mut v =>
-            v.col("libpanelwrap", ui.Box { w: .Fixed(540.0) }) { mut v =>
-                v.col("libpanel", ui.Box { style: st.panel, gap: 2.0 }) { mut v =>
-                    bw_lib_row(mut v, st, "row-recent", "Baru Diputar", "${s.player.entries.len()} lagu", Page.Recent)
-                    bw_lib_row(mut v, st, "row-liked", "Lagu Disukai", "Belum tersedia", Page.Liked)
-                    bw_lib_row(mut v, st, "row-artist", "Artis", bw_cur_artist(s), Page.Artist)
-                    bw_lib_row(mut v, st, "row-album", "Album", bw_cur_album(s), Page.Album)
-                    bw_lib_row(mut v, st, "row-playlist", "Playlist", "Sesi ini", Page.Playlist)
-                    bw_lib_row(mut v, st, "row-local", "Lagu di Perangkat", "File dan antrean", Page.LocalSongs)
-                }
-            }
-            v.col("librecap", ui.Box { w: .Fill }) { mut v =>
-                bw_recap_card(mut v, st)
-            }
-        }
-        v.text_box("libtitle", "Di pustakamu", .Fill, .Fixed(30.0), st.txt_section24)
-        if s.player.entries.is_empty() {
-            bw_empty(mut v, st, "Pustaka masih kosong", "Lagu dari pencarian atau file lokal akan muncul di sini.")
-        } else {
-            let ncards = std.num.min(5u64, s.player.entries.len())
-            v.row("libcards", ui.Box { gap: 16.0 }) { mut v =>
-                for i in 0..ncards {
-                    match s.player.entries.get_cloned(i) {
-                        .Some(entry) => {
-                            let tr = entry.track
-                            let detail = if tr.album.is_empty() { tr.artist.clone() } else { tr.album.clone() }
-                            bw_track_card(mut v, st, queue_row_target(s, LIBRARY_LIST_ID, i), tr, detail, 190.0, i == s.player.index)
-                        }
-                        .None => {}
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn bw_local_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    v.col("local", ui.Box { gap: 16.0 }) { mut v =>
-        v.text_box("ltitle", "File audio", .Fill, .Fixed(30.0), st.txt_section24)
-        v.text_box("ldetail", "Pilih file WAV atau FLAC.", .Fill, .Fixed(22.0), st.txt_muted16)
-        v.row("pathrow", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.col("pathcol", ui.Box { w: .Fixed(580.0) }) { mut v =>
-                v.field("pathfield", "Path file WAV atau FLAC", s.path.clone(), ui.FieldSpec { style: st.field }, |move text| .PathChanged(move text))
-            }
-            v.button_box("openbtn", "Buka file", .Fixed(140.0), .Fixed(48.0), st.btn_ghost, Msg.OpenLocal)
-        }
-        v.row("localhead", ui.Box { align: .Center }) { mut v =>
-            v.text_box("lt", "Di perangkat ini", .Fill, .Fixed(30.0), st.txt_section24)
-            v.text_box("count", "${s.player.entries.len()} lagu", .Fixed(100.0), .Fixed(20.0), st.txt_muted14)
-        }
-        if s.player.entries.is_empty() {
-            bw_empty(mut v, st, "Belum ada lagu", "Masukkan path file WAV atau FLAC lalu pilih Buka file.")
-        } else {
-            for i in 0..s.player.entries.len() {
-                queue_row(mut v, st, s, LOCAL_LIST_ID, i, i == s.player.index, true)
-            }
-        }
-    }
-}
-
-fn bw_recent_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    v.col("recent", ui.Box { gap: 14.0 }) { mut v =>
-        v.text_box("rtitle", "Lagu di sesi ini", .Fill, .Fixed(28.0), st.txt_section24)
-        if s.player.entries.is_empty() {
-            bw_empty(mut v, st, "Belum ada lagu", "Lagu yang dimuat pada sesi ini akan muncul di sini.")
-        } else {
-            for i in 0..s.player.entries.len() {
-                queue_row(mut v, st, s, RECENT_LIST_ID, i, i == s.player.index, true)
-            }
-        }
-    }
-}
-
-fn bw_liked_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    v.col("liked", ui.Box { gap: 14.0 }) { mut v =>
-        v.text_box("dtitle", "Belum ada lagu yang disukai", .Fill, .Fixed(30.0), st.txt_section24)
-        v.text_box("ddetail", "Data lagu yang disukai belum tersedia di pemutar ini.", .Fill, .Fixed(22.0), st.txt_muted16)
-        v.button_box("dsearch", "Cari lagu", .Fixed(132.0), .Fixed(44.0), st.btn_red, Msg.Navigate(Page.SearchPage))
     }
 }
 
@@ -241,7 +154,7 @@ fn bw_lyrics(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let line_h = if s.set_big_lyrics { 48.0 } else { 40.0 }
     v.row("lyricsrow", ui.Box { gap: 32.0 }) { mut v =>
         v.col("lleft", ui.Box { w: .Fixed(340.0), gap: 14.0 }) { mut v =>
-            bw_cover(mut v, "lcover", bw_cur_title(s), 320.0, 110.0, st.cover_hero, st.letter_hero)
+            bw_cover_art(mut v, "lcover", bw_cur_title(s), current_artwork_id(s), 320.0, 110.0, st.cover_hero, st.letter_hero)
             v.text_box("ltitle", bw_cur_title(s), .Fill, .Fixed(34.0), st.txt_section24)
             v.row("lsub", ui.Box { align: .Center }) { mut v =>
                 v.text_box("lartist", bw_cur_artist(s), .Fill, .Fixed(20.0), st.txt_muted16)
@@ -280,145 +193,6 @@ fn bw_lyrics(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                         }
                         v.text_box("text", line, .Fill, .Fixed(line_h), if is_now { lyric_now_style } else { lyric_style })
                     }
-                }
-            }
-        }
-    }
-}
-
-fn bw_artist(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    let hero = bw_cur_artist(s)
-    let tracks = state_tracks(s)
-    let count = bw_count_artist(tracks, hero.clone())
-    let first = 0u64
-    let found = false
-    for i in 0..s.player.entries.len() {
-        if !found {
-            match s.player.entries.get_cloned(i) {
-                .Some(entry) => {
-                    if entry.track.artist == hero {
-                        first = i
-                        found = true
-                    }
-                }
-                .None => {}
-            }
-        }
-    }
-    let cur_here = found && bw_cur_artist(s) == hero && !hero.is_empty()
-    v.col("artist", ui.Box { gap: 20.0 }) { mut v =>
-        v.col("hero", ui.Box { style: st.panel, h: .Fixed(200.0), gap: 8.0 }) { mut v =>
-            v.text_box("hname", if hero.is_empty() { "Tidak ada artis" } else { hero.clone() }, .Fill, .Fixed(56.0), st.txt_hero_name)
-            v.text_box("hsub", "${count} lagu dari artis ini di antrean", .Fill, .Fixed(22.0), st.txt_muted16)
-            v.spacer("hsp", .Fill, .Fill)
-            v.row("hrow", ui.Box {}) { mut v =>
-                v.spacer("hfill", .Fill, .Fill)
-                v.button_box("hplay", "Putar", .Fixed(132.0), .Fixed(46.0), st.btn_red, if cur_here { Msg.PlayPause } else { Msg.TrackPicked(queue_row_target(s, ARTIST_LIST_ID, first)) })
-            }
-        }
-        if !found || hero.is_empty() {
-            bw_empty(mut v, st, "Belum ada artis", "Putar atau pilih lagu terlebih dahulu, lalu artisnya muncul di sini.")
-        } else {
-            v.row("artistcols", ui.Box { gap: 28.0 }) { mut v =>
-                v.col("left", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-                    v.text_box("poptitle", "Lagu populer", .Fill, .Fixed(30.0), st.txt_section24)
-                    for i in 0..s.player.entries.len() {
-                        match s.player.entries.get_cloned(i) {
-                            .Some(entry) => {
-                                if entry.track.artist == hero {
-                                    bw_track_row(mut v, st, queue_row_target(s, ARTIST_LIST_ID, i), entry.track, i == s.player.index, true)
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
-                }
-                v.col("right", ui.Box { w: .Fixed(340.0), gap: 12.0 }) { mut v =>
-                    v.text_box("albtitle", "Album dan singel", .Fill, .Fixed(30.0), st.txt_section24)
-                    for i in 0..s.player.entries.len() {
-                        match s.player.entries.get_cloned(i) {
-                            .Some(entry) => {
-                                let tr = entry.track
-                                if tr.artist == hero && !tr.album.is_empty() && !bw_seen_before(tracks, i, 1) {
-                                    v.col_ix(i, ui.Box { w: .Fixed(180.0), gap: 8.0 }) { mut v =>
-                                        v.on_click(Msg.Navigate(Page.Album))
-                                        bw_cover(mut v, "cover", tr.album.clone(), 170.0, 54.0, st.cover_lg, st.letter_lg)
-                                        v.text_box("title", tr.album.clone(), .Fill, .Fixed(20.0), st.txt_card)
-                                        v.text_box("sub", tr.artist.clone(), .Fill, .Fixed(18.0), st.txt_muted14)
-                                    }
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn bw_album(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    let tracks = state_tracks(s)
-    let album = bw_cur_album(s)
-    let total = bw_album_total(tracks, album.clone())
-    let count = bw_count_album(tracks, album.clone())
-    let title = if album.is_empty() { bw_cur_title(s) } else { album.clone() }
-    v.row("albumrow", ui.Box { gap: 32.0 }) { mut v =>
-        v.col("aleft", ui.Box { w: .Fixed(360.0), gap: 14.0 }) { mut v =>
-            bw_cover(mut v, "acover", title.clone(), 340.0, 110.0, st.cover_hero, st.letter_hero)
-            v.text_box("atitle", title.clone(), .Fill, .Fixed(40.0), st.txt_page)
-            v.button_box("aartist", bw_cur_artist(s), .Fixed(180.0), .Fixed(38.0), st.btn_ghost_on, Msg.Navigate(Page.Artist))
-            v.row("aactions", ui.Box { gap: 12.0 }) { mut v =>
-                v.button_box("aplay", "Putar", .Fixed(132.0), .Fixed(46.0), st.btn_red, Msg.PlayPause)
-                v.button_box("ashuffle", if s.player.shuffle { "Acak on" } else { "Acak" }, .Fixed(120.0), .Fixed(46.0), st.btn_ghost, Msg.ToggleShuffle)
-            }
-        }
-        v.col("aright", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            v.row("ahead", ui.Box { align: .Center }) { mut v =>
-                v.text_box("at", "Daftar lagu", .Fill, .Fixed(30.0), st.txt_section24)
-                v.text_box("ameta", "${count} lagu  ·  ${bloodwave.track.fmt_duration_ms(total)}", .Fixed(240.0), .Fixed(20.0), st.txt_muted14)
-            }
-            if s.player.entries.is_empty() || title.is_empty() {
-                bw_empty(mut v, st, "Belum ada album", "Pilih lagu terlebih dahulu untuk melihat albumnya.")
-            } else {
-                for i in 0..s.player.entries.len() {
-                    match s.player.entries.get_cloned(i) {
-                        .Some(entry) => {
-                            if entry.track.album == album {
-                                bw_track_row(mut v, st, queue_row_target(s, ALBUM_LIST_ID, i), entry.track, i == s.player.index, true)
-                            }
-                        }
-                        .None => {}
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn bw_playlist_legacy(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    let tracks = state_tracks(s)
-    let total = bw_total_ms(tracks)
-    v.row("plrow", ui.Box { gap: 32.0 }) { mut v =>
-        v.col("pleft", ui.Box { w: .Fixed(360.0), gap: 14.0 }) { mut v =>
-            bw_cover(mut v, "plcover", "Antrean sesi", 340.0, 110.0, st.cover_hero, st.letter_hero)
-            v.text_box("pltitle", "Antrean sesi", .Fill, .Fixed(40.0), st.txt_page)
-            v.text_box("plsub", "Oleh kamu", .Fill, .Fixed(22.0), st.txt_muted16)
-            v.row("plactions", ui.Box { gap: 12.0 }) { mut v =>
-                v.button_box("plplay", "Putar", .Fixed(132.0), .Fixed(46.0), st.btn_red, Msg.PlayPause)
-                v.button_box("plshuffle", if s.player.shuffle { "Acak on" } else { "Acak" }, .Fixed(120.0), .Fixed(46.0), st.btn_ghost, Msg.ToggleShuffle)
-            }
-        }
-        v.col("pright", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            v.row("plhead", ui.Box { align: .Center }) { mut v =>
-                v.text_box("pt", "Daftar lagu", .Fill, .Fixed(30.0), st.txt_section24)
-                v.text_box("pmeta", "${s.player.entries.len()} lagu  ·  ${bloodwave.track.fmt_duration_ms(total)}", .Fixed(240.0), .Fixed(20.0), st.txt_muted14)
-            }
-            if s.player.entries.is_empty() {
-                bw_empty(mut v, st, "Playlist kosong", "Cari lagu atau buka file untuk mengisi antrean sesi ini.")
-            } else {
-                for i in 0..s.player.entries.len() {
-                    queue_row(mut v, st, s, PLAYLIST_LIST_ID, i, i == s.player.index, true)
                 }
             }
         }
@@ -466,6 +240,7 @@ fn bw_recap(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let i0 = bw_top_idx(tracks, std.u64.MAX, std.u64.MAX, std.u64.MAX)
     let i1 = bw_top_idx(tracks, i0, std.u64.MAX, std.u64.MAX)
     let i2 = bw_top_idx(tracks, i0, i1, std.u64.MAX)
+    let top_art = if i0 == std.u64.MAX { ui.ImageId.none() } else { artwork_id(s, track_at(tracks, i0).video_id) }
     v.row("recapcols", ui.Box { gap: 32.0 }) { mut v =>
         v.col("rleft", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
             v.row("rhero", ui.Box { align: .Center }) { mut v =>
@@ -482,7 +257,7 @@ fn bw_recap(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 bw_empty(mut v, st, "Rekap belum ada", "Rekap dibuat dari lagu di antreanmu. Cari lagu atau buka file terlebih dahulu.")
             } else {
                 v.row("rartist", ui.Box { h: .Fixed(76.0), gap: 16.0, align: .Center }) { mut v =>
-                    bw_cover(mut v, "cover", top_artist.clone(), 64.0, 36.0, st.cover_md, st.letter_md)
+                    bw_cover_art(mut v, "cover", top_artist.clone(), top_art, 64.0, 36.0, st.cover_md, st.letter_md)
                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                         v.text_box("name", top_artist, .Fill, .Fixed(28.0), st.txt_section24)
                         v.text_box("mins", "${top_artist_ms / 60000} menit", .Fill, .Fixed(20.0), st.txt_muted14)
@@ -497,15 +272,18 @@ fn bw_recap(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             } else {
                 if i0 != std.u64.MAX {
                     let tr = track_at(tracks, i0)
-                    bw_track_row(mut v, st, queue_row_target(s, RECAP_LIST_ID, i0), tr, i0 == s.player.index, true)
+                    let art = artwork_id(s, tr.video_id.clone())
+                    bw_track_row_art(mut v, st, queue_row_target(s, RECAP_LIST_ID, i0), tr, art, i0 == s.player.index, true)
                 }
                 if i1 != std.u64.MAX {
                     let tr = track_at(tracks, i1)
-                    bw_track_row(mut v, st, queue_row_target(s, RECAP_LIST_ID, i1), tr, i1 == s.player.index, true)
+                    let art = artwork_id(s, tr.video_id.clone())
+                    bw_track_row_art(mut v, st, queue_row_target(s, RECAP_LIST_ID, i1), tr, art, i1 == s.player.index, true)
                 }
                 if i2 != std.u64.MAX {
                     let tr = track_at(tracks, i2)
-                    bw_track_row(mut v, st, queue_row_target(s, RECAP_LIST_ID, i2), tr, i2 == s.player.index, true)
+                    let art = artwork_id(s, tr.video_id.clone())
+                    bw_track_row_art(mut v, st, queue_row_target(s, RECAP_LIST_ID, i2), tr, art, i2 == s.player.index, true)
                 }
             }
             v.text_box("ralbumtitle", "Album teratas", .Fill, .Fixed(30.0), st.txt_section24)
@@ -514,7 +292,7 @@ fn bw_recap(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             } else {
                 v.row("ralbum", ui.Box { h: .Fixed(92.0), gap: 16.0, align: .Center }) { mut v =>
                     v.on_click(Msg.Navigate(Page.Album))
-                    bw_cover(mut v, "cover", top_album.clone(), 84.0, 48.0, st.cover_md, st.letter_md)
+                    bw_cover_art(mut v, "cover", top_album.clone(), top_art, 84.0, 48.0, st.cover_md, st.letter_md)
                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                         v.text_box("name", top_album, .Fill, .Fixed(26.0), st.txt_section24)
                         v.text_box("detail", "${top_artist}  ·  ${top_album_ms / 60000} menit", .Fill, .Fixed(20.0), st.txt_muted14)

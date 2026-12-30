@@ -62,3 +62,34 @@ pub fn fmt_ms(ms: u64) -> str {
         "$mins:${pad2(s)}"
     }
 }
+
+/// Video ids usable in a public thumbnail URL: 1-64 ASCII letters, digits, '_' or '-'.
+pub fn artwork_video_id_ok(video_id: str) -> bool {
+    if video_id.is_empty() || video_id.len() > 64 {
+        return false
+    }
+    for i in 0..video_id.len() {
+        let b = video_id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Stable, unsigned YouTube thumbnail URLs for a remote track. The 16:9
+/// mqdefault frame has no letterbox bars, so its centre square is the cover.
+pub fn artwork_url_for(video_id: str) -> str {
+    if !artwork_video_id_ok(video_id) {
+        return ""
+    }
+    "https://i.ytimg.com/vi/${video_id}/mqdefault.jpg"
+}
+
+pub fn artwork_url_highres(video_id: str) -> str {
+    if !artwork_video_id_ok(video_id) {
+        return ""
+    }
+    "https://i.ytimg.com/vi/${video_id}/maxresdefault.jpg"
+}

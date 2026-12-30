@@ -13,6 +13,180 @@ static UIColor *BWHex(NSString *hex) {
                             blue:(v & 0xFF) / 255.0 alpha:1];
 }
 
+static const NSUInteger BWArtworkMaxBytes = 1536 * 1024;
+static const CGFloat BWArtworkPixels = 320.0;
+
+static NSCache<NSString *, UIImage *> *BWArtworkCache(void) {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 48;
+        cache.totalCostLimit = 18 * 1024 * 1024;
+    });
+    return cache;
+}
+
+static NSMutableDictionary<NSString *, NSMutableArray<void (^)(UIImage *)> *> *BWArtworkWaiters(void) {
+    static NSMutableDictionary *waiters;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ waiters = [NSMutableDictionary new]; });
+    return waiters;
+}
+
+static NSURL *BWArtworkDirectory(void) {
+    static NSURL *dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *caches = [[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+        dir = [caches URLByAppendingPathComponent:@"artwork" isDirectory:YES];
+    });
+    return dir;
+}
+
+static NSString *BWArtworkVideoId(id value) {
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSString *text = (NSString *)value;
+    if (!text.length || text.length > 64) return nil;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        BOOL ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
+        if (!ok) return nil;
+    }
+    return text;
+}
+
+static UIImage *BWArtworkSquare(UIImage *image) {
+    if (!image) return nil;
+    CGImageRef source = image.CGImage;
+    if (!source) return nil;
+    size_t width = CGImageGetWidth(source), height = CGImageGetHeight(source);
+    if (!width || !height) return nil;
+    size_t side = MIN(width, height);
+    CGRect crop = CGRectMake((CGFloat)((width - side) / 2), (CGFloat)((height - side) / 2), (CGFloat)side, (CGFloat)side);
+    CGImageRef square = CGImageCreateWithImageInRect(source, crop);
+    if (!square) return nil;
+    UIImage *upright = [UIImage imageWithCGImage:square scale:image.scale orientation:image.imageOrientation];
+    CGImageRelease(square);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(BWArtworkPixels, BWArtworkPixels) format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [upright drawInRect:CGRectMake(0, 0, BWArtworkPixels, BWArtworkPixels)];
+    }];
+}
+
+static void BWArtworkApply(UIView *cover, UILabel *label, UIImage *image) {
+    UIImageView *view = (UIImageView *)[cover viewWithTag:98];
+    if (image && view) {
+        view.image = image;
+        view.hidden = NO;
+        label.hidden = YES;
+    } else if (view) {
+        view.image = nil;
+        view.hidden = YES;
+        label.hidden = NO;
+    }
+}
+
+static void BWArtworkTrim(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:BWArtworkDirectory()
+        includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:NULL];
+    if (files.count <= 160) return;
+    NSArray<NSURL *> *sorted = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        NSDate *da = [[a resourceValuesForKeys:@[NSURLContentModificationDateKey] error:NULL] objectForKey:NSURLContentModificationDateKey];
+        NSDate *db = [[b resourceValuesForKeys:@[NSURLContentModificationDateKey] error:NULL] objectForKey:NSURLContentModificationDateKey];
+        return [da compare:db ?: NSDate.distantPast];
+    }];
+    for (NSUInteger i = 0; i + 120 < sorted.count; i++) [fm removeItemAtURL:sorted[i] error:NULL];
+}
+
+static void BWArtworkFinish(NSString *key, UIImage *image) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSMutableArray<void (^)(UIImage *)> *waiters = BWArtworkWaiters()[key];
+        [BWArtworkWaiters() removeObjectForKey:key];
+        for (void (^apply)(UIImage *) in waiters ?: @[]) apply(image ?: nil);
+    });
+}
+
+static void BWArtworkFetch(NSString *key, NSArray<NSString *> *urls, NSUInteger index);
+
+static void BWArtworkLoad(NSString *key) {
+    NSURL *file = [BWArtworkDirectory() URLByAppendingPathComponent:[key stringByAppendingString:@".img"]];
+    NSData *disk = [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:NULL];
+    UIImage *cached = nil;
+    if (disk.length > 0 && disk.length <= BWArtworkMaxBytes) cached = BWArtworkSquare([UIImage imageWithData:disk]);
+    if (cached) {
+        [BWArtworkCache() setObject:cached forKey:key cost:(NSUInteger)(BWArtworkPixels * BWArtworkPixels * 4)];
+        BWArtworkFinish(key, cached);
+        return;
+    }
+    if (disk) [NSFileManager.defaultManager removeItemAtURL:file error:NULL];
+    NSArray<NSString *> *urls = @[
+        [NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/maxresdefault.jpg", key],
+        [NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/mqdefault.jpg", key]
+    ];
+    BWArtworkFetch(key, urls, 0);
+}
+
+static void BWArtworkBind(UIView *cover, UILabel *label, id videoValue) {
+    if (!cover) return;
+    NSString *key = BWArtworkVideoId(videoValue);
+    cover.restorationIdentifier = key;
+    if (!key) {
+        BWArtworkApply(cover, label, nil);
+        return;
+    }
+    UIImage *cached = [BWArtworkCache() objectForKey:key];
+    if (cached) {
+        BWArtworkApply(cover, label, cached);
+        return;
+    }
+    BWArtworkApply(cover, label, nil);
+    void (^apply)(UIImage *) = [^(UIImage *image) {
+        if (image && [cover.restorationIdentifier isEqualToString:key]) BWArtworkApply(cover, label, image);
+    } copy];
+    NSMutableArray<void (^)(UIImage *)> *waiters = BWArtworkWaiters()[key];
+    if (waiters) {
+        [waiters addObject:apply];
+        return;
+    }
+    BWArtworkWaiters()[key] = [NSMutableArray arrayWithObject:apply];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ BWArtworkLoad(key); });
+}
+
+static void BWArtworkFetch(NSString *key, NSArray<NSString *> *urls, NSUInteger index) {
+    if (index >= urls.count) {
+        BWArtworkFinish(key, nil);
+        return;
+    }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urls[index]]
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:8.0];
+    [request setValue:@"Mozilla/5.0 BloodWave" forHTTPHeaderField:@"User-Agent"];
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+            NSString *mime = response.MIMEType ?: @"";
+            BOOL ok = !error && status == 200 && data.length > 0 && data.length <= BWArtworkMaxBytes && [mime hasPrefix:@"image/"];
+            UIImage *square = ok ? BWArtworkSquare([UIImage imageWithData:data]) : nil;
+            if (!square) {
+                BWArtworkFetch(key, urls, index + 1);
+                return;
+            }
+            [BWArtworkCache() setObject:square forKey:key cost:(NSUInteger)(BWArtworkPixels * BWArtworkPixels * 4)];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm createDirectoryAtURL:BWArtworkDirectory() withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSURL *file = [BWArtworkDirectory() URLByAppendingPathComponent:[key stringByAppendingString:@".img"]];
+            [data writeToURL:file options:NSDataWritingAtomic error:NULL];
+            BWArtworkTrim();
+            BWArtworkFinish(key, square);
+        }];
+    [task resume];
+}
+
 static const NSInteger BWSectionHome = 0;
 static const NSInteger BWSectionSearch = 1;
 static const NSInteger BWSectionLibrary = 2;
@@ -597,13 +771,25 @@ static const uint64_t BWListDetail = 4;
     cover.layer.cornerRadius = size == 0 ? 22 : (size >= 100 ? 12 : (size >= 70 ? 16 : 12));
     cover.layer.masksToBounds = YES;
     cover.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageView *art = [UIImageView new];
+    art.tag = 98;
+    art.hidden = YES;
+    art.contentMode = UIViewContentModeScaleAspectFill;
+    art.clipsToBounds = YES;
+    art.translatesAutoresizingMaskIntoConstraints = NO;
+    [cover addSubview:art];
     UILabel *initial = [self makeLabel:(song ? [self initialForTitle:[self titleForSong:song]] : @"B")
         font:[UIFont systemFontOfSize:(size >= 100 ? 28 : 16) weight:UIFontWeightBold]
          color:BWHex(@"FF7184") lines:1];
     initial.tag = 99;
     initial.textAlignment = NSTextAlignmentCenter;
+    initial.backgroundColor = UIColor.clearColor;
     [cover addSubview:initial];
     [NSLayoutConstraint activateConstraints:@[
+        [art.leadingAnchor constraintEqualToAnchor:cover.leadingAnchor],
+        [art.trailingAnchor constraintEqualToAnchor:cover.trailingAnchor],
+        [art.topAnchor constraintEqualToAnchor:cover.topAnchor],
+        [art.bottomAnchor constraintEqualToAnchor:cover.bottomAnchor],
         [initial.centerXAnchor constraintEqualToAnchor:cover.centerXAnchor],
         [initial.centerYAnchor constraintEqualToAnchor:cover.centerYAnchor],
         [initial.leadingAnchor constraintGreaterThanOrEqualToAnchor:cover.leadingAnchor],
@@ -613,6 +799,7 @@ static const uint64_t BWListDetail = 4;
         [cover.widthAnchor constraintEqualToConstant:size].active = YES;
         [cover.heightAnchor constraintEqualToConstant:size].active = YES;
     }
+    if (song) BWArtworkBind(cover, initial, song[@"video_id"]);
     return cover;
 }
 
@@ -3725,6 +3912,11 @@ static const uint64_t BWListDetail = 4;
     _playerCoverLabel.text = initial;
     _queueCoverLabel.text = initial;
     _lyricsCoverLabel.text = initial;
+    id currentVideo = song ? song[@"video_id"] : nil;
+    BWArtworkBind(_miniCoverLabel.superview, _miniCoverLabel, currentVideo);
+    BWArtworkBind(_playerCoverLabel.superview, _playerCoverLabel, currentVideo);
+    BWArtworkBind(_queueCoverLabel.superview, _queueCoverLabel, currentVideo);
+    BWArtworkBind(_lyricsCoverLabel.superview, _lyricsCoverLabel, currentVideo);
     NSInteger nextPosition = [self nextPosition];
     NSInteger nextIndex = [self songAtPosition:nextPosition];
     if (nextIndex >= 0 && nextIndex < (NSInteger)_songs.count) {
@@ -3744,11 +3936,13 @@ static const uint64_t BWListDetail = 4;
         _nextNumberLabel.text = [NSString stringWithFormat:@"%02ld", (long)(nextPosition + 1)];
         _nextDurationLabel.text = [self durationTextForTrack:nextSong];
         _nextCoverLabel.text = [self initialForTitle:nextTitle];
+        BWArtworkBind(_nextCoverView, _nextCoverLabel, nextSong[@"video_id"]);
     } else {
         _nextLabel.text = @"Tidak ada lagu berikutnya";
         _nextNumberLabel.text = @"";
         _nextDurationLabel.text = @"";
         _nextCoverLabel.text = @"B";
+        BWArtworkBind(_nextCoverView, _nextCoverLabel, nil);
     }
     [self refreshCounts];
     [self rebuildQueueSheet];

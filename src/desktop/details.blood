@@ -1097,7 +1097,7 @@ fn handle_detail_ui_command(mut s: State, cmd: str) -> Option<bool> {
     }
 }
 
-priv fn bw_detail_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, track: bloodwave.track.Track, index: u64, album_mode: bool, current: bool) {
+priv fn bw_detail_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, track: bloodwave.track.Track, art: ui.ImageId, index: u64, album_mode: bool, current: bool) {
     let key = bw_row_key(row)
     let available = desktop_track_available(track)
     let lead = if album_mode {
@@ -1111,7 +1111,7 @@ priv fn bw_detail_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarge
         v.on_click(Msg.TrackPicked(row))
         v.describe_click_label(bw_track_pick_label(track.title.clone()))
         v.text_box("num", lead, .Fixed(lead_w), .Fixed(18.0), if current { st.txt_accent13 } else { st.txt_muted13 })
-        bw_cover(mut v, "cover", track.title.clone(), 40.0, 24.0, st.cover_sm, st.letter_sm)
+        bw_cover_art(mut v, "cover", track.title.clone(), art, 40.0, 24.0, st.cover_sm, st.letter_sm)
         bw_track_meta(mut v, 2.0, 20.0, 18.0, "artist", if current { st.txt_card_on } else { st.txt_card }, st.txt_muted14, track.title.clone(), track.artist.clone())
         if !available {
             v.text_box("unavailable", "Tidak tersedia", .Fixed(112.0), .Fixed(18.0), st.txt_accent13)
@@ -1143,9 +1143,13 @@ fn bw_detail_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let kind_label = detail_kind_label(key.clone())
     let list_title = detail_list_title(key.clone())
     let album_mode = key.kind == "album"
+    let cover_art = match tracks.get_cloned(0) {
+        .Some(first) => artwork_id(s, first.video_id.clone()),
+        .None => ui.ImageId.none(),
+    }
     v.row("detailrow", ui.Box { gap: 32.0 }) { mut v =>
         v.col("detailleft", ui.Box { w: .Fixed(360.0), gap: 12.0 }) { mut v =>
-            bw_cover(mut v, "dcover", title.clone(), 340.0, 110.0, st.cover_hero, st.letter_hero)
+            bw_cover_art(mut v, "dcover", title.clone(), cover_art, 340.0, 110.0, st.cover_hero, st.letter_hero)
             v.text_box("dkind", kind_label, .Fill, .Fixed(18.0), st.txt_accent14)
             v.text_box("dtitle", title, .Fill, .Fixed(64.0), st.txt_page)
             v.text_box("dsub", subtitle, .Fill, .Fixed(46.0), st.txt_muted16)
@@ -1204,7 +1208,7 @@ fn bw_detail_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     if occurrence > 0u64 {
                         bw_playlist_detail_row(s, mut v, st, row, track, i, current, occurrence)
                     } else {
-                        bw_detail_track_row(mut v, st, row, track, i, album_mode, current)
+                        bw_detail_track_row(mut v, st, row, track.clone(), artwork_id(s, track.video_id.clone()), i, album_mode, current)
                     }
                 }
             }

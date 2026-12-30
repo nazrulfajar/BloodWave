@@ -86,7 +86,7 @@ lama atau memetakan identitas lagu sebelum menerapkan aksi.
 
 | Fungsi | Acuan FigCraft | Catatan |
 | --- | --- | --- |
-| `bw_cover`, `bw_cover_meta` | Sampul / Keterangan sampul | Placeholder sampul memakai inisial grafem pertama; kartu lebar memakai judul 16/600 + detail 14/400, kartu ringkas (< 190) memakai judul 14/600 setinggi 17 dengan jarak 7. |
+| `bw_cover`, `bw_cover_art`, `bw_cover_meta` | Sampul / Keterangan sampul | `bw_cover_art` menampilkan `ui.ImageId` yang sudah diunggah di dalam kotak radius dan clip yang sama; jika tidak ada gambar, placeholder memakai inisial grafem pertama. Varian `bw_track_card_art`, `bw_track_row_art`, `bw_quick_row_art`, `bw_queue_row_art`, dan `bw_music_list_row_art` meneruskan gambar ke barisnya; varian lama tetap memakai placeholder. Kartu lebar memakai judul 16/600 + detail 14/400, kartu ringkas (< 190) memakai judul 14/600 setinggi 17 dengan jarak 7. |
 | `bw_track_card` | Keterangan sampul | Sampul selebar kartu, teks aktif beraksen. |
 | `bw_quick_row` | Lagu pilihan cepat | 60 tinggi, sampul 48 radius 12, jarak 14, judul 16/600, detail 14/400; target `hit` dan `menuhit` terpisah. |
 | `bw_track_row`, `bw_queue_row` | Baris lagu | 68 / 74 tinggi, nomor 28, sampul 48 radius 12, garis bawah dari x88. |
@@ -111,6 +111,35 @@ lama atau memetakan identitas lagu sebelum menerapkan aksi.
 | `bw_mood_tile`, `bw_mood_list_row` | Suasana · Desktop / Daftar | Kartu radius 18 atau baris 55/60/52 tinggi dengan 15 batang gelombang sesuai suasana. |
 | `bw_sound_wave`, `bw_active_cover_indicator`, `bw_liked_cover` | Arus suara / Indikator sampul aktif / Sampul Lagu Disukai | Dekorasi kanvas; indikator 38 × 38, sampul suka 146 × 146. |
 | `bw_recap_cover`, `bw_recap_illustration`, `bw_swatch` | Sampul rekap / Ilustrasi Rekap / Contoh warna | Sampul radius 22 `bw_recap_bg()`; ilustrasi 572 × 425 atau 412 × 278; swatch 166 × 138. |
+
+## Sampul dan artwork
+
+Sampul nyata diambil dari thumbnail YouTube Music yang stabil berdasarkan video
+id: `https://i.ytimg.com/vi/<id>/maxresdefault.jpg` lalu jatuh ke
+`mqdefault.jpg`. `src/core/track.blood` memvalidasi id (1–64 karakter ASCII
+`[A-Za-z0-9_-]`) dan menyusun URL; URL lain ditolak sehingga tidak ada
+permintaan ke host sembarang. Thumbnail dipotong persegi di tengah dan
+diperkecil menjadi 320 × 320 piksel sebelum ditampilkan; sampai gambar siap,
+komponen memakai placeholder inisial.
+
+- **Desktop** (`src/desktop/artwork.blood`): antrean prefetch untuk trek yang
+  sedang terlihat (antrean, riwayat, pencarian, pustaka; maksimum 48 entri
+  cache), unduhan berbatas 1,5 MiB dengan timeout, decode `pkg/image`, cache
+  LRU di memori, dan unggah texture lewat handle jendela saat pesan diproses.
+  `Msg.ArtKick` memulai pemuatan saat aplikasi dibuka; `Msg.ArtTick` mengambil
+  satu sampul per giliran agar UI tetap menggambar di antaranya. Entri yang
+  digusur dilepas kembali dengan `release_image`.
+- **Android** (`platforms/android/Artwork.java`): `LruCache` 18 MiB (maksimum
+  48 bitmap), cache disk di `cacheDir/artwork` (maksimum 1,5 MiB per file,
+  dipangkas ke 120 file saat melewati 160), decode dengan sampel dan crop
+  tengah persegi, digambar oleh `CoverDrawable` dengan sudut membulat. Semua
+  `bindCover` dan baris hasil pencarian memakai loader ini; file lokal tetap
+  memakai inisial.
+- **iOS** (`platforms/ios/main.m`): `NSCache` 48 gambar/18 MiB, cache disk di
+  `Caches/artwork` dengan pemangkasan yang sama, `NSURLSession` dengan timeout
+  8 detik dan batas 1,5 MiB, decode/crop 320 px persegi, serta daftar penunggu
+  per video id agar beberapa tampilan (mini player, pemutar, antrean, lirik)
+  berbagi satu unduhan.
 
 ## Layar katalog
 
@@ -148,10 +177,12 @@ memakai sidebar tetap dan kontrol lengkap.
 - Integrasi saat ini: `src/desktop/chrome.blood` memakai brand, item sidebar,
   antrean sesi, kolom pencarian, tombol, kontrol lirik/antrean, dan kontrol
   transport bersama; `src/desktop/screens.blood` memakai tab pencarian yang
-  membungkus baris saat ruang habis. Markup lama yang belum dimigrasikan masih
-  ada di `src/desktop/design.blood` (`bw_nav_row`, `bw_lib_row`),
-  `details.blood`, `library_host.blood`, dan layar native mobile; jangan
-  menambah gaya baru di sana tanpa memetakannya ke token di atas.
+  membungkus baris saat ruang habis. Daftar tujuan Pustaka di
+  `src/desktop/library_host.blood` memakai `bw_library_destination`, dan semua
+  sampul desktop (Beranda, Pencarian, Antrean, detail, lirik, pemutar) memakai
+  varian `*_art`. Markup lama di `details.blood`, `library_host.blood`, dan layar
+  native mobile tetap dipertahankan; jangan menambah gaya baru di sana tanpa
+  memetakannya ke token di atas.
 - Kontrak kunci yang dipakai tes dan host: baris memakai `entry_id` atau
   `index` sebagai kunci; target sentuh terpisah memakai `hit` dan `menuhit`;
   mini player memakai `hit`, `prevwrap.prev`, `playwrap.play`,

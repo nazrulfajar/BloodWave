@@ -509,7 +509,8 @@ fn bw_home_history(mut v: ui.View<Msg>, st: DesignStyles, s: State, hist: bloodw
                     match hist.items.get_cloned(idx) {
                         .Some(item) => {
                             let row = home_history_row(s, idx)
-                            bw_track_card(mut v, st, row, item.track.clone(), item.track.artist.clone(), cards.item_width, home_media_is_current(s, item.media.clone()))
+                            let art = artwork_id(s, item.track.video_id.clone())
+                            bw_track_card_art(mut v, st, row, item.track.clone(), art, item.track.artist.clone(), cards.item_width, home_media_is_current(s, item.media.clone()))
                         }
                         .None => {}
                     }
@@ -555,7 +556,8 @@ fn bw_home_quick(mut v: ui.View<Msg>, st: DesignStyles, s: State, quick: bloodwa
                                 match quick.items.get_cloned(idx) {
                                     .Some(item) => {
                                         let row = home_quick_row(s, idx, item.media.clone())
-                                        bw_quick_row(mut v, st, row, item.track.clone(), home_media_is_current(s, item.media.clone()))
+                                        let art = artwork_id(s, item.track.video_id.clone())
+                                        bw_quick_row_art(mut v, st, row, item.track.clone(), art, home_media_is_current(s, item.media.clone()))
                                     }
                                     .None => {}
                                 }

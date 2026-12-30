@@ -133,6 +133,39 @@ test "cover meta and cover sizes render in a scene" {
     assert bw_initial("") == "?"
 }
 
+fn draw_art_cover_image_probe(_s: ArtTrackProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let img = ui.ImageId.external(ui.ExternalSlot { raw: 1u32 })
+    let tr = bloodwave.track.Track { title: "Langit Jingga", artist: "Rona" }
+    v.col("probe", ui.Box { gap: 8.0 }) { mut v =>
+        bw_cover_art(mut v, "art48", "Langit Jingga", img, 48.0, 26.0, st.cover_xs, st.letter_sm)
+        bw_cover_art(mut v, "art208", "", img, 208.0, 56.0, st.cover_card, st.letter_lg)
+        v.col("cardbox", ui.Box { w: .Fixed(208.0) }) { mut v =>
+            bw_track_card_art(mut v, st, art_track_target(), tr.clone(), img, "Rona", 208.0, true)
+        }
+        v.col("quickbox", ui.Box { w: .Fixed(360.0) }) { mut v =>
+            bw_quick_row_art(mut v, st, art_track_target(), tr.clone(), img, true)
+        }
+        v.col("queuebox", ui.Box { w: .Fixed(360.0) }) { mut v =>
+            bw_queue_row_art(mut v, st, art_track_target(), tr.clone(), img)
+        }
+        v.col("rowbox", ui.Box { w: .Fixed(420.0) }) { mut v =>
+            bw_track_row_art(mut v, st, art_track_target(), tr, img, true, true)
+        }
+    }
+}
+
+test "covers render uploaded artwork through every shared row component" {
+    assert !ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }).is_none()
+    assert ui.ImageId.none().is_none()
+    let s = ArtTrackProbe {}
+    let scene = ui.Scene.open<Msg>(256, 430.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_art_cover_image_probe)
+    assert scene.node_count() > 30
+    assert scene.rect_of(ui.key("probe").child("art48").child("img")).is_some()
+}
+
 test "cover meta is generic over view state" {
     let w = ui.View.new<u64>(128, 208.0, 54.0)
     let st = bw_styles(mut w)

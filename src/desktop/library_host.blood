@@ -1736,7 +1736,8 @@ fn bw_library_track_list(s: State, mut v: ui.View<Msg>, st: DesignStyles, empty_
             match items.get_cloned(i) {
                 .Some(item) => {
                     let row = library_row_target(s, i, item.media.clone())
-                    bw_track_row(mut v, st, row, item.track.clone(), home_media_is_current(s, item.media.clone()), true)
+                    let art = artwork_id(s, item.track.video_id.clone())
+                    bw_track_row_art(mut v, st, row, item.track.clone(), art, home_media_is_current(s, item.media.clone()), true)
                 }
                 .None => {}
             }
@@ -1747,14 +1748,15 @@ fn bw_library_track_list(s: State, mut v: ui.View<Msg>, st: DesignStyles, empty_
 fn bw_library_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("libraryhost", ui.Box { gap: 14.0 }) { mut v =>
         v.row("libtop", ui.Box { gap: 20.0 }) { mut v =>
-            v.col("libpanelwrap", ui.Box { w: .Fixed(540.0) }) { mut v =>
-                v.col("libpanel", ui.Box { style: st.panel, gap: 2.0 }) { mut v =>
-                    bw_lib_row(mut v, st, "row-recent", "Baru Diputar", "${s.play_history.len()} lagu", Page.Recent)
-                    bw_lib_row(mut v, st, "row-liked", "Lagu Disukai", "${s.library.likes.len()} lagu", Page.Liked)
-                    bw_lib_row(mut v, st, "row-artist", "Artis Diikuti", "${s.library.followed_artists.len()} artis", Page.Artist)
-                    bw_lib_row(mut v, st, "row-album", "Album Tersimpan", "${s.library.saved_albums.len()} album", Page.Album)
-                    bw_lib_row(mut v, st, "row-playlist", "Playlist", "${s.library.playlists.len()} playlist", Page.Playlist)
-                    bw_lib_row(mut v, st, "row-local", "Lagu di Perangkat", "${s.library.device_files.len()} file", Page.LocalSongs)
+            v.col("libpanelwrap", ui.Box { w: .Fixed(522.0) }) { mut v =>
+                let list_st = v.style(ui.Style { bg: .Some(bw_surface()), radius: 16.0, clip_children: true })
+                v.col("libpanel", ui.Box { w: .Fixed(522.0), style: list_st, gap: 0.0 }) { mut v =>
+                    bw_library_destination(mut v, "row-recent", "Baru Diputar", "${s.play_history.len()} lagu", .Recent, 522.0, 64.0, true, st, Msg.Navigate(Page.Recent))
+                    bw_library_destination(mut v, "row-liked", "Lagu Disukai", "${s.library.likes.len()} lagu", .Heart, 522.0, 64.0, true, st, Msg.Navigate(Page.Liked))
+                    bw_library_destination(mut v, "row-artist", "Artis Diikuti", "${s.library.followed_artists.len()} artis", .Mic, 522.0, 64.0, true, st, Msg.Navigate(Page.Artist))
+                    bw_library_destination(mut v, "row-album", "Album Tersimpan", "${s.library.saved_albums.len()} album", .Device, 522.0, 64.0, true, st, Msg.Navigate(Page.Album))
+                    bw_library_destination(mut v, "row-playlist", "Playlist", "${s.library.playlists.len()} playlist", .Playlist, 522.0, 64.0, true, st, Msg.Navigate(Page.Playlist))
+                    bw_library_destination(mut v, "row-local", "Lagu di Perangkat", "${s.library.device_files.len()} file", .Library, 522.0, 64.0, false, st, Msg.Navigate(Page.LocalSongs))
                 }
             }
             v.col("librecap", ui.Box { w: .Fill }) { mut v =>
@@ -2257,7 +2259,7 @@ fn bw_playlist_detail_row(s: State, mut v: ui.View<Msg>, st: DesignStyles, row: 
         v.describe_click_label(bw_track_pick_label(track.title.clone()))
         v.button_box("sel", if selected { "Dipilih" } else { "Pilih" }, .Fixed(82.0), .Fixed(34.0), if selected { st.btn_ghost_on } else { st.btn_ghost }, Msg.SearchTabPicked("__pl:select:${occurrence}"))
         v.text_box("num", bw_num2(index + 1u64), .Fixed(28.0), .Fixed(18.0), if current { st.txt_accent13 } else { st.txt_muted13 })
-        bw_cover(mut v, "cover", track.title.clone(), 40.0, 24.0, st.cover_sm, st.letter_sm)
+        bw_cover_art(mut v, "cover", track.title.clone(), artwork_id(s, track.video_id.clone()), 40.0, 24.0, st.cover_sm, st.letter_sm)
         bw_track_meta(mut v, 2.0, 20.0, 18.0, "artist", if current { st.txt_card_on } else { st.txt_card }, st.txt_muted14, track.title.clone(), track.artist.clone())
         if !available {
             v.text_box("unavailable", "Tidak tersedia", .Fixed(112.0), .Fixed(18.0), st.txt_accent13)

@@ -54,6 +54,15 @@ FAAD2 are subject to GPLv2. The Linux package includes wgpu-native v29.0.1.1
 under the MIT license (see `platforms/linux/LICENSE-wgpu-native`).
 
 
+## Artwork
+
+Remote tracks load cover thumbnails from YouTube's public image CDN. Only
+validated video ids (1–64 ASCII letters, digits, `_` or `-`) become
+`i.ytimg.com` URLs; downloads are bounded at 1.5 MiB with timeouts, centre-cropped
+to 320 × 320, and cached in memory on desktop and in memory plus disk on Android
+and iOS. Until a cover loads, and for local files without artwork, components
+show the first-grapheme placeholder.
+
 ## Design reference
 
 Use the [BloodWave design guide](DESIGN.md) and [editable FigCraft file](docs/design/BloodWave.figcraft)

@@ -2244,6 +2244,7 @@ public final class PlayerActivity extends Activity {
         if (v == null) return;
         v.setTypeface(UiKit.font(700));
         if (song == null) {
+            Artwork.clear(v);
             v.setText("B");
             v.setTextColor(ACCENT);
             v.setBackground(UiKit.rounded(this, CONTROL, radiusDp));
@@ -2252,6 +2253,11 @@ public final class PlayerActivity extends Activity {
         v.setText(UiKit.initials(song.name));
         v.setTextColor(0xffffffff);
         v.setBackground(UiKit.coverBg(this, song.name, radiusDp));
+        if (song.file == null) {
+            Artwork.bind(this, v, song.id, radiusDp);
+        } else {
+            Artwork.clear(v);
+        }
     }
 
     private FrameLayout iconButton(int kind, int ink, int bgColor, boolean border, int sizeDp, int iconDp, String cd, View.OnClickListener action) {
@@ -4225,8 +4231,7 @@ public final class PlayerActivity extends Activity {
             h.name.setTextColor(active ? ACCENT : TEXT);
             h.artist.setText(artistLine(song));
             if (h.cover != null) {
-                h.cover.setText(UiKit.initials(song.name));
-                h.cover.setBackground(UiKit.coverBg(PlayerActivity.this, song.name));
+                PlayerActivity.this.bindCover(h.cover, song, 12);
             }
             if (h.number != null) {
                 h.number.setText(String.format(Locale.US, "%02d", pos + 1));

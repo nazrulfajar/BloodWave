@@ -15,16 +15,25 @@ fn bw_row_key(row: RowTarget) -> u64 {
     if row.entry_id > 0 { row.entry_id } else { row.index }
 }
 
-fn rows_cover<M>(mut v: ui.View<M>, key: str, title: str, size: f32, text_h: f32, box_st: ui.StyleId, letter_st: ui.StyleId) {
+fn rows_cover_art<M>(mut v: ui.View<M>, key: str, title: str, art: ui.ImageId, size: f32, text_h: f32, box_st: ui.StyleId, letter_st: ui.StyleId) {
     v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: box_st }) { mut v =>
-        v.spacer("t", .Fill, .Fill)
-        v.row("m", ui.Box { align: .Center }) { mut v =>
-            v.spacer("l", .Fill, .Fill)
-            v.text_box("ch", bw_initial(title), .Hug, .Fixed(text_h), letter_st)
-            v.spacer("r", .Fill, .Fill)
+        if !art.is_none() {
+            v.image("img", ui.Size { w: size, h: size }, art)
+            v.describe_image(title)
+        } else {
+            v.spacer("t", .Fill, .Fill)
+            v.row("m", ui.Box { align: .Center }) { mut v =>
+                v.spacer("l", .Fill, .Fill)
+                v.text_box("ch", bw_initial(title), .Hug, .Fixed(text_h), letter_st)
+                v.spacer("r", .Fill, .Fill)
+            }
+            v.spacer("b", .Fill, .Fill)
         }
-        v.spacer("b", .Fill, .Fill)
     }
+}
+
+fn rows_cover<M>(mut v: ui.View<M>, key: str, title: str, size: f32, text_h: f32, box_st: ui.StyleId, letter_st: ui.StyleId) {
+    rows_cover_art(mut v, key, title, ui.ImageId.none(), size, text_h, box_st, letter_st)
 }
 
 fn bw_track_meta(mut v: ui.View<Msg>, gap: f32, title_h: f32, detail_h: f32, detail_key: str, title_st: ui.StyleId, detail_st: ui.StyleId, title: str, detail: str) {
@@ -41,7 +50,7 @@ fn rows_meta<M>(mut v: ui.View<M>, gap: f32, title_h: f32, detail_h: f32, detail
     }
 }
 
-fn bw_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track, current: bool, menu: bool) {
+fn bw_track_row_art(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track, art: ui.ImageId, current: bool, menu: bool) {
     let key = bw_row_key(row)
     let title_st = v.style(ui.Style {
         color: .Some(if current { bw_accent() } else { bw_text() }),
@@ -66,7 +75,7 @@ fn bw_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: blood
         v.col("main", ui.Box { w: .Fill, h: .Fixed(68.0), gap: 0.0 }) { mut v =>
             v.row("body", ui.Box { h: .Fixed(67.0), gap: 0.0, align: .Center }) { mut v =>
                 v.text_box("num", bw_num2(row.index + 1), .Fixed(28.0), .Fixed(16.0), num_st)
-                bw_cover(mut v, "cover", tr.title, 48.0, 26.0, st.cover_xs, st.letter_sm)
+                bw_cover_art(mut v, "cover", tr.title, art, 48.0, 26.0, st.cover_xs, st.letter_sm)
                 v.spacer("cgap", .Fixed(12.0), .Fixed(1.0))
                 bw_track_meta(mut v, 4.0, 21.0, 17.0, "artist", title_st, st.txt_muted14, tr.title, tr.artist)
                 if current {
@@ -93,11 +102,11 @@ fn bw_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: blood
     }
 }
 
-fn bw_quick_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track, current: bool) {
+fn bw_quick_row_art(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track, art: ui.ImageId, current: bool) {
     let key = bw_row_key(row)
     v.row_ix(key, ui.Box { h: .Fixed(60.0), gap: 0.0, align: .Center }) { mut v =>
         v.row("hit", ui.Box { w: .Fill, h: .Fixed(60.0), gap: 14.0, align: .Center }) { mut v =>
-            bw_cover(mut v, "cover", tr.title, 48.0, 26.0, st.cover_xs, st.letter_sm)
+            bw_cover_art(mut v, "cover", tr.title, art, 48.0, 26.0, st.cover_xs, st.letter_sm)
             bw_track_meta(mut v, 4.0, 20.0, 18.0, "detail", if current { st.txt_card_on } else { st.txt_card }, st.txt_muted14, tr.title, "${tr.artist}  ·  ${bloodwave.track.fmt_duration_ms(tr.duration_ms)}")
         }
         v.on_click(Msg.TrackPicked(row))
@@ -110,14 +119,14 @@ fn bw_quick_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: blood
     }
 }
 
-fn bw_queue_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track) {
+fn bw_queue_row_art(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track, art: ui.ImageId) {
     let key = bw_row_key(row)
     v.col_ix(key, ui.Box { w: .Fill, h: .Fixed(74.0), gap: 0.0 }) { mut v =>
         v.row("hit", ui.Box { h: .Fixed(73.0), gap: 0.0, align: .Center }) { mut v =>
             v.on_click(Msg.TrackPicked(row))
             v.describe_click_label(bw_track_pick_label(tr.title))
             v.text_box("num", bw_num2(row.index + 1), .Fixed(28.0), .Fixed(16.0), st.txt_muted_small)
-            bw_cover(mut v, "cover", tr.title, 48.0, 26.0, st.cover_xs, st.letter_sm)
+            bw_cover_art(mut v, "cover", tr.title, art, 48.0, 26.0, st.cover_xs, st.letter_sm)
             v.spacer("cgap", .Fixed(12.0), .Fixed(1.0))
             bw_track_meta(mut v, 4.0, 20.0, 18.0, "artist", st.txt_card, st.txt_muted14, tr.title, tr.artist)
         }
@@ -141,7 +150,7 @@ fn bw_music_list_controls<M>(mut v: ui.View<M>, st: DesignStyles, wide: bool, ac
     v.text_box("dur", duration, .Fixed(57.0), .Fixed(17.0), dur_st)
 }
 
-fn bw_music_list_row<M>(mut v: ui.View<M>, st: DesignStyles, key: u64, kind: BwListRowKind, index: u64, title: str, artist: str, duration: str, width: f32, height: f32, active: bool, show_menu: bool, move pick_msg: M, move menu_msg: M) {
+fn bw_music_list_row_art<M>(mut v: ui.View<M>, st: DesignStyles, key: u64, kind: BwListRowKind, art: ui.ImageId, index: u64, title: str, artist: str, duration: str, width: f32, height: f32, active: bool, show_menu: bool, move pick_msg: M, move menu_msg: M) {
     let wide = width >= 558.0
     let sep_left = if kind == BwListRowKind.Song { 89.0 } else { 38.0 }
     let title_st = v.style(ui.Style {
@@ -162,7 +171,7 @@ fn bw_music_list_row<M>(mut v: ui.View<M>, st: DesignStyles, key: u64, kind: BwL
             v.text_box("num", bw_num2(index + 1), .Fixed(28.0), .Fixed(16.0), num_st)
             match kind {
                 .Song => {
-                    rows_cover(mut v, "cover", title, 48.0, 26.0, st.cover_xs, st.letter_sm)
+                    rows_cover_art(mut v, "cover", title, art, 48.0, 26.0, st.cover_xs, st.letter_sm)
                     v.spacer("cgap", .Fixed(13.0), .Fixed(1.0))
                     if wide {
                         v.row("meta", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
@@ -196,4 +205,20 @@ fn bw_music_list_row<M>(mut v: ui.View<M>, st: DesignStyles, key: u64, kind: BwL
             v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
         }
     }
+}
+
+fn bw_track_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track, current: bool, menu: bool) {
+    bw_track_row_art(mut v, st, row, tr, ui.ImageId.none(), current, menu)
+}
+
+fn bw_quick_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track, current: bool) {
+    bw_quick_row_art(mut v, st, row, tr, ui.ImageId.none(), current)
+}
+
+fn bw_queue_row(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: bloodwave.track.Track) {
+    bw_queue_row_art(mut v, st, row, tr, ui.ImageId.none())
+}
+
+fn bw_music_list_row<M>(mut v: ui.View<M>, st: DesignStyles, key: u64, kind: BwListRowKind, index: u64, title: str, artist: str, duration: str, width: f32, height: f32, active: bool, show_menu: bool, move pick_msg: M, move menu_msg: M) {
+    bw_music_list_row_art(mut v, st, key, kind, ui.ImageId.none(), index, title, artist, duration, width, height, active, show_menu, move pick_msg, move menu_msg)
 }

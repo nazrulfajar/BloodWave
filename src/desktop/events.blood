@@ -602,9 +602,16 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 }
             }
         }
+        .ArtKick => {
+            art_sync(mut s, mut cmds)
+        }
+        .ArtTick => {
+            art_tick(mut s, mut cmds)
+        }
         other => {
             on_ui_msg(mut s, other)
         }
     }
+    art_sync(mut s, mut cmds)
     cmds
 }

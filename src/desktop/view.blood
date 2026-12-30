@@ -66,7 +66,12 @@ struct State {
     lib_export_text: str = "",
     lib_share_text: str = "",
     lib_selected: Vec<u64> = [],
-    lib_revision: u64 = 0
+    lib_revision: u64 = 0,
+    art_entries: Vec<ArtEntry> = [],
+    art_uploads: Vec<ArtUpload> = [],
+    art_releases: Vec<ui.ImageId> = [],
+    art_tick_waiting: bool = false,
+    art_window: Option<ui.Window> = .None,
 }
 
 fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
@@ -274,6 +279,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                     if s.menu_target.is_some() {
                         bw_context_menu(s, mut v, st)
+                    }
+                    if s.art_window.is_some() {
+                        v.row("artkick", ui.Box { w: .Fixed(4.0), h: .Fixed(4.0) }) { mut v => {} }
+                        v.on_click(Msg.ArtKick)
+                        v.describe_click_label("Muat sampul")
                     }
                 }
             }

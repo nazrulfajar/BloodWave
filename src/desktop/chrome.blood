@@ -96,7 +96,7 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 }
                 v.spacer("gcover", .Fill, .Fixed(11.0))
                 v.row("nowcoverrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 27.0, bottom: 0.0 } }) { mut v =>
-                    bw_cover(mut v, "nowcover", bw_cur_title(s), 192.0, 56.0, st.cover_lg, st.letter_lg)
+                    bw_cover_art(mut v, "nowcover", bw_cur_title(s), current_artwork_id(s), 192.0, 56.0, st.cover_lg, st.letter_lg)
                 }
                 v.spacer("bottompad", .Fill, .Fill)
             }
@@ -161,7 +161,7 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     v.spacer("qcgap", .Fill, .Fixed(16.0))
                     v.row("qnow", ui.Box { h: .Fixed(72.0), gap: 16.0, align: .Start }) { mut v =>
                         v.col("qcoverbox", ui.Box { w: .Fixed(72.0), h: .Fixed(72.0), align: .Center, justify: .Center }) { mut v =>
-                            bw_cover(mut v, "qcover", bw_cur_title(s), 72.0, 32.0, st.cover_lg, st.letter_md)
+                            bw_cover_art(mut v, "qcover", bw_cur_title(s), current_artwork_id(s), 72.0, 32.0, st.cover_lg, st.letter_md)
                         }
                         v.col("qnowmeta", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: 0.0, top: 11.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                             v.text_box("qnowtitle", bw_cur_title(s), .Fill, .Fixed(20.0), st.txt_card)
@@ -179,7 +179,10 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                         for i in 0..s.player.entries.len() {
                             if i < s.player.index {
                                 match s.player.entries.get_cloned(i) {
-                                    .Some(entry) => bw_queue_row(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track),
+                                    .Some(entry) => {
+                                        let art = artwork_id(s, entry.track.video_id.clone())
+                                        bw_queue_row_art(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track, art)
+                                    }
                                     .None => {}
                                 }
                             }
@@ -196,7 +199,10 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                         for i in 0..s.player.entries.len() {
                             if i > s.player.index {
                                 match s.player.entries.get_cloned(i) {
-                                    .Some(entry) => bw_queue_row(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track),
+                                    .Some(entry) => {
+                                        let art = artwork_id(s, entry.track.video_id.clone())
+                                        bw_queue_row_art(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track, art)
+                                    }
                                     .None => {}
                                 }
                             }

@@ -158,27 +158,3 @@ fn bw_recap_card(mut v: ui.View<Msg>, st: DesignStyles) {
         v.text_box("rgo", "Lihat rekap  >", .Fixed(160.0), .Fixed(20.0), st.txt_accent15)
     }
 }
-
-fn bw_nav_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, target: Page, active: bool) {
-    let row_st = if active { st.nav_on } else { st.nav_off }
-    let txt_st = if active { st.txt_nav_on } else { st.txt_nav }
-    v.row(key, ui.Box { h: .Fixed(48.0), style: row_st, align: .Center, gap: 14.0 }) { mut v =>
-        v.on_click(Msg.Navigate(target))
-        if active {
-            v.col("ind", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: st.nav_ind }, |mut _v| {})
-        } else {
-            v.spacer("ind", .Fixed(3.0), .Fixed(20.0))
-        }
-        v.spacer("lblpad", .Fixed(35.0), .Fixed(1.0))
-        v.text_box("label", label, .Fill, .Fixed(22.0), txt_st)
-    }
-}
-
-fn bw_lib_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, detail: str, target: Page) {
-    v.row(key, ui.Box { h: .Fixed(54.0), align: .Center, gap: 12.0 }) { mut v =>
-        v.on_click(Msg.Navigate(target))
-        v.text_box("label", label, .Fill, .Fixed(22.0), st.txt_card)
-        v.text_box("detail", detail, .Fixed(190.0), .Fixed(20.0), st.txt_muted14)
-        v.text_box("go", ">", .Fixed(24.0), .Fixed(22.0), st.txt_accent15)
-    }
-}
