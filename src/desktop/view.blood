@@ -1,7 +1,10 @@
 namespace bloodwave
 
 @derive(Copy, Eq)
-enum Phase { Idle, Webm, Hls }
+enum Phase { Idle, Resolving, Local, Webm, Hls }
+
+@derive(Copy, Eq)
+enum AudioState { Closed, Opening, Writing, Open }
 
 struct State {
     profile: str = "guest"
@@ -24,6 +27,24 @@ struct State {
     segment_start_ms: u64 = 0
     generation: u64 = 0
     phase: Phase = .Idle
+    tick_scheduled: bool = false
+    tick_generation: u64 = 0
+    audio_epoch: u64 = 0
+    audio_state: AudioState = .Closed
+    audio_backend: i64 = 0
+    audio_bitperfect: bool = false
+    live_inflight: bool = false
+    live_retry_wait: bool = false
+    live_wait_ticks: u64 = 0
+    live_fail_count: u64 = 0
+    retry_wait: bool = false
+    retry_ticks: u64 = 0
+    stream_retries: u64 = 0
+    search_request_id: u64 = 0
+    search_inflight: bool = false
+    search_pending_query: str = ""
+    local_open_pending: bool = false
+    pending_local_path: str = ""
     dl_url: str = ""
     manifest_url: str = ""
     dl_buf: Vec<u8>,
@@ -68,6 +89,8 @@ struct State {
     lib_selected: Vec<u64> = [],
     lib_revision: u64 = 0,
     art_entries: Vec<ArtEntry> = [],
+    art_inflight: bool = false
+    art_pending_video: str = ""
     art_uploads: Vec<ArtUpload> = [],
     art_releases: Vec<ui.ImageId> = [],
     art_tick_waiting: bool = false,

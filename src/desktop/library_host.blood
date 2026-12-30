@@ -1115,7 +1115,7 @@ fn host_detail_share_only(mut s: State) -> bool {
     }
 }
 
-fn handle_library_command(mut s: State, cmd: str) -> Option<bool> needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
+fn handle_library_command(mut s: State, cmd: str) -> Option<bool> needs { std.sys.Env, std.sys.Fs } {
     if !cmd.starts_with("__lib:") {
         return .None
     }

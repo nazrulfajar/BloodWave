@@ -21,6 +21,7 @@ enum Msg {
     OpenLocal,
     PathChanged(str),
     Tick(u64),
+    SearchTick(u64),
     ArtKick,
     ArtTick,
     TrackPicked(RowTarget),

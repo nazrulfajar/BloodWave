@@ -22,6 +22,7 @@ Package {
         common: Link {
             c_sources: [
                 "native/bwaudio.c",
+                "native/bwworker.c",
                 "native/bwopus.c",
                 "native/bwaac.c",
                 "native/vendor/faad/libfaad/bits.c",

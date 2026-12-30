@@ -1013,7 +1013,7 @@ fn detail_set_play_order(mut s: State, shuffle: bool) -> bool {
     true
 }
 
-fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
     let key = match current_detail_key(s) {
         .Some(k) => k,
         .None => return false,
@@ -1022,7 +1022,7 @@ fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys
         s.status = "Tidak ada item yang dapat diputar di halaman ini."
         return false
     }
-    stop_playback(mut s)
+    stop_playback(mut s, mut cmds)
     if !detail_set_play_order(mut s, false) {
         return false
     }
@@ -1030,7 +1030,7 @@ fn detail_play_all(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys
     true
 }
 
-fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
     let key = match current_detail_key(s) {
         .Some(k) => k,
         .None => return false,
@@ -1039,7 +1039,7 @@ fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std
         s.status = "Tidak ada item yang dapat diputar di halaman ini."
         return false
     }
-    stop_playback(mut s)
+    stop_playback(mut s, mut cmds)
     if !detail_set_play_order(mut s, true) {
         return false
     }
@@ -1047,7 +1047,7 @@ fn detail_shuffle_play(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std
     true
 }
 
-fn handle_detail_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn handle_detail_command(mut s: State, cmd: str, mut cmds: ui.Cmds<Msg>) -> Option<bool> needs { std.sys.Env, std.sys.Fs, BwWork } {
     if !cmd.starts_with("__detail:") {
         return .None
     }

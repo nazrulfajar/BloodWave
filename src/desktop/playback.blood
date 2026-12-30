@@ -1,16 +1,32 @@
 namespace bloodwave
 
-fn close_device(mut s: State) needs { bloodwave.audioengine.BwAudio } {
-    s.player.playing = false
-    s.generation += 1
-    if s.handle != 0 {
-        bloodwave.audioengine.BwAudio.close(s.handle)
-        s.handle = 0
+fn request_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.tick_scheduled && s.tick_generation == s.generation {
+        return
     }
+    s.tick_scheduled = true
+    s.tick_generation = s.generation
+    cmds.after(std.time.millis(8), .Tick(s.generation))
 }
 
-fn stop_playback(mut s: State) needs { bloodwave.audioengine.BwAudio } {
-    close_device(mut s)
+fn needs_polling(s: State) -> bool {
+    s.phase != .Idle || s.audio_state == .Opening || s.audio_state == .Writing || s.live_inflight || s.live_retry_wait || s.search_inflight
+}
+
+fn close_device(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
+    s.player.playing = false
+    s.generation += 1
+    s.audio_epoch += 1
+    s.audio_state = .Closed
+    s.audio_backend = 0
+    s.audio_bitperfect = false
+    s.live_inflight = false
+    s.live_retry_wait = false
+    let _ = work_submit(WORK_CH_AUDIO, AUDIO_CLOSE, s.audio_epoch, 0, 0, 0, [])
+}
+
+fn stop_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
+    close_device(mut s, mut cmds)
     reset_loading(mut s)
     s.pcm = bloodwave.audiofile.PcmSource { data: [] }
     s.segment_start_ms = 0
@@ -18,7 +34,6 @@ fn stop_playback(mut s: State) needs { bloodwave.audioengine.BwAudio } {
 }
 
 fn reset_loading(mut s: State) {
-    // Queued ticks from a cancelled request must not advance its replacement.
     s.generation += 1
     s.phase = .Idle
     s.dl_url = ""
@@ -29,200 +44,202 @@ fn reset_loading(mut s: State) {
     s.hls_index = 0
     s.hls_endlist = false
     s.live_mode = false
+    s.live_inflight = false
+    s.live_retry_wait = false
+    s.live_wait_ticks = 0
+    s.live_fail_count = 0
+    s.retry_wait = false
+    s.retry_ticks = 0
+    s.stream_retries = 0
     s.next_seq = 0
+    s.local_open_pending = false
+    s.pending_local_path = ""
 }
 
-fn start_loading(mut s: State) -> bool needs { http.Client } {
+fn submit_webm_chunk(mut s: State) -> bool needs { BwWork } {
+    let vid = current_video_id(s)
+    if vid.is_empty() || s.dl_url.is_empty() {
+        return false
+    }
+    if s.dl_total > bloodwave.stream.MAX_STREAM_BYTES {
+        return false
+    }
+    let payload = "${vid}\n${s.dl_url}"
+    work_submit_text(WORK_CH_MEDIA, JOB_WEBM_CHUNK, s.generation, s.dl_buf.len(), s.dl_total, 0, payload)
+}
+
+fn submit_decode_buffer(mut s: State, kind: u64) -> bool needs { BwWork } {
+    if s.dl_buf.is_empty() {
+        return false
+    }
+    let ok = work_submit(WORK_CH_MEDIA, kind, s.generation, 0, 0, 0, s.dl_buf.view_of())
+    if ok {
+        s.dl_buf = []
+    }
+    ok
+}
+
+fn submit_hls_segment(mut s: State) -> bool needs { BwWork } {
+    let seg = match s.hls_segments.get_cloned(s.hls_index) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let url = bloodwave.hls.resolve_url(s.manifest_url.clone(), seg.uri)
+    if url.is_empty() {
+        return false
+    }
+    work_submit_text(WORK_CH_MEDIA, JOB_HLS_SEGMENT, s.generation, s.hls_index, 0, 0, url)
+}
+
+fn submit_live_segment(mut s: State) -> bool needs { BwWork } {
+    if s.manifest_url.is_empty() || s.live_inflight {
+        return false
+    }
+    let ok = work_submit_text(WORK_CH_MEDIA, JOB_LIVE_SEGMENT, s.generation, s.next_seq, 0, 0, s.manifest_url.clone())
+    if ok {
+        s.live_inflight = true
+        s.live_retry_wait = false
+        s.live_wait_ticks = 0
+    }
+    ok
+}
+
+fn start_loading(mut s: State) -> bool needs { BwWork } {
     let vid = current_video_id(s)
     if vid.is_empty() || current_media_source(s) == "local" {
         return false
     }
-    let info_opt = try { bloodwave.stream.resolve_audio(vid)? } catch { e => return false }
-    let info = match info_opt {
-        .Some(i) => i,
-        .None => return false,
-    }
     reset_loading(mut s)
-    if info.kind == 1 {
-        let playlist = match bloodwave.stream.fetch_hls_playlist(info.manifest_url) {
-            .Some(p) => p,
-            .None => return false,
-        }
-        s.manifest_url = info.manifest_url.clone()
-        s.live_mode = !playlist.endlist
-        s.hls_endlist = playlist.endlist
-        s.hls_segments = playlist.segments
-        s.hls_index = 0
-        s.next_seq = playlist.media_sequence
-        s.phase = .Hls
-        true
-    } else {
-        s.dl_url = info.url.clone()
-        s.dl_total = info.size
-        s.phase = .Webm
-        true
-    }
-}
-
-enum LiveResult { Ready, Waiting, Ended, Failed }
-
-fn next_live_segment(mut s: State) -> LiveResult needs { http.Client, bloodwave.stream.BwAac } {
-    let playlist = match bloodwave.stream.fetch_hls_playlist(s.manifest_url) {
-        .Some(p) => p,
-        .None => return .Failed,
-    }
-    let base = playlist.media_sequence
-    let idx = if s.next_seq >= base { s.next_seq - base } else { 0 }
-    if idx >= playlist.segments.len() {
-        return if playlist.endlist { .Ended } else { .Waiting }
-    }
-    let seg = match playlist.segments.get_cloned(idx) {
-        .Some(x) => x,
-        .None => return .Failed,
-    }
-    let url = bloodwave.hls.resolve_url(s.manifest_url, seg.uri)
-    let src = match bloodwave.stream.decode_hls_segment(url) {
-        .Some(x) => x,
-        .None => return .Failed,
-    }
-    if src.channels != s.pcm.channels || src.sample_rate != s.pcm.sample_rate || src.bits != s.pcm.bits {
-        return .Failed
-    }
-    // The previous buffer has been consumed. Keep only the current segment.
-    s.segment_start_ms = s.player.position_ms
-    s.engine_pos = 0
-    s.pcm = src
-    s.next_seq = base + idx + 1
-    s.hls_endlist = playlist.endlist && idx + 1 == playlist.segments.len()
-    s.status = "Playing"
-    .Ready
-}
-
-fn open_device(mut s: State) -> bool needs { bloodwave.audioengine.BwAudio } {
-    let h = 0u64
-    let is_float = if s.pcm.is_float { 1u64 } else { 0u64 }
-    let bit_perfect = if s.set_bitperfect { 1u64 } else { 0u64 }
-    let rc = bloodwave.audioengine.BwAudio.open(s.pcm.sample_rate, s.pcm.channels, s.pcm.bits, is_float, bit_perfect, mut h)
-    if rc != 0 {
+    if !work_submit_text(WORK_CH_MEDIA, JOB_RESOLVE, s.generation, 0, 0, 0, vid) {
+        reset_loading(mut s)
+        s.status = "Could not resolve stream for this track"
         return false
     }
-    s.handle = h
+    s.phase = .Resolving
+    s.status = "Loading stream..."
     true
 }
 
-fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
-    if open_device(mut s) {
-        s.player.playing = true
-        let _recorded = record_play_start(mut s)
-        cmds.after(std.time.millis(1), .Tick(s.generation))
-        s.status = "Playing"
+fn submit_audio_open(mut s: State) -> bool needs { BwWork } {
+    if s.pcm.sample_rate == 0 || s.pcm.channels == 0 || s.pcm.bits == 0 || s.pcm.data.is_empty() {
+        return false
+    }
+    s.audio_epoch += 1
+    let packed = pack_audio_format(s.pcm.channels, s.pcm.bits, s.pcm.is_float, s.set_bitperfect)
+    let ok = work_submit(WORK_CH_AUDIO, AUDIO_OPEN, s.audio_epoch, s.pcm.sample_rate, s.pcm.channels, packed, [])
+    if ok {
+        s.audio_state = .Opening
+        s.status = "Opening audio..."
     } else {
+        s.audio_state = .Closed
         s.status = "Audio device open failed"
+    }
+    ok
+}
+
+fn submit_audio_write(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork } {
+    let fb = pcm_frame_bytes(s.pcm)
+    let aligned_len = pcm_aligned_len(s.pcm)
+    let rate = s.pcm.sample_rate
+    if fb == 0 || rate == 0 {
+        return false
+    }
+    let start = align_down_frame(s.engine_pos, fb)
+    if start >= aligned_len {
+        return false
+    }
+    let end = next_write_end(start, s.pcm.data.len(), fb, rate)
+    if end <= start {
+        return false
+    }
+    let bytes = std.Vec.view_range(s.pcm.data, start, end)
+    if !work_submit(WORK_CH_AUDIO, AUDIO_WRITE, s.audio_epoch, start, end, 0, bytes) {
+        s.audio_state = .Closed
+        s.player.playing = false
+        s.status = "Audio write failed"
+        return false
+    }
+    s.audio_state = .Writing
+    request_tick(mut s, mut cmds)
+    true
+}
+
+fn start_playback(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
+    if s.player.current_entry().is_none() {
+        return
+    }
+    if s.audio_state != .Closed {
+        s.audio_epoch += 1
+        s.audio_state = .Closed
+        let _ = work_submit(WORK_CH_AUDIO, AUDIO_CLOSE, s.audio_epoch, 0, 0, 0, [])
+    }
+    if submit_audio_open(mut s) {
+        s.player.playing = true
+        request_tick(mut s, mut cmds)
+    } else {
+        s.player.playing = false
     }
 }
 
-fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn play_current(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
     if s.player.current_entry().is_none() {
         s.status = "End of queue"
         return
     }
     let path = current_local_path(s)
     if !path.is_empty() {
-        let source = try { bloodwave.audiofile.load_source(path.clone())? } catch { e => .None }
-        match source {
-            .Some(pcm) => {
-                s.pcm = pcm
-                s.segment_start_ms = 0
-                s.engine_pos = 0
-                let rest = s.player.position_ms
-                apply_seek_to(mut s, rest)
-                start_playback(mut s, mut cmds)
-            }
-            .None => {
-                s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
-            }
+        reset_loading(mut s)
+        s.pcm = bloodwave.audiofile.PcmSource { data: [] }
+        s.segment_start_ms = 0
+        s.engine_pos = 0
+        s.phase = .Local
+        if work_submit_text(WORK_CH_MEDIA, JOB_LOCAL_LOAD, s.generation, 0, 0, 0, path) {
+            s.status = "Loading audio..."
+            request_tick(mut s, mut cmds)
+        } else {
+            reset_loading(mut s)
+            s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
         }
     } else if start_loading(mut s) {
-        s.status = "Loading stream..."
-        cmds.after(std.time.millis(50), .Tick(s.generation))
-    } else {
-        s.status = "Could not resolve stream for this track"
+        request_tick(mut s, mut cmds)
     }
 }
 
-fn loading_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, bloodwave.audioengine.BwAudio } {
-    if s.phase == .Webm {
-        let vid = current_video_id(s)
-        let chunk = try { bloodwave.stream.fetch_stream_chunk(vid, s.dl_url.clone(), s.dl_buf.len(), s.dl_total)? } catch { e => .None }
-        match chunk {
-            .Some(fetched) => {
-                s.dl_url = fetched.url.clone()
-                for b in fetched.data {
-                    s.dl_buf.push(b)
-                }
-                if s.dl_total > s.dl_buf.len() {
-                    s.status = "Downloading stream..."
-                    cmds.after(std.time.millis(50), .Tick(s.generation))
-                } else {
-                    let pcm = bloodwave.stream.decode_webm(s.dl_buf)
-                    finish_loading(mut s, mut cmds, move pcm)
-                }
-            }
-            .None => {
-                let too_large = s.dl_total > bloodwave.stream.MAX_STREAM_BYTES
-                reset_loading(mut s)
-                s.status = if too_large { "Stream gagal: lagu terlalu besar (batas 64 MiB)" } else { "Download failed" }
-            }
-        }
-    } else if s.phase == .Hls {
-        match s.hls_segments.get_cloned(s.hls_index) {
-            .Some(seg) => {
-                let url = bloodwave.hls.resolve_url(s.manifest_url, seg.uri)
-                let chunk = try { bloodwave.stream.download(url, bloodwave.stream.MAX_SEGMENT_BYTES)? } catch { e => .None }
-                match chunk {
-                    .Some(bytes) => {
-                        if bloodwave.stream.append_segment(mut s.dl_buf, bytes) {
-                            s.hls_index += 1
-                            s.next_seq += 1
-                            s.status = "Downloading segments..."
-                            cmds.after(std.time.millis(10), .Tick(s.generation))
-                        } else {
-                            reset_loading(mut s)
-                            s.status = "Empty segment or stream too large"
-                        }
-                    }
-                    .None => {
-                        reset_loading(mut s)
-                        s.status = "Segment download failed"
-                    }
-                }
-            }
-            .None => {
-                let pcm = bloodwave.stream.decode_aac_ts(s.dl_buf)
-                finish_loading(mut s, mut cmds, move pcm)
-            }
-        }
+fn build_pcm(meta: u64, move data: Vec<u8>) -> bloodwave.audiofile.PcmSource {
+    bloodwave.audiofile.PcmSource {
+        sample_rate: unpack_rate(meta),
+        channels: unpack_channels(meta),
+        bits: unpack_bits(meta),
+        is_float: unpack_is_float(meta),
+        data: data,
     }
 }
 
-fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: Option<bloodwave.audiofile.PcmSource>) needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
-    match pcm {
-        .Some(src) => {
-            s.pcm = src
-            s.dl_buf = []
-            s.hls_segments = []
-            s.phase = .Idle
-            s.segment_start_ms = 0
-            s.engine_pos = 0
-            let rest = s.player.position_ms
-            apply_seek_to(mut s, rest)
-            start_playback(mut s, mut cmds)
-        }
-        .None => {
-            reset_loading(mut s)
-            s.status = "Decode failed"
-        }
-    }
+fn finish_loading(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: bloodwave.audiofile.PcmSource) needs { BwWork } {
+    s.pcm = pcm
+    s.dl_buf = []
+    s.hls_segments = []
+    s.manifest_url = ""
+    s.phase = .Idle
+    s.segment_start_ms = 0
+    s.engine_pos = 0
+    let rest = s.player.position_ms
+    apply_seek_to(mut s, rest)
+    start_playback(mut s, mut cmds)
+}
+
+fn finish_local_open(mut s: State, mut cmds: ui.Cmds<Msg>, move pcm: bloodwave.audiofile.PcmSource) needs { BwWork, std.sys.Env, std.sys.Fs } {
+    let path = s.pending_local_path.clone()
+    let track = local_track(path.clone(), pcm)
+    let entry = bloodwave.media.local_entry(1, "local", path.clone(), track)
+    stop_playback(mut s, mut cmds)
+    s.player = bloodwave.queue.Player.from_entries([entry])
+    s.pcm = pcm
+    s.lines = []
+    let _indexed = host_add_device_only(mut s, path.clone(), track)
+    s.status = "Local audio ready. Press Play."
+    let _saved = save_state_snapshot(s)
+    let _lib_saved = host_persist_library(mut s)
 }
 
 fn frame_count(rate: u64) -> u64 {
@@ -314,14 +331,14 @@ fn apply_seek_to(mut s: State, target_ms: u64) {
     s.player.position_ms = s.segment_start_ms + ((pos / fb) * 1000) / rate
 }
 
-fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
+fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
     if s.player.current_entry().is_none() {
         return
     }
     let target = seek_target_ms(s, forward)
     let label = if forward { "Maju 10 detik" } else { "Mundur 10 detik" }
     if s.player.playing && s.phase == .Idle {
-        close_device(mut s)
+        close_device(mut s, mut cmds)
         apply_seek_to(mut s, target)
         start_playback(mut s, mut cmds)
         if s.player.playing {
@@ -340,47 +357,357 @@ fn tick_allowed(s: State, generation: u64) -> bool {
     generation == s.generation
 }
 
-fn playback_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwAac } {
-    let fb = pcm_frame_bytes(s.pcm)
-    let aligned_len = pcm_aligned_len(s.pcm)
-    if fb == 0 || align_down_frame(s.engine_pos, fb) >= aligned_len {
-        if s.live_mode && !s.hls_endlist {
-            match next_live_segment(mut s) {
-                .Ready => cmds.after(std.time.millis(1), .Tick(s.generation)),
-                .Waiting => {
-                    s.status = "Waiting for live audio..."
-                    cmds.after(std.time.millis(2000), .Tick(s.generation))
-                }
-                .Failed => {
-                    stop_playback(mut s)
-                    s.player.position_ms = 0
-                    s.status = "Live segment failed"
-                }
-                .Ended => finish_track(mut s, mut cmds),
+fn handle_buffer_end(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs } {
+    if s.live_mode && !s.hls_endlist {
+        s.audio_state = .Open
+        if !s.live_inflight && !s.live_retry_wait {
+            if submit_live_segment(mut s) {
+                request_tick(mut s, mut cmds)
+            } else {
+                stop_playback(mut s, mut cmds)
+                s.player.position_ms = 0
+                s.status = "Live segment failed"
             }
         } else {
-            finish_track(mut s, mut cmds)
+            request_tick(mut s, mut cmds)
         }
     } else {
-        let rate = s.pcm.sample_rate
-        let start = align_down_frame(s.engine_pos, fb)
-        let end = next_write_end(start, s.pcm.data.len(), fb, rate)
-        let written = bloodwave.audioengine.BwAudio.write(s.handle, s.pcm.data.slice(start, end))
-        if written < 0 || written.to_u64() != end - start {
-            close_device(mut s)
-            s.status = "Audio write failed"
-        } else {
+        finish_track(mut s, mut cmds)
+    }
+}
+
+fn poll_audio_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs } {
+    let r = match poll_channel(WORK_CH_AUDIO) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    if r.kind == AUDIO_OPEN_OK {
+        if r.gen == s.audio_epoch && s.audio_state == .Opening {
+            s.audio_backend = r.a.to_i64()
+            s.audio_bitperfect = r.b == 1
+            s.player.playing = true
+            let _recorded = record_play_start(mut s)
+            s.status = "Playing"
+            if !submit_audio_write(mut s, mut cmds) {
+                handle_buffer_end(mut s, mut cmds)
+            }
+        }
+    } else if r.kind == AUDIO_OPEN_ERR {
+        if r.gen == s.audio_epoch && s.audio_state == .Opening {
+            s.audio_state = .Closed
+            s.player.playing = false
+            s.status = "Audio device open failed"
+        }
+    } else if r.kind == AUDIO_WRITE_OK {
+        if r.gen == s.audio_epoch && s.audio_state == .Writing {
+            let end = r.b
             s.engine_pos = end
-            if rate > 0 {
+            let fb = pcm_frame_bytes(s.pcm)
+            let rate = s.pcm.sample_rate
+            if rate > 0 && fb > 0 {
                 s.player.position_ms = s.segment_start_ms + ((end / fb) * 1000) / rate
             }
-            cmds.after(std.time.millis(250), .Tick(s.generation))
+            if end >= pcm_aligned_len(s.pcm) {
+                handle_buffer_end(mut s, mut cmds)
+            } else if !submit_audio_write(mut s, mut cmds) {
+                s.status = "Audio write failed"
+            }
+        }
+    } else if r.kind == AUDIO_WRITE_ERR {
+        if r.gen == s.audio_epoch && s.audio_state == .Writing {
+            s.audio_state = .Closed
+            s.player.playing = false
+            s.audio_epoch += 1
+            s.generation += 1
+            s.status = "Audio write failed"
+        }
+    }
+    true
+}
+
+fn handle_live_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult) needs { BwWork, std.sys.Env, std.sys.Fs } {
+    if r.kind == RES_LIVE_PCM {
+        s.live_inflight = false
+        s.live_retry_wait = false
+        s.live_fail_count = 0
+        let pcm = build_pcm(r.b, move r.data)
+        let old_rate = s.pcm.sample_rate
+        let old_ch = s.pcm.channels
+        let old_bits = s.pcm.bits
+        if s.audio_state != .Open || pcm.sample_rate != old_rate || pcm.channels != old_ch || pcm.bits != old_bits {
+            stop_playback(mut s, mut cmds)
+            s.player.position_ms = 0
+            s.status = "Live segment failed"
+            return
+        }
+        s.pcm = pcm
+        s.segment_start_ms = s.player.position_ms
+        s.engine_pos = 0
+        s.hls_endlist = unpack_extra(r.b)
+        s.next_seq = r.c
+        s.status = "Playing"
+        if !submit_audio_write(mut s, mut cmds) {
+            handle_buffer_end(mut s, mut cmds)
+        }
+    } else if r.kind == RES_LIVE_WAIT {
+        s.live_inflight = false
+        s.live_retry_wait = true
+        s.live_wait_ticks = 250
+        s.status = "Waiting for live audio..."
+        request_tick(mut s, mut cmds)
+    } else if r.kind == RES_LIVE_ENDED {
+        s.live_inflight = false
+        finish_track(mut s, mut cmds)
+    } else if r.kind == RES_LIVE_ERR {
+        s.live_inflight = false
+        if s.live_fail_count < 3 && s.player.playing {
+            s.live_fail_count += 1
+            s.live_retry_wait = true
+            s.live_wait_ticks = 250
+            s.status = "Live connection lost, retrying..."
+            request_tick(mut s, mut cmds)
+        } else {
+            stop_playback(mut s, mut cmds)
+            s.player.position_ms = 0
+            s.status = "Live segment failed"
         }
     }
 }
 
-fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, http.Client, bloodwave.audioengine.BwAudio } {
-    stop_playback(mut s)
+fn handle_media_result(mut s: State, mut cmds: ui.Cmds<Msg>, move r: WorkResult) needs { BwWork, std.sys.Env, std.sys.Fs } {
+    if r.kind == RES_LOCAL_PCM {
+        let pcm = build_pcm(r.b, move r.data)
+        if s.local_open_pending && s.phase == .Local {
+            finish_local_open(mut s, mut cmds, move pcm)
+        } else if s.phase == .Local {
+            finish_loading(mut s, mut cmds, move pcm)
+        }
+    } else if r.kind == RES_LOCAL_ERR {
+        let was_open = s.local_open_pending && s.phase == .Local
+        reset_loading(mut s)
+        if was_open {
+            s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
+        } else {
+            s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
+        }
+    } else if r.kind == RES_RESOLVE_WEBM {
+        let url = try { std.text.from_utf8(r.data)? } catch { e => "" }
+        if !url.is_empty() && s.phase == .Resolving {
+            s.dl_url = url
+            s.dl_total = r.b
+            s.phase = .Webm
+            s.status = "Downloading stream..."
+            if !submit_webm_chunk(mut s) {
+                let too_large = s.dl_total > bloodwave.stream.MAX_STREAM_BYTES
+                reset_loading(mut s)
+                s.status = if too_large { "Stream gagal: lagu terlalu besar (batas 64 MiB)" } else { "Download failed" }
+            }
+        }
+    } else if r.kind == RES_RESOLVE_HLS {
+        let payload_text = try { std.text.from_utf8(r.data)? } catch { e => "" }
+        let decoded = decode_hls_payload(payload_text)
+        match decoded {
+            .Some(h) => {
+                if s.phase == .Resolving {
+                    s.manifest_url = h.manifest_url
+                    s.live_mode = !h.playlist.endlist
+                    s.hls_endlist = h.playlist.endlist
+                    s.next_seq = h.playlist.media_sequence
+                    s.hls_segments = h.playlist.segments
+                    s.hls_index = 0
+                    s.phase = .Hls
+                    if s.hls_segments.is_empty() {
+                        reset_loading(mut s)
+                        s.status = "Decode failed"
+                    } else {
+                        s.status = "Downloading segments..."
+                        if !submit_hls_segment(mut s) {
+                            reset_loading(mut s)
+                            s.status = "Segment download failed"
+                        }
+                    }
+                }
+            }
+            .None => {
+                if s.phase == .Resolving {
+                    reset_loading(mut s)
+                    s.status = "Decode failed"
+                }
+            }
+        }
+    } else if r.kind == RES_RESOLVE_ERR {
+        if s.phase == .Resolving {
+            reset_loading(mut s)
+            s.status = "Could not resolve stream for this track"
+        }
+    } else if r.kind == RES_WEBM_CHUNK {
+        if s.phase == .Webm {
+            s.stream_retries = 0
+            let (url, body) = split_chunk_payload(r.data)
+            if !url.is_empty() {
+                s.dl_url = url
+                for b in body {
+                    s.dl_buf.push(b)
+                }
+                if s.dl_total > s.dl_buf.len() {
+                    s.status = "Downloading stream..."
+                    if !submit_webm_chunk(mut s) {
+                        let too_large = s.dl_total > bloodwave.stream.MAX_STREAM_BYTES
+                        reset_loading(mut s)
+                        s.status = if too_large { "Stream gagal: lagu terlalu besar (batas 64 MiB)" } else { "Download failed" }
+                    }
+                } else {
+                    s.status = "Decoding audio..."
+                    if !submit_decode_buffer(mut s, JOB_DECODE_WEBM) {
+                        reset_loading(mut s)
+                        s.status = "Decode failed"
+                    }
+                }
+            } else {
+                let too_large = s.dl_total > bloodwave.stream.MAX_STREAM_BYTES
+                reset_loading(mut s)
+                s.status = if too_large { "Stream gagal: lagu terlalu besar (batas 64 MiB)" } else { "Download failed" }
+            }
+        }
+    } else if r.kind == RES_WEBM_ERR {
+        if s.phase == .Webm {
+            let too_large = s.dl_total > bloodwave.stream.MAX_STREAM_BYTES
+            if too_large {
+                reset_loading(mut s)
+                s.status = "Stream gagal: lagu terlalu besar (batas 64 MiB)"
+            } else if s.stream_retries < 3 {
+                s.stream_retries += 1
+                s.retry_wait = true
+                s.retry_ticks = 125
+                s.status = "Connection lost, retrying..."
+                request_tick(mut s, mut cmds)
+            } else {
+                reset_loading(mut s)
+                s.status = "Download failed"
+            }
+        }
+    } else if r.kind == RES_DECODED_PCM {
+        let pcm = build_pcm(r.b, move r.data)
+        finish_loading(mut s, mut cmds, move pcm)
+    } else if r.kind == RES_DECODE_ERR {
+        reset_loading(mut s)
+        s.status = "Decode failed"
+    } else if r.kind == RES_HLS_SEGMENT {
+        if s.phase == .Hls {
+            let seg_index = r.a
+            if seg_index == s.hls_index && bloodwave.stream.append_segment(mut s.dl_buf, r.data) {
+                s.stream_retries = 0
+                s.hls_index += 1
+                s.next_seq += 1
+                if s.hls_index >= s.hls_segments.len() {
+                    s.status = "Decoding audio..."
+                    if !submit_decode_buffer(mut s, JOB_DECODE_AAC) {
+                        reset_loading(mut s)
+                        s.status = "Decode failed"
+                    }
+                } else {
+                    s.status = "Downloading segments..."
+                    if !submit_hls_segment(mut s) {
+                        reset_loading(mut s)
+                        s.status = "Segment download failed"
+                    }
+                }
+            } else if seg_index == s.hls_index {
+                reset_loading(mut s)
+                s.status = "Empty segment or stream too large"
+            }
+        }
+    } else if r.kind == RES_HLS_SEGMENT_ERR {
+        if s.phase == .Hls && r.a == s.hls_index {
+            if s.stream_retries < 3 {
+                s.stream_retries += 1
+                s.retry_wait = true
+                s.retry_ticks = 125
+                s.status = "Connection lost, retrying..."
+                request_tick(mut s, mut cmds)
+            } else {
+                reset_loading(mut s)
+                s.status = "Segment download failed"
+            }
+        }
+    } else if r.kind == RES_LIVE_PCM || r.kind == RES_LIVE_WAIT || r.kind == RES_LIVE_ENDED || r.kind == RES_LIVE_ERR {
+        handle_live_result(mut s, mut cmds, move r)
+    }
+}
+
+fn poll_media_result(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs } {
+    let r = match poll_channel(WORK_CH_MEDIA) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    if r.kind == RES_LIVE_PCM || r.kind == RES_LIVE_WAIT || r.kind == RES_LIVE_ENDED || r.kind == RES_LIVE_ERR {
+        if r.gen == s.generation && s.player.playing {
+            handle_live_result(mut s, mut cmds, move r)
+        }
+        return true
+    }
+    if r.gen != s.generation {
+        return true
+    }
+    handle_media_result(mut s, mut cmds, move r)
+    true
+}
+
+fn work_tick(mut s: State, mut cmds: ui.Cmds<Msg>, generation: u64) needs { BwWork, std.sys.Env, std.sys.Fs } {
+    if s.tick_generation == generation {
+        s.tick_scheduled = false
+    }
+    poll_search_result(mut s)
+    if generation == s.generation {
+        let _m = poll_media_result(mut s, mut cmds)
+        let _a = poll_audio_result(mut s, mut cmds)
+        if s.retry_wait && (s.phase == .Webm || s.phase == .Hls) {
+            if s.retry_ticks > 0 {
+                s.retry_ticks -= 1
+            } else {
+                s.retry_wait = false
+                if s.phase == .Webm {
+                    s.status = "Downloading stream..."
+                    if !submit_webm_chunk(mut s) {
+                        reset_loading(mut s)
+                        s.status = "Download failed"
+                    }
+                } else {
+                    s.status = "Downloading segments..."
+                    if !submit_hls_segment(mut s) {
+                        reset_loading(mut s)
+                        s.status = "Segment download failed"
+                    }
+                }
+            }
+        }
+        if s.live_retry_wait && !s.live_inflight && s.player.playing && s.audio_state == .Open {
+            if s.live_wait_ticks > 0 {
+                s.live_wait_ticks -= 1
+            } else {
+                s.live_retry_wait = false
+                if !submit_live_segment(mut s) {
+                    stop_playback(mut s, mut cmds)
+                    s.player.position_ms = 0
+                    s.status = "Live segment failed"
+                }
+            }
+        }
+    }
+    if needs_polling(s) {
+        request_tick(mut s, mut cmds)
+    }
+    if s.phase == .Idle && s.player.playing {
+        s.save_ticks += 1
+        if s.save_ticks >= 512 {
+            s.save_ticks = 0
+            let _saved = save_state_snapshot(s)
+        }
+    }
+}
+
+fn finish_track(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs } {
+    stop_playback(mut s, mut cmds)
     if !s.player.finish_natural() {
         s.status = "End of queue"
     } else {

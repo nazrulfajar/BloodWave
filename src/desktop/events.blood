@@ -229,25 +229,24 @@ fn apply_search_results(mut s: State, found: Vec<bloodwave.track.Track>) {
     }
 }
 
-fn load_local(mut s: State) -> bool needs { std.sys.Fs, bloodwave.audioengine.BwAudio } {
+fn load_local(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork } {
     let path = s.path.trim().clone()
-    let source = try { bloodwave.audiofile.load_source(path.clone())? } catch { e => .None }
-    match source {
-        .None => {
-            s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
-            false
-        }
-        .Some(pcm) => {
-            stop_playback(mut s)
-            let track = local_track(path.clone(), pcm)
-            let entry = bloodwave.media.local_entry(1, "local", path.clone(), track)
-            s.player = bloodwave.queue.Player.from_entries([entry])
-            s.pcm = pcm
-            s.lines = []
-            let _indexed = host_add_device_only(mut s, path.clone(), track)
-            s.status = "Local audio ready. Press Play."
-            true
-        }
+    if path.is_empty() {
+        s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
+        return false
+    }
+    stop_playback(mut s, mut cmds)
+    s.pending_local_path = path.clone()
+    s.local_open_pending = true
+    s.phase = .Local
+    if work_submit_text(WORK_CH_MEDIA, JOB_LOCAL_LOAD, s.generation, 0, 0, 0, path) {
+        s.status = "Loading audio..."
+        request_tick(mut s, mut cmds)
+        true
+    } else {
+        reset_loading(mut s)
+        s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
+        false
     }
 }
 
@@ -358,7 +357,7 @@ fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.F
     }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, http.Client, BwWork, bloodwave.audioengine.BwAudio } {
     match msg {
         .PlayPause => {
             if s.phase != .Idle {
@@ -366,10 +365,10 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.status = "Loading cancelled"
                 let _saved = save_state_snapshot(s)
             } else if s.player.playing {
-                close_device(mut s)
+                close_device(mut s, mut cmds)
                 s.status = "Paused"
                 let _saved = save_state_snapshot(s)
-            } else if s.handle == 0 {
+            } else if s.audio_state == .Closed {
                 if !s.pcm.data.is_empty() {
                     start_playback(mut s, mut cmds)
                 } else if s.player.entries.is_empty() {
@@ -381,7 +380,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .Next => {
             let was_active = s.player.playing || s.phase != .Idle
-            stop_playback(mut s)
+            stop_playback(mut s, mut cmds)
             if s.player.advance() {
                 if was_active {
                     play_current(mut s, mut cmds)
@@ -395,7 +394,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .Prev => {
             let was_active = s.player.playing || s.phase != .Idle
-            stop_playback(mut s)
+            stop_playback(mut s, mut cmds)
             if s.player.back() {
                 if was_active {
                     play_current(mut s, mut cmds)
@@ -420,17 +419,17 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .TrackPicked(row) => {
             if validate_row_target(s, row) {
                 if row.list_id == SEARCH_LIST_ID {
-                    stop_playback(mut s)
+                    stop_playback(mut s, mut cmds)
                     if pick_search_row(mut s, row) {
                         play_current(mut s, mut cmds)
                     }
                 } else if is_home_target_list(row.list_id) || row.list_id == DETAIL_ITEMS_LIST_ID || is_library_target_list(row.list_id) {
                     if pick_playable_row(mut s, row) {
-                        stop_playback(mut s)
+                        stop_playback(mut s, mut cmds)
                         play_current(mut s, mut cmds)
                     }
                 } else if is_queue_target_list(row.list_id) {
-                    stop_playback(mut s)
+                    stop_playback(mut s, mut cmds)
                     if select_queue_row(mut s, row) {
                         s.status = "Selected - press Play"
                     }
@@ -441,7 +440,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .MenuPlayNow => {
             if menu_target_valid(s) {
                 if menu_play_now(mut s) {
-                    stop_playback(mut s)
+                    stop_playback(mut s, mut cmds)
                     play_current(mut s, mut cmds)
                 }
                 let _saved = save_state_snapshot(s)
@@ -474,7 +473,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 let was_active = s.player.current_id() == entry_id
                 let was_playing = s.player.playing || s.phase != .Idle
                 if was_active {
-                    stop_playback(mut s)
+                    stop_playback(mut s, mut cmds)
                 }
                 if s.player.remove_entry(entry_id) {
                     if was_active {
@@ -508,13 +507,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .QueueUndo => {
             if s.player.undo() {
-                stop_playback(mut s)
+                stop_playback(mut s, mut cmds)
                 s.status = "Antrean dikembalikan"
                 let _saved = save_state_snapshot(s)
             }
         }
         .QueueClear => {
-            stop_playback(mut s)
+            stop_playback(mut s, mut cmds)
             s.player.clear_queue()
             s.status = "Antrean dikosongkan"
             let _saved = save_state_snapshot(s)
@@ -550,10 +549,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .OpenLocal => {
-            if load_local(mut s) {
-                let _saved = save_state_snapshot(s)
-                let _lib_saved = host_persist_library(mut s)
-            }
+            let _loaded = load_local(mut s, mut cmds)
         }
         .Search => {
             let _submitted = submit_search(mut s, mut cmds)
@@ -589,17 +585,12 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .Tick(generation) => {
-            if tick_allowed(s, generation) {
-                if s.phase != .Idle {
-                    loading_tick(mut s, mut cmds)
-                } else if s.player.playing && s.handle != 0 {
-                    playback_tick(mut s, mut cmds)
-                    s.save_ticks += 1
-                    if s.save_ticks >= 16 {
-                        s.save_ticks = 0
-                        let _saved = save_state_snapshot(s)
-                    }
-                }
+            work_tick(mut s, mut cmds, generation)
+        }
+        .SearchTick(id) => {
+            poll_search_result(mut s)
+            if s.search_inflight && id == s.search_request_id {
+                cmds.after(std.time.millis(16), .SearchTick(id))
             }
         }
         .ArtKick => {

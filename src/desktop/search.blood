@@ -222,11 +222,11 @@ fn apply_url_destination(mut s: State, media: bloodwave.media.MediaRef) -> bool 
     false
 }
 
-fn apply_media_url(mut s: State, media: bloodwave.media.MediaRef, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn apply_media_url(mut s: State, media: bloodwave.media.MediaRef, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
     s.menu_target = .None
     if media.kind == "track" {
         let track = url_destination_track(s, media.clone())
-        stop_playback(mut s)
+        stop_playback(mut s, mut cmds)
         if s.player.play_context([track], 0, "url") {
             play_current(mut s, mut cmds)
             s.search_tab = "Lagu"
@@ -264,7 +264,7 @@ fn classify_search_query(text: str) -> (str, Option<bloodwave.media.MediaRef>) {
     ("query", .None)
 }
 
-fn submit_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio } {
+fn submit_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork } {
     let text = s.query.trim().clone()
     let (kind, media_opt) = classify_search_query(text.clone())
     if kind == "empty" {
@@ -282,17 +282,52 @@ fn submit_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.E
         s.menu_target = .None
         return false
     }
-    let found: Option<Vec<bloodwave.track.Track>> = try { .Some(bloodwave.ytmusic.search(text.clone())?) } catch { e => .None }
-    match found {
-        .Some(tracks) => {
-            apply_search_results(mut s, tracks)
-            let _added = add_search_history(mut s, text)
-            s.search_suggestions = []
-            true
+    s.search_request_id += 1
+    let req = s.search_request_id
+    s.search_pending_query = text.clone()
+    s.search_inflight = true
+    s.search_status = "Mencari..."
+    s.menu_target = .None
+    if work_submit_text(WORK_CH_SEARCH, JOB_SEARCH, req, 0, 0, 0, text) {
+        cmds.after(std.time.millis(16), .SearchTick(req))
+        true
+    } else {
+        s.search_inflight = false
+        s.search_pending_query = ""
+        apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
+        false
+    }
+}
+
+fn poll_search_result(mut s: State) needs { std.sys.Env, std.sys.Fs, BwWork } {
+    if !s.search_inflight {
+        let _stale = poll_channel(WORK_CH_SEARCH)
+        return
+    }
+    let r = match poll_channel(WORK_CH_SEARCH) {
+        .Some(x) => x,
+        .None => return,
+    }
+    if r.gen != s.search_request_id || !s.search_inflight {
+        return
+    }
+    s.search_inflight = false
+    let query = s.search_pending_query.clone()
+    s.search_pending_query = ""
+    if r.kind == RES_SEARCH_OK {
+        match decode_search_payload(r.data) {
+            .Some(tracks) => {
+                apply_search_results(mut s, tracks)
+                let _added = add_search_history(mut s, query)
+                s.search_suggestions = []
+            }
+            .None => {
+                apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
+                s.search_suggestions = []
+            }
         }
-        .None => {
-            apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
-            false
-        }
+    } else if r.kind == RES_SEARCH_ERR {
+        apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
+        s.search_suggestions = []
     }
 }

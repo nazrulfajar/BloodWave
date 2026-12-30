@@ -299,26 +299,44 @@ fn art_fetch_pixels(video_id: str) -> Option<Vec<u8>> needs { http.Client } {
     .None
 }
 
-fn art_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+fn art_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
     s.art_tick_waiting = false
-    let idx = art_first_pending(s)
-    if idx != std.u64.MAX {
-        let vid = match s.art_entries.get_cloned(idx) {
-            .Some(e) => e.video_id.clone(),
-            .None => "",
-        }
-        if !vid.is_empty() {
-            match art_fetch_pixels(vid.clone()) {
-                .Some(pixels) => {
-                    s.art_uploads.push(ArtUpload { video_id: vid.clone(), width: ART_THUMB_PX.to_u64(), height: ART_THUMB_PX.to_u64(), pixels: pixels })
+    match poll_channel(WORK_CH_ART) {
+        .Some(r) => {
+            if s.art_inflight {
+                let vid = s.art_pending_video.clone()
+                s.art_inflight = false
+                s.art_pending_video = ""
+                if r.kind == RES_ART_OK && !vid.is_empty() && !r.data.is_empty() {
+                    let pixels = r.data
+                    s.art_uploads.push(ArtUpload { video_id: vid.clone(), width: ART_THUMB_PX.to_u64(), height: ART_THUMB_PX.to_u64(), pixels: move pixels })
                     art_mark(mut s, vid, 3u64, .None)
+                } else if !vid.is_empty() {
+                    art_mark(mut s, vid, 2u64, .None)
                 }
-                .None => art_mark(mut s, vid, 2u64, .None),
+            }
+        }
+        .None => {}
+    }
+    if !s.art_inflight {
+        let idx = art_first_pending(s)
+        if idx != std.u64.MAX {
+            let vid = match s.art_entries.get_cloned(idx) {
+                .Some(e) => e.video_id.clone(),
+                .None => "",
+            }
+            if !vid.is_empty() {
+                if work_submit_text(WORK_CH_ART, JOB_ART_FETCH, 0, 0, 0, 0, vid.clone()) {
+                    s.art_inflight = true
+                    s.art_pending_video = vid
+                } else {
+                    art_mark(mut s, vid, 2u64, .None)
+                }
             }
         }
     }
-    if art_has_pending(s) && !s.art_tick_waiting {
+    if (art_has_pending(s) || s.art_inflight) && !s.art_tick_waiting {
         s.art_tick_waiting = true
-        cmds.after(std.time.millis(1), .ArtTick)
+        cmds.after(std.time.millis(4), .ArtTick)
     }
 }

@@ -11,7 +11,7 @@ namespace bloodwave.audioengine
 // bitperfect=false because the OS mixer may resample.
 // The C backends live in native/bwaudio.c (one file, per-OS ifdefs).
 
-extern service BwAudio {
+shareable extern service BwAudio {
     fn open(rate: u64, channels: u64, bits: u64, is_float: u64, bit_perfect: u64, mut handle: u64) -> i64 = "bw_audio_open"
     fn write(handle: u64, data: [u8]) -> i64 = "bw_audio_write"
     fn close(handle: u64) -> i64 = "bw_audio_close"
