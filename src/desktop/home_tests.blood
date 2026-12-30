@@ -286,9 +286,10 @@ test "desktop home load more extends history and quick sections without duplicat
 
 fn desktop_home_narrow_probe(s: State, mut v: ui.View<Msg>) {
     let st = bw_styles(mut v)
-    let width = bloodwave.layout.metrics(v.width(), s.queue_open).content_width
-    v.col("content", ui.Box { w: .Fixed(width) }) { mut v =>
-        bw_desktop_home(s, mut v, st)
+    let width = v.width()
+    v.col("home", ui.Box {}) { mut v =>
+        bw_home_history(mut v, st, s, home_history_section(s), width)
+        bw_home_quick(mut v, st, s, home_quick_section(s), width)
     }
 }
 
@@ -298,16 +299,18 @@ test "desktop home keeps headings and links visible beside the queue at 768" {
     let a = htest_track("a", "A", "Artist", "Album", 1000)
     assert s.play_history.record(bloodwave.media.entry_from_track(1, "history", a.clone()))
     s.player = bloodwave.queue.Player.new([a])
-    let scene = ui.Scene.open<Msg>(512, 768.0, 1200.0)
+    // The root receives the full scene bounds. Use the remaining content area.
+    let width = bloodwave.layout.metrics(768.0, s.queue_open).content_width
+    let scene = ui.Scene.open<Msg>(512, width, 1200.0)
     let shell = ui.FakeShell {}
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desktop_home_narrow_probe)
-    let home = ui.key("content").child("home")
+    let home = ui.key("home")
     let Some(title) = scene.rect_of(home.child("listenhead").child("lt")) else { assert false; return }
     let Some(link) = scene.rect_of(home.child("listenhead").child("lqueue")) else { assert false; return }
     let Some(clear) = scene.rect_of(home.child("histactions").child("histclear")) else { assert false; return }
     let Some(quick) = scene.rect_of(home.child("quickhead").child("qt")) else { assert false; return }
     let Some(search) = scene.rect_of(home.child("quickhead").child("qsearch")) else { assert false; return }
-    assert title.w >= 160.0 && link.x + link.w <= 296.0
-    assert clear.y >= title.y + title.h && clear.x + clear.w <= 296.0
-    assert quick.w >= 160.0 && search.x + search.w <= 296.0
+    assert title.w >= 160.0 && link.x + link.w <= width
+    assert clear.y >= title.y + title.h && clear.x + clear.w <= width
+    assert quick.w >= 160.0 && search.x + search.w <= width
 }
