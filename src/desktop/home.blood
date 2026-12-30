@@ -495,6 +495,12 @@ fn bw_home_filter_row(s: State, mut v: ui.View<Msg>, st: DesignStyles, width: f3
     }
 }
 
+fn bw_history_actions(mut v: ui.View<Msg>, st: DesignStyles, paused: bool) {
+    v.button_box("histpause", if paused { "Lanjutkan riwayat" } else { "Jeda riwayat" }, .Fixed(158.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:pause"))
+    v.spacer("hgap", .Fixed(8.0), .Fixed(1.0))
+    v.button_box("histclear", "Kosongkan", .Fixed(104.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:clear"))
+}
+
 fn bw_home_history(mut v: ui.View<Msg>, st: DesignStyles, s: State, hist: bloodwave.home.HomeSection, width: f32) {
     if hist.is_empty() {
         return
@@ -505,15 +511,20 @@ fn bw_home_history(mut v: ui.View<Msg>, st: DesignStyles, s: State, hist: bloodw
     v.row("listenhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
         v.text_box("lt", hist.title.clone(), .Fill, .Fixed(30.0), section)
         v.describe_heading()
-        v.button_box("histpause", if s.play_history.paused { "Lanjutkan riwayat" } else { "Jeda riwayat" }, .Fixed(158.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:pause"))
-        v.spacer("hgap", .Fixed(8.0), .Fixed(1.0))
-        v.button_box("histclear", "Kosongkan", .Fixed(104.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__home:clear"))
-        v.spacer("hgap2", .Fixed(8.0), .Fixed(1.0))
+        if width >= 640.0 {
+            bw_history_actions(mut v, st, s.play_history.paused)
+            v.spacer("hgap2", .Fixed(8.0), .Fixed(1.0))
+        }
         bw_link_action(mut v, "lqueue", "Antrean", action_w, st, Msg.ToggleQueue)
     }
     v.spacer("histsgap", .Fill, .Fixed(2.0))
     let sub = if s.play_history.paused { "Perekaman riwayat dijeda" } else { "${hist.items.len()} lagu" }
     v.text_box("histsub", "${hist.source_text()}  ·  ${sub}", .Fill, .Fixed(18.0), st.txt_muted14)
+    if width < 640.0 {
+        v.row("histactions", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
+            bw_history_actions(mut v, st, s.play_history.paused)
+        }
+    }
     v.spacer("histgap", .Fill, .Fixed(8.0))
     let count = hist.items.len()
     let cols = cards.columns
@@ -552,9 +563,14 @@ fn bw_home_quick(mut v: ui.View<Msg>, st: DesignStyles, s: State, quick: bloodwa
     v.row("quickhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
         v.text_box("qt", quick.title.clone(), .Fill, .Fixed(30.0), section)
         v.describe_heading()
-        v.text_box("qsource", "${quick.source_text()}  ·  ${quick.filter_text()}", .Fixed(280.0), .Fixed(18.0), st.txt_muted14)
-        v.spacer("qsgap", .Fixed(10.0), .Fixed(1.0))
+        if width >= 640.0 {
+            v.text_box("qsource", "${quick.source_text()}  ·  ${quick.filter_text()}", .Fixed(280.0), .Fixed(18.0), st.txt_muted14)
+            v.spacer("qsgap", .Fixed(10.0), .Fixed(1.0))
+        }
         bw_link_action(mut v, "qsearch", "Cari lagu", action_w, st, Msg.Navigate(Page.SearchPage))
+    }
+    if width < 640.0 {
+        v.text_box("qsource", "${quick.source_text()}  ·  ${quick.filter_text()}", .Fill, .Fixed(18.0), st.txt_muted14)
     }
     v.spacer("qgaphead", .Fill, .Fixed(6.0))
     let count = quick.items.len()
