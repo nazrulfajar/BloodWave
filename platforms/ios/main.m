@@ -27,7 +27,9 @@ static NSCache<NSString *, UIImage *> *BWArtworkCache(void) {
     return cache;
 }
 
-static NSMutableDictionary<NSString *, NSMutableArray<void (^)(UIImage *)> *> *BWArtworkWaiters(void) {
+typedef void (^BWArtworkApplyBlock)(UIImage *image);
+
+static NSMutableDictionary<NSString *, NSMutableArray<BWArtworkApplyBlock> *> *BWArtworkWaiters(void) {
     static NSMutableDictionary *waiters;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ waiters = [NSMutableDictionary new]; });
@@ -105,9 +107,11 @@ static void BWArtworkTrim(void) {
 
 static void BWArtworkFinish(NSString *key, UIImage *image) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSMutableArray<void (^)(UIImage *)> *waiters = BWArtworkWaiters()[key];
+        NSMutableArray<BWArtworkApplyBlock> *waiters = BWArtworkWaiters()[key];
         [BWArtworkWaiters() removeObjectForKey:key];
-        for (void (^apply)(UIImage *) in waiters ?: @[]) apply(image ?: nil);
+        for (BWArtworkApplyBlock apply in waiters ?: @[]) {
+            apply(image);
+        }
     });
 }
 
@@ -134,7 +138,7 @@ static void BWArtworkLoad(NSString *key) {
 static void BWArtworkBind(UIView *cover, UILabel *label, id videoValue) {
     if (!cover) return;
     NSString *key = BWArtworkVideoId(videoValue);
-    cover.restorationIdentifier = key;
+    cover.layer.name = key;
     if (!key) {
         BWArtworkApply(cover, label, nil);
         return;
@@ -145,15 +149,15 @@ static void BWArtworkBind(UIView *cover, UILabel *label, id videoValue) {
         return;
     }
     BWArtworkApply(cover, label, nil);
-    void (^apply)(UIImage *) = [^(UIImage *image) {
-        if (image && [cover.restorationIdentifier isEqualToString:key]) BWArtworkApply(cover, label, image);
+    BWArtworkApplyBlock apply = [^(UIImage *image) {
+        if (image && [cover.layer.name isEqualToString:key]) BWArtworkApply(cover, label, image);
     } copy];
-    NSMutableArray<void (^)(UIImage *)> *waiters = BWArtworkWaiters()[key];
+    NSMutableArray<BWArtworkApplyBlock> *waiters = BWArtworkWaiters()[key];
     if (waiters) {
         [waiters addObject:apply];
         return;
     }
-    BWArtworkWaiters()[key] = [NSMutableArray arrayWithObject:apply];
+    [BWArtworkWaiters() setObject:[NSMutableArray arrayWithObject:apply] forKeyedSubscript:key];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ BWArtworkLoad(key); });
 }
 

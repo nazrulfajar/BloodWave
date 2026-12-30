@@ -126,6 +126,7 @@ select the branch, or `gh workflow run ci.yml --ref <branch>`.
 ## Running the CLI bits
 
     bloodwave --self-test            # queue + lyrics + duration checks, exits 0/1
+    bloodwave --artwork-check ID     # fetch + crop + resize cover thumbnail; exits 0/1
     bloodwave --search lo-fi beats   # prints "Title - Artist [video_id]" per result
     bloodwave --engine-selftest      # bit-exact decode+render proof via null sink, exits 0/1
     bloodwave --play song.wav        # play WAV/FLAC bit-perfectly; prints backend and bitperfect yes/no
