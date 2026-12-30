@@ -9,13 +9,14 @@ import org.bloodlang.ui.BloodView;
 
 /** Keep the existing controls usable until the first frame is presented. */
 public final class WaveControls extends FrameLayout {
-    static final int ACTION_PREV = 1, ACTION_BACK = 2, ACTION_TOGGLE = 3,
-            ACTION_FORWARD = 4, ACTION_NEXT = 5;
+    static final int ACTION_PREV = 1, ACTION_SHUFFLE = 2, ACTION_TOGGLE = 3,
+            ACTION_REPEAT = 4, ACTION_NEXT = 5;
     private static native boolean registerView();
     private static boolean registered;
     private final BloodView blood;
     private final View fallback;
-    private boolean playing, ready;
+    private boolean ready;
+    private int state;
 
     public WaveControls(Context context, View nativeFallback, IntConsumer actions) {
         super(context);
@@ -32,7 +33,7 @@ public final class WaveControls extends FrameLayout {
                     if (ready || !isAttachedToWindow()) return;
                     ready = true;
                     fallback.setVisibility(INVISIBLE);
-                    blood.postEvent(playing ? 1 : 0, null);
+                    blood.postEvent(state, null);
                 }
             });
             addView(blood, new LayoutParams(-1, -1));
@@ -56,10 +57,12 @@ public final class WaveControls extends FrameLayout {
 
     public boolean isReady() { return ready; }
 
-    public void setPlaying(boolean value) {
-        if (playing == value) return;
-        playing = value;
-        if (ready) blood.postEvent(playing ? 1 : 0, null);
+    // Event 265; keep the bit layout in sync with wave_sync.
+    public void setState(boolean playing, boolean shuffle, int repeat, boolean single) {
+        int value = (playing ? 1 : 0) | (shuffle ? 2 : 0) | (repeat << 2) | (single ? 16 : 0);
+        if (state == value) return;
+        state = value;
+        if (ready) blood.postEvent(state, null);
     }
 
     @Override protected void onDetachedFromWindow() {

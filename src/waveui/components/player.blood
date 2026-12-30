@@ -50,6 +50,25 @@ fn player_fill_round_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, 
     }
 }
 
+fn bw_mode_button<M>(mut v: ui.View<M>, key: str, icon: BwIcon, active: bool, one: bool, label: str, move msg: M) {
+    let ink = if active { bw_icon_red() } else { bw_muted() }
+    v.stack(key, ui.Box { w: .Fixed(BW_TOUCH), h: .Fixed(BW_TOUCH) }) { mut v =>
+        bw_icon_center(mut v, "icon", icon, BW_TOUCH, BW_TOUCH, ink)
+        if active && (icon == .Shuffle || icon == .Repeat) {
+            v.canvas_static("indicator", ui.Size { w: BW_TOUCH, h: BW_TOUCH }, |mut c| {
+                ic_circle_fill(mut c, 24.0, 41.5, 2.5, ink)
+                if one {
+                    let pen = ic_st(ink, 1.5)
+                    c.line(ui.canvas.Pt.new(22.5, 22.5), ui.canvas.Pt.new(24.5, 21.0), pen)
+                    c.line(ui.canvas.Pt.new(24.5, 21.0), ui.canvas.Pt.new(24.5, 27.0), pen)
+                }
+            })
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
 // FigCraft "Identitas lagu": 60 high. Wide (310): title 20/600 at y5 (h24),
 // detail 14/400 muted at y35 (h17). Compact (226): title 16/600 at y5 (h20),
 // detail at y35. Non-interactive.
@@ -83,7 +102,7 @@ fn bw_play_status<M>(mut v: ui.View<M>, st: DesignStyles, key: str, playing: boo
                 for i in 0..hs.len() {
                     let bh = hs[i]
                     let top = (24.0 - bh) * 0.5
-                    player_fill_round_rect(mut c, i.to_f32() * 4.0, top, 2.5, bh, 1.25, bw_red())
+                    player_fill_round_rect(mut c, i.to_f32() * 4.0, top, 2.5, bh, 1.25, bw_icon_red())
                 }
             } else {
                 player_fill_round_rect(mut c, 2.0, 5.0, 4.0, 14.0, 1.0, bw_text())
@@ -104,7 +123,7 @@ fn bw_play_status<M>(mut v: ui.View<M>, st: DesignStyles, key: str, playing: boo
 // (white when open, accent when closed), "Antrean" 16/500 white at x44 and a
 // 14x7 muted chevron (up when open, down when closed) at x120.
 fn bw_queue_toggle<M>(mut v: ui.View<M>, st: DesignStyles, key: str, open: bool, move msg: M) {
-    let icon_ink = if open { bw_text() } else { bw_accent() }
+    let icon_ink = if open { bw_text() } else { bw_icon_red() }
     let chev = if open { BwIcon.ChevronUp } else { BwIcon.ChevronDown }
     let chev_top = if open { 20.0 } else { 21.0 }
     v.stack(key, ui.Box { w: .Fixed(140.0), h: .Fixed(48.0) }) { mut v =>
@@ -140,7 +159,7 @@ fn bw_queue_toggle<M>(mut v: ui.View<M>, st: DesignStyles, key: str, open: bool,
 fn bw_lyrics_chip<M>(mut v: ui.View<M>, st: DesignStyles, key: str, active: bool, move msg: M) {
     let bg: Option<ui.Color> = if active { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.05)) } else { .None }
     let chip_st = v.style(ui.Style { bg: bg, radius: BW_R_PILL })
-    let ink = if active { bw_accent() } else { bw_text() }
+    let ink = if active { bw_icon_red() } else { bw_text() }
     let label_st = if active { st.txt_white_accent16 } else { st.txt_nav }
     v.stack(key, ui.Box { w: .Fixed(96.0), h: .Fixed(48.0), style: chip_st }) { mut v =>
         v.col("icpos", ui.Box {

@@ -297,7 +297,8 @@ static const uint64_t BWListDetail = 4;
     NSString *_detailKind;
     UIView *_tabBarView;
     CAGradientLayer *_playerGradient, *_queueGradient, *_lyricsGradient;
-    UIButton *_queueToggle, *_queueNext;
+    UIButton *_queueToggle, *_queueShuffle, *_queueRepeat, *_queuePrevious, *_queueNext;
+    UIButton *_playerPrevious, *_playerNext;
     UISlider *_queuePosition;
     UILabel *_queueElapsed, *_queueDuration;
     UIStackView *_queueSheetStack;
@@ -852,6 +853,9 @@ static const uint64_t BWListDetail = 4;
         BOOL active = i == (NSUInteger)_tabIndex;
         UIButtonConfiguration *cfg = button.configuration;
         cfg.baseForegroundColor = active ? BWHex(@"FF7184") : BWHex(@"FAF8F8");
+        cfg.imageColorTransformer = ^UIColor *(UIColor *color) {
+            return active ? BWHex(@"FF2436") : color;
+        };
         cfg.image = [self symbol:(active && i == 0) ? @"house.fill" : icons[i] pointSize:18 weight:UIImageSymbolWeightMedium];
         cfg.background.backgroundColor = active ? BWHex(@"48252E") : UIColor.clearColor;
         button.configuration = cfg;
@@ -871,7 +875,7 @@ static const uint64_t BWListDetail = 4;
         cfg.background.strokeWidth = selected ? 0 : 1;
         if (i > 0) {
             cfg.imageColorTransformer = ^UIColor *(UIColor *c) {
-                return selected ? BWHex(@"FAF8F8") : BWHex(@"FF7184");
+                return selected ? BWHex(@"FAF8F8") : BWHex(@"FF2436");
             };
         }
         button.configuration = cfg;
@@ -2119,10 +2123,10 @@ static const uint64_t BWListDetail = 4;
 }
 
 - (void)refreshShuffleButton {
-    if (!_shuffleButton) return;
-    _shuffleButton.selected = _shuffled;
-    _shuffleButton.tintColor = _shuffled ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
-    _shuffleButton.accessibilityLabel = _shuffled ? @"Acak aktif" : @"Acak mati";
+    NSString *label = _shuffled ? @"Acak aktif" : @"Acak mati";
+    [self styleMode:_shuffleButton active:_shuffled label:label];
+    [self styleMode:_queueShuffle active:_shuffled label:label];
+    [self syncTransport];
 }
 
 - (BOOL)playbackRequested {
@@ -2312,24 +2316,8 @@ static const uint64_t BWListDetail = 4;
 - (void)toggleShuffle:(UIButton *)button {
     if (_shuffled) [self restoreQueueOrder];
     else [self shuffleQueue];
-    button.selected = _shuffled;
-    button.tintColor = _shuffled ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
-    button.accessibilityLabel = _shuffled ? @"Acak aktif" : @"Acak mati";
+    [self refreshShuffleButton];
     [self refreshDerived];
-}
-
-- (void)back10 {
-    double time = CMTimeGetSeconds(_player.currentTime);
-    if (isfinite(time)) [_player seekToTime:CMTimeMakeWithSeconds(MAX(0, time - 10), 600)];
-}
-
-- (void)forward10 {
-    double time = CMTimeGetSeconds(_player.currentTime);
-    double duration = _player.currentItem ? CMTimeGetSeconds(_player.currentItem.duration) : 0;
-    if (!isfinite(time)) return;
-    double target = time + 10;
-    if (isfinite(duration) && duration > 0) target = MIN(target, duration);
-    [_player seekToTime:CMTimeMakeWithSeconds(MAX(0, target), 600)];
 }
 
 - (UITableView *)makeTable {
@@ -2369,7 +2357,7 @@ static const uint64_t BWListDetail = 4;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [row.heightAnchor constraintEqualToConstant:56].active = YES;
     UIImageView *iconView = [[UIImageView alloc] initWithImage:[self symbol:icon pointSize:20]];
-    iconView.tintColor = BWHex(@"FF7184");
+    iconView.tintColor = BWHex(@"FF2436");
     iconView.contentMode = UIViewContentModeCenter;
     iconView.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *titleLabel = [self makeLabel:title
@@ -2438,7 +2426,7 @@ static const uint64_t BWListDetail = 4;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [row.heightAnchor constraintEqualToConstant:56].active = YES;
     UIImageView *iconView = [[UIImageView alloc] initWithImage:[self symbol:icon pointSize:18]];
-    iconView.tintColor = BWHex(@"FF7184");
+    iconView.tintColor = BWHex(@"FF2436");
     iconView.contentMode = UIViewContentModeCenter;
     iconView.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *titleLabel = [self makeLabel:title
@@ -3895,6 +3883,7 @@ static const uint64_t BWListDetail = 4;
 }
 
 - (void)refreshDerived {
+    [self syncTransport];
     NSDictionary *entry = [self entryAtIndex:_index];
     NSDictionary *song = [entry[@"track"] isKindOfClass:NSDictionary.class] ? entry[@"track"] : nil;
     NSDictionary *media = [entry[@"media"] isKindOfClass:NSDictionary.class] ? entry[@"media"] : nil;
@@ -4983,6 +4972,63 @@ static const uint64_t BWListDetail = 4;
 
 #pragma mark - Build Player
 
+- (UIStackView *)transportForQueue:(BOOL)queue {
+    UIButton *shuffle = [self iconButton:@"shuffle" action:@selector(toggleShuffle:) accessibility:@"Acak mati" pointSize:19];
+    UIButton *previous = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:18];
+    UIButton *toggle = [self iconButton:@"play.fill" action:@selector(toggle) accessibility:@"Putar" pointSize:20];
+    UIButton *next = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:18];
+    UIButton *repeat = [self iconButton:@"repeat" action:@selector(repeat:) accessibility:@"Ulangi mati" pointSize:19];
+    toggle.backgroundColor = BWHex(@"DC1F3A");
+    toggle.layer.cornerRadius = 35;
+    for (UIButton *button in @[shuffle, previous, toggle, next, repeat]) {
+        CGFloat side = button == toggle ? 70 : 48;
+        [button.widthAnchor constraintEqualToConstant:side].active = YES;
+        [button.heightAnchor constraintEqualToConstant:side].active = YES;
+    }
+    for (UIButton *button in @[shuffle, repeat]) {
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(21.5, 39, 5, 5)];
+        dot.backgroundColor = BWHex(@"FF2436");
+        dot.layer.cornerRadius = 2.5;
+        dot.userInteractionEnabled = NO;
+        dot.tag = 101;
+        dot.hidden = YES;
+        [button addSubview:dot];
+        button.tintColor = BWHex(@"BDB9BC");
+    }
+    if (queue) {
+        _queueToggle = toggle;
+        _queueShuffle = shuffle;
+        _queueRepeat = repeat;
+        _queuePrevious = previous;
+        _queueNext = next;
+    } else {
+        _toggle = toggle;
+        _shuffleButton = shuffle;
+        _repeatButton = repeat;
+        _playerPrevious = previous;
+        _playerNext = next;
+    }
+    UIStackView *controls = [self horizontalStack:@[shuffle, previous, toggle, next, repeat] spacing:0];
+    controls.alignment = UIStackViewAlignmentCenter;
+    controls.distribution = UIStackViewDistributionEqualSpacing;
+    return controls;
+}
+
+- (void)syncTransport {
+    BOOL single = _songs.count == 1;
+    NSInteger repeat = [_repeatMode isEqualToString:@"one"] ? 2 : ([_repeatMode isEqualToString:@"all"] ? 1 : 0);
+    [_waveControls setShuffle:_shuffled repeat:repeat single:single];
+    // Preserve the play button's center without collapsing fixed-width stack items.
+    _playerPrevious.alpha = _playerNext.alpha = _queuePrevious.alpha = _queueNext.alpha = single ? 0 : 1;
+}
+
+- (void)styleMode:(UIButton *)button active:(BOOL)active label:(NSString *)label {
+    button.selected = active;
+    button.tintColor = active ? BWHex(@"FF2436") : BWHex(@"BDB9BC");
+    button.accessibilityLabel = label;
+    [button viewWithTag:101].hidden = !active;
+}
+
 - (UIScrollView *)buildPlayerSection:(UIView *)content {
     _playerSection = [UIScrollView new];
     _playerSection.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentAlways;
@@ -5115,37 +5161,16 @@ static const uint64_t BWListDetail = 4;
         [_durationLabel.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-27]
     ]];
 
-    UIButton *prevButton = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:20];
-    UIButton *backButton = [self iconButton:@"gobackward.10" action:@selector(back10) accessibility:@"Mundur 10 detik" pointSize:22];
-    _toggle = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_toggle setImage:[self symbol:@"play.fill" pointSize:24 weight:UIImageSymbolWeightBold] forState:UIControlStateNormal];
-    _toggle.tintColor = BWHex(@"FAF8F8");
-    _toggle.backgroundColor = BWHex(@"DC1F3A");
-    _toggle.layer.cornerRadius = 33;
-    _toggle.layer.masksToBounds = YES;
-    _toggle.accessibilityLabel = @"Putar";
-    [_toggle addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
-    _toggle.translatesAutoresizingMaskIntoConstraints = NO;
-    [_toggle.widthAnchor constraintEqualToConstant:66].active = YES;
-    [_toggle.heightAnchor constraintEqualToConstant:66].active = YES;
-    UIButton *forwardButton = [self iconButton:@"goforward.10" action:@selector(forward10) accessibility:@"Maju 10 detik" pointSize:22];
-    UIButton *nextButton = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:20];
-    [prevButton.widthAnchor constraintEqualToConstant:48].active = YES;
-    [backButton.widthAnchor constraintEqualToConstant:48].active = YES;
-    [forwardButton.widthAnchor constraintEqualToConstant:48].active = YES;
-    [nextButton.widthAnchor constraintEqualToConstant:48].active = YES;
-    UIStackView *controls = [self horizontalStack:@[prevButton, backButton, _toggle, forwardButton, nextButton] spacing:0];
-    controls.alignment = UIStackViewAlignmentCenter;
-    controls.distribution = UIStackViewDistributionEqualSpacing;
+    UIStackView *controls = [self transportForQueue:NO];
     __weak PlayerController *owner = self;
     _waveControls = [[WaveControls alloc] initWithFallback:controls action:^(NSInteger action) {
         PlayerController *player = owner;
         if (!player || player->_section != BWSectionPlayer) return;
         switch (action) {
             case 1: [player previous]; break;
-            case 2: [player back10]; break;
+            case 2: [player toggleShuffle:player->_shuffleButton]; break;
             case 3: [player toggle]; break;
-            case 4: [player forward10]; break;
+            case 4: [player repeat:player->_repeatButton]; break;
             case 5: [player next]; break;
         }
     }];
@@ -5157,25 +5182,9 @@ static const uint64_t BWListDetail = 4;
         [transport.topAnchor constraintEqualToAnchor:_elapsedLabel.bottomAnchor constant:16],
         [transport.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
         [transport.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
-        [transport.heightAnchor constraintEqualToConstant:66]
+        [transport.heightAnchor constraintEqualToConstant:70]
     ]];
     [_waveControls didMoveToParentViewController:self];
-
-    _shuffleButton = [self iconButton:@"shuffle" action:@selector(toggleShuffle:) accessibility:@"Acak mati" pointSize:21];
-    _repeatButton = [self iconButton:@"repeat" action:@selector(repeat:) accessibility:@"Ulangi mati" pointSize:21];
-    UIStackView *modes = [self horizontalStack:@[_shuffleButton, _repeatButton] spacing:12];
-    for (UIButton *button in @[_shuffleButton, _repeatButton]) {
-        button.tintColor = BWHex(@"BDB9BC");
-        button.backgroundColor = BWHex(@"302D31");
-        button.layer.cornerRadius = 24;
-        [button.widthAnchor constraintEqualToConstant:96].active = YES;
-    }
-    [_playerSection addSubview:modes];
-    [NSLayoutConstraint activateConstraints:@[
-        [modes.topAnchor constraintEqualToAnchor:transport.bottomAnchor constant:8],
-        [modes.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [modes.heightAnchor constraintEqualToConstant:48]
-    ]];
 
     UIView *nextCard = [UIView new];
     nextCard.backgroundColor = BWHex(@"222124");
@@ -5184,7 +5193,7 @@ static const uint64_t BWListDetail = 4;
     nextCard.translatesAutoresizingMaskIntoConstraints = NO;
     [_playerSection addSubview:nextCard];
     [NSLayoutConstraint activateConstraints:@[
-        [nextCard.topAnchor constraintEqualToAnchor:modes.bottomAnchor constant:12],
+        [nextCard.topAnchor constraintEqualToAnchor:transport.bottomAnchor constant:23],
         [nextCard.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
         [nextCard.leadingAnchor constraintEqualToAnchor:_playerSection.leadingAnchor constant:15],
         [nextCard.trailingAnchor constraintEqualToAnchor:_playerSection.trailingAnchor constant:-15],
@@ -5345,35 +5354,13 @@ static const uint64_t BWListDetail = 4;
         [_queueDuration.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-27]
     ]];
 
-    UIButton *prev = [self iconButton:@"backward.end.fill" action:@selector(previous) accessibility:@"Sebelumnya" pointSize:20];
-    UIButton *back = [self iconButton:@"gobackward.10" action:@selector(back10) accessibility:@"Mundur 10 detik" pointSize:22];
-    _queueToggle = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_queueToggle setImage:[self symbol:@"play.fill" pointSize:24 weight:UIImageSymbolWeightBold] forState:UIControlStateNormal];
-    _queueToggle.tintColor = BWHex(@"FAF8F8");
-    _queueToggle.backgroundColor = BWHex(@"DC1F3A");
-    _queueToggle.layer.cornerRadius = 33;
-    _queueToggle.layer.masksToBounds = YES;
-    _queueToggle.accessibilityLabel = @"Putar";
-    [_queueToggle addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
-    _queueToggle.translatesAutoresizingMaskIntoConstraints = NO;
-    [_queueToggle.widthAnchor constraintEqualToConstant:66].active = YES;
-    [_queueToggle.heightAnchor constraintEqualToConstant:66].active = YES;
-    UIButton *forward = [self iconButton:@"goforward.10" action:@selector(forward10) accessibility:@"Maju 10 detik" pointSize:22];
-    _queueNext = [self iconButton:@"forward.end.fill" action:@selector(next) accessibility:@"Berikutnya" pointSize:20];
-    [prev.widthAnchor constraintEqualToConstant:48].active = YES;
-    [back.widthAnchor constraintEqualToConstant:48].active = YES;
-    [forward.widthAnchor constraintEqualToConstant:48].active = YES;
-    [_queueNext.widthAnchor constraintEqualToConstant:48].active = YES;
-    UIStackView *controls = [self horizontalStack:@[prev, back, _queueToggle, forward, _queueNext] spacing:12];
-    controls.alignment = UIStackViewAlignmentCenter;
-    [controls setCustomSpacing:22 afterView:prev];
-    [controls setCustomSpacing:22 afterView:forward];
+    UIStackView *controls = [self transportForQueue:YES];
     [_queueSection addSubview:controls];
     [NSLayoutConstraint activateConstraints:@[
         [controls.topAnchor constraintEqualToAnchor:safe.topAnchor constant:249],
-        [controls.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:32],
-        [controls.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-32],
-        [controls.heightAnchor constraintEqualToConstant:66]
+        [controls.leadingAnchor constraintEqualToAnchor:_queueSection.leadingAnchor constant:24],
+        [controls.trailingAnchor constraintEqualToAnchor:_queueSection.trailingAnchor constant:-24],
+        [controls.heightAnchor constraintEqualToConstant:70]
     ]];
 
     UIView *sheet = [UIView new];
@@ -6934,15 +6921,15 @@ static const uint64_t BWListDetail = 4;
 }
 
 - (void)refreshRepeatButton {
-    BOOL active = ![_repeatMode isEqualToString:@"off"];
-    _repeatButton.selected = active;
-    _repeatButton.tintColor = active ? BWHex(@"FF7184") : BWHex(@"BDB9BC");
-    NSString *imageName = [_repeatMode isEqualToString:@"one"] ? @"repeat.1" : @"repeat";
-    UIImage *image = [self symbol:imageName pointSize:21];
+    BOOL one = [_repeatMode isEqualToString:@"one"];
+    BOOL active = one || [_repeatMode isEqualToString:@"all"];
+    NSString *label = one ? @"Ulangi satu aktif" : (active ? @"Ulangi semua aktif" : @"Ulangi mati");
+    UIImage *image = [self symbol:(one ? @"repeat.1" : @"repeat") pointSize:19];
     [_repeatButton setImage:image forState:UIControlStateNormal];
-    if ([_repeatMode isEqualToString:@"all"]) _repeatButton.accessibilityLabel = @"Ulangi semua aktif";
-    else if ([_repeatMode isEqualToString:@"one"]) _repeatButton.accessibilityLabel = @"Ulangi satu aktif";
-    else _repeatButton.accessibilityLabel = @"Ulangi mati";
+    [_queueRepeat setImage:image forState:UIControlStateNormal];
+    [self styleMode:_repeatButton active:active label:label];
+    [self styleMode:_queueRepeat active:active label:label];
+    [self syncTransport];
 }
 
 - (void)repeat:(UIButton *)button {

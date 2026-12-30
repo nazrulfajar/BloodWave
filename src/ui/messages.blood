@@ -38,6 +38,8 @@ enum Msg {
     SwitchSetting(u64),
     SeekBack,
     SeekFwd,
+    SeekTo(u64),
+    SetVolume(u64, bool),
     MenuPlayNow,
     MenuPlayNext,
     MenuAddQueue,

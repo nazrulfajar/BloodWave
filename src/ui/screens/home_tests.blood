@@ -42,7 +42,7 @@ test "shared home and controls declare nodes with no desktop state" {
         bw_home(mut v, st, entries, 0, "Semua", widths[i], 7, 2)
         let before_controls = v.node_count()
         assert before_controls > 0
-        bw_player_controls(mut v, st, false, false, widths[i] < 480.0)
+        bw_player_controls(mut v, st, BwTransport {}, 272.0, widths[i] < 480.0)
         assert v.node_count() > before_controls
     }
 }

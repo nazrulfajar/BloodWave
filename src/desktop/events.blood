@@ -518,12 +518,23 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.status = "Antrean dikosongkan"
             let _saved = save_state_snapshot(s)
         }
+        .SeekTo(target) => {
+            seek_to(mut s, target, bloodwave.track.fmt_ms(target), mut cmds)
+            let _saved = save_state_snapshot(s)
+        }
+        .SetVolume(value, commit) => {
+            s.player.volume = if value > 100 { 100 } else { value }
+            s.player.muted = false
+            if commit { let _saved = save_state_snapshot(s) }
+        }
         .SeekBack => {
-            seek_by(mut s, false, mut cmds)
+            let target = seek_target_ms(s, false)
+            seek_to(mut s, target, "Mundur 10 detik", mut cmds)
             let _saved = save_state_snapshot(s)
         }
         .SeekFwd => {
-            seek_by(mut s, true, mut cmds)
+            let target = seek_target_ms(s, true)
+            seek_to(mut s, target, "Maju 10 detik", mut cmds)
             let _saved = save_state_snapshot(s)
         }
         .QueryChanged(text) => {

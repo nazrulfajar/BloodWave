@@ -97,7 +97,7 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             } else {
                 v.spacer("gnow", .Fill, .Fixed(16.0))
                 v.row("nowlabelrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
-                    bw_waveform_icon(mut v, "nowwave", 18.5, 24.0, bw_red())
+                    bw_waveform_icon(mut v, "nowwave", 18.5, 24.0, bw_icon_red())
                     v.text_box("nowlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(17.0), st.txt_accent14)
                 }
                 v.spacer("gcover", .Fill, .Fixed(8.0))
@@ -132,11 +132,9 @@ fn bw_rail(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let show_back = desktop_show_back(s)
     let window_w = v.width()
-    let use_rail = window_w < 1000.0
-    let margin = if use_rail { 24.0 } else { PAGE_MARGIN }
-    let nav_w = if use_rail { 72.0 } else { SIDEBAR_WIDTH }
-    let panel_w = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
-    let row_w = window_w - nav_w - 1.0 - 2.0 * margin - panel_w
+    let metrics = bloodwave.layout.metrics(window_w, s.queue_open)
+    let margin = metrics.margin
+    let row_w = metrics.content_width
     let sw_raw = if row_w < 760.0 { row_w - 278.0 } else if s.queue_open { 462.0 } else { 471.0 }
     let sw = if sw_raw < 160.0 { 160.0 } else { sw_raw }
     v.col("header", ui.Box { h: .Fixed(88.0), gap: 0.0 }) { mut v =>
@@ -146,12 +144,19 @@ fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 bw_circle_button(mut v, "back", .ChevronLeft, false, "Kembali", st, Msg.PageBack)
                 v.spacer("bksp", .Fixed(12.0), .Fixed(1.0))
             }
-            v.text_box("pagetitle", desktop_page_title(s), .Fill, .Fixed(38.0), st.txt_page)
-            v.col("searchbox", ui.Box { w: .Fixed(sw), h: .Fixed(48.0) }) { mut v =>
-                bw_search_field(mut v, st, "headsearch", s.query.clone(), false, "Cari lagu, artis, atau album")
+            if row_w < 440.0 {
+                v.col("searchbox", ui.Box { w: .Fill, h: .Fixed(48.0) }) { mut v =>
+                    bw_search_field(mut v, st, "headsearch", s.query.clone(), false, "Cari lagu")
+                }
+                bw_icon_button(mut v, "searchbtn", "searchicon", .Search, BW_TOUCH, ui.StyleId.none(), Msg.Search, "Cari")
+            } else {
+                v.text_box("pagetitle", desktop_page_title(s), .Fill, .Fixed(38.0), st.txt_page)
+                v.col("searchbox", ui.Box { w: .Fixed(sw), h: .Fixed(48.0) }) { mut v =>
+                    bw_search_field(mut v, st, "headsearch", s.query.clone(), false, "Cari lagu, artis, atau album")
+                }
+                v.spacer("hsb", .Fixed(8.0), .Fixed(1.0))
+                bw_button(mut v, "searchbtn", "Cari", 96.0, .Primary, .None, st, Msg.Search)
             }
-            v.spacer("hsb", .Fixed(8.0), .Fixed(1.0))
-            bw_button(mut v, "searchbtn", "Cari", 96.0, .Primary, .None, st, Msg.Search)
         }
     }
 }
@@ -167,11 +172,7 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                         bw_icon(mut v, "cic", .Close, bw_muted())
                     }
                     v.on_click(Msg.ToggleQueue)
-                }
-                v.spacer("qcgap0", .Fill, .Fixed(10.0))
-                v.row("qmode", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
-                    v.button_box("qshuffle", if s.player.shuffle { "Acak: aktif" } else { "Acak" }, .Fixed(148.0), .Fixed(40.0), st.btn_ghost, Msg.ToggleShuffle)
-                    v.button_box("qrepeat", "Ulang: ${repeat_label(s.player.repeat)}", .Fixed(148.0), .Fixed(40.0), st.btn_ghost, Msg.CycleRepeat)
+                    v.describe_click_label("Tutup antrean")
                 }
                 v.spacer("qcgap1", .Fill, .Fixed(6.0))
                 v.row("qedit", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center }) { mut v =>
@@ -187,7 +188,7 @@ fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 } else {
                     v.spacer("qsgap", .Fill, .Fixed(32.0))
                     v.row("qstatus", ui.Box { h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
-                        bw_waveform_icon(mut v, "qwave", 18.5, 24.0, bw_red())
+                        bw_waveform_icon(mut v, "qwave", 18.5, 24.0, bw_icon_red())
                         v.text_box("qlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(17.0), st.txt_accent14)
                     }
                     v.spacer("qcgap", .Fill, .Fixed(16.0))
@@ -307,60 +308,69 @@ fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
-fn bw_paint_progress(mut c: ui.canvas.Ctx, fill_end: f32) {
-    let track = ui.canvas.StrokeStyle { width: 4.0, ink: bw_track(), caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(bw_track()) }
-    let fill = ui.canvas.StrokeStyle { width: 4.0, ink: bw_red(), caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(bw_red()) }
-    c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(454.0, 4.0), track)
-    if fill_end > 2.0 {
-        c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(fill_end, 4.0), fill)
-    }
-}
-
 fn bw_player_shell(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    v.col("playershell", ui.Box { h: .Fixed(94.0), pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 6.0 } }) { mut v =>
-        bw_player_bar(s, mut v, st)
-    }
-}
-
-fn bw_player_bar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    let dur = match s.player.current() {
-        .Some(tr) => tr.duration_ms,
-        .None => 0,
-    }
+    let width = v.width()
+    let compact = width < 1000.0
+    let stacked = width < 640.0
+    let edge = if compact { 12.0 } else { 24.0 }
+    let cover = if compact { 48.0 } else { 56.0 }
+    let volume_w = if compact { 128.0 } else { 160.0 }
+    let controls_w = if compact { 248.0 } else { 272.0 }
+    let right_w = edge + volume_w + BW_TOUCH + 4.0
+    let time_w: f32 = if width >= 1080.0 { 114.0 } else if compact && width >= 768.0 { 84.0 } else { 0.0 }
+    let center = if compact { width * 0.5 - 24.0 } else { width * 0.5 }
+    let left_w = if stacked { width - right_w } else { center - controls_w * 0.5 }
+    let dur = current_duration_ms(s)
     let pos = s.player.position_ms
     let ratio = if dur > 0 { pos.to_f32() / dur.to_f32() } else { 0.0 }
-    let clamped = if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio }
-    let fill_end = 2.0 + 452.0 * clamped
-    let source = if current_media_source(s) == "youtube_music" && !bw_cur_artist(s).is_empty() { "  ·  YouTube Music" } else { "" }
-    let ptitle = if bw_cur_title(s).is_empty() { "Belum ada lagu" } else { bw_cur_title(s) }
-    let cartist = if bw_cur_artist(s).is_empty() { "Pilih lagu untuk mulai" } else { "${bw_cur_artist(s)}${source}" }
-    let lyrics_on = s.page == Page.Lyrics
-    v.col("player", ui.Box { h: .Fill, style: st.player_bg, gap: 0.0 }) { mut v =>
-        v.spacer("ptop", .Fill, .Fixed(7.0))
-        v.row("prow", ui.Box { h: .Fixed(48.0), gap: 0.0, align: .Start }) { mut v =>
-            v.col("pnow", ui.Box { w: .Fixed(310.0), h: .Fixed(70.0), gap: 6.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.text_box("ptitle", ptitle, .Fill, .Fixed(24.0), st.txt_bar_title)
-                v.text_box("partist", cartist, .Fill, .Fixed(17.0), st.txt_muted14)
-            }
-            v.spacer("pg1", .Fixed(226.0), .Fixed(1.0))
-            bw_player_controls(mut v, st, s.player.playing, s.phase != .Idle, false)
-            v.spacer("pg2", .Fixed(278.0), .Fixed(1.0))
-            v.col("rightwrap", ui.Box { w: .Fixed(258.0), h: .Fixed(70.0), gap: 0.0, pad: ui.Insets { left: 0.0, top: 13.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.row("pright", ui.Box { h: .Fixed(48.0), gap: 22.0, align: .Center }) { mut v =>
-                    bw_lyrics_chip(mut v, st, "lyricsbtn", lyrics_on, Msg.ToggleLyrics)
-                    bw_queue_toggle(mut v, st, "queuebtn", s.queue_open, Msg.ToggleQueue)
-                }
-            }
+    let title = bw_cur_title(s)
+    let artist = bw_cur_artist(s)
+    let source = if current_media_source(s) == "youtube_music" { "YouTube Music" } else { "File audio" }
+    let detail = if title.is_empty() { "Pilih lagu untuk mulai" } else if artist.is_empty() { source } else { "${artist}  ·  ${source}" }
+    let controls = BwTransport {
+        playing: s.player.playing, loading: s.phase != .Idle, shuffle: s.player.shuffle,
+        single: s.player.entries.len() == 1,
+        repeat: match s.player.repeat { .Off => .Off, .All => .All, .One => .One },
+    }
+    v.col("playershell", ui.Box { h: .Fixed(if stacked { 138.0 } else { 94.0 }), style: st.player_bg }) { mut v =>
+        // Changing songs cancels a pending drag on the previous timeline.
+        v.row_ix(s.player.current_id(), ui.Box { w: .Fill, h: .Fixed(12.0) }) { mut v =>
+            bw_seek_bar(mut v, width, ratio, dur)
         }
-        v.spacer("pgap", .Fill, .Fixed(6.0))
-        v.row("progressrow", ui.Box { h: .Fixed(16.0), gap: 0.0, align: .Center }) { mut v =>
-            v.spacer("prl", .Fill, .Fill)
-            v.text_box("pos", bloodwave.track.fmt_ms(pos), .Fixed(40.0), .Fixed(16.0), st.txt_time_r)
-            v.spacer("prg1", .Fixed(12.0), .Fixed(1.0))
-            v.canvas("progress", ui.Size { w: 456.0, h: 8.0 }, |mut c, _| { bw_paint_progress(mut c, fill_end) })
-            v.spacer("prg2", .Fixed(12.0), .Fixed(1.0))
-            v.text_box("dur", bloodwave.track.fmt_duration_ms(dur), .Fixed(40.0), .Fixed(16.0), st.txt_time_l)
-            v.spacer("prr", .Fill, .Fill)
+        v.row("prow", ui.Box { w: .Fill, h: .Fixed(72.0), align: .Center }) { mut v =>
+            let gap = if compact { 10.0 } else { 16.0 }
+            v.row("pnow", ui.Box { w: .Fixed(left_w), h: .Fixed(60.0), gap, align: .Center, pad: ui.Insets { left: edge } }) { mut v =>
+                if !title.is_empty() {
+                    bw_cover_art(mut v, "cover", title.clone(), current_artwork_id(s), cover, 24.0, st.cover_sm, st.letter_sm)
+                }
+                let inset = if title.is_empty() { edge } else { edge + cover + gap }
+                bw_now_playing_identity(mut v, st, "identity", if title.is_empty() { "Belum ada lagu" } else { title.clone() }, detail, left_w - inset - 10.0, compact)
+            }
+            if !title.is_empty() {
+                v.on_click(Msg.ToggleLyrics)
+                v.describe_click_label("Lirik")
+            }
+            if !stacked {
+                bw_player_controls(mut v, st, controls, controls_w, false)
+                v.spacer("space", .Fill, .Fixed(1.0))
+            }
+            if time_w > 0.0 {
+                let time = if dur > 0 { "${bloodwave.track.fmt_ms(pos)} / ${bloodwave.track.fmt_duration_ms(dur)}" } else { bloodwave.track.fmt_ms(pos) }
+                v.text_box("time", time, .Fixed(time_w), .Fixed(20.0), st.txt_time_l)
+            }
+            if !compact {
+                bw_mode_button(mut v, "lyrics", .Lyrics, s.page == .Lyrics, false, "Lirik", Msg.ToggleLyrics)
+                v.spacer("lyricsgap", .Fixed(4.0), .Fixed(1.0))
+            }
+            bw_mode_button(mut v, "queue", .Queue, s.queue_open, false, "Antrean", Msg.ToggleQueue)
+            v.spacer("volgap", .Fixed(4.0), .Fixed(1.0))
+            bw_volume(mut v, volume_w, s.player.volume, s.player.muted)
+            v.spacer("edge", .Fixed(edge), .Fixed(1.0))
+        }
+        if stacked {
+            v.row("lower", ui.Box { w: .Fill, h: .Fixed(48.0), justify: .Center }) { mut v =>
+                bw_player_controls(mut v, st, controls, controls_w, false)
+            }
         }
     }
 }

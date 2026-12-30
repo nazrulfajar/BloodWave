@@ -3,8 +3,7 @@
 /// `WavePlayer`/`wave_draw`/`wave_on`; never compiled from this directory.
 /// ABI: BloodApp.h -- `[u8]`/`mut [u8]` lower to (ptr, size_t), bool to 0/1.
 /// Return flags reuse the editor-budget bits (no keyboard here): bits 16..=23 carry
-/// `player.action` (1..=5), the host sets bit 24 after presentation. Kind 265 with a=0/1 is
-/// the native player's authoritative playing state (sent by the host's playback sync).
+/// `player.action` (1..=5), the host sets bit 24 after presentation. Kind 265 carries the host state (see wave_sync).
 namespace bloodwave
 
 /// One retained BloodSurface: the iOS surface plus the player model it draws/routes.
@@ -30,8 +29,8 @@ pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns
     let _ = text
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     match std.hot.try_with_box_mut<Host, u32>(handle, |mut h: Host| -> u32 {
-        if kind == 265u32 && (a == 0i32 || a == 1i32) {
-            h.player.playing = a == 1i32
+        if kind == 265u32 {
+            wave_sync(mut h.player, a)
             h.surface.window.invalidate()
         } else {
             let pref = if reduce_motion { ui.MotionPref.Reduced } else { ui.MotionPref.Full }

@@ -6,6 +6,7 @@
 @implementation WaveControls {
     BloodSurface *_surface;
     UIView *_fallback;
+    int32_t _modes;
     void (^_action)(NSInteger);
 }
 
@@ -51,20 +52,28 @@
         _surface.userInteractionEnabled = YES;
         _surface.accessibilityElementsHidden = NO;
         _fallback.hidden = YES;
-        [self sendPlaying];
+        [self sendState];
     }
     NSInteger action = (flags >> 16) & 0xff;
     if (_ready && action >= 1 && action <= 5 && _action) _action(action);
 }
 
-- (void)sendPlaying {
-    if (_ready) [_surface send:265 mods:0 a:_playing ? 1 : 0 b:0 text:nil];
+- (void)sendState {
+    if (_ready) [_surface send:265 mods:0 a:(_modes | (_playing ? 1 : 0)) b:0 text:nil];
+}
+
+// Event 265; keep the bit layout in sync with wave_sync.
+- (void)setShuffle:(BOOL)shuffle repeat:(NSInteger)repeat single:(BOOL)single {
+    int32_t modes = (shuffle ? 2 : 0) | ((int32_t)repeat << 2) | (single ? 16 : 0);
+    if (_modes == modes) return;
+    _modes = modes;
+    [self sendState];
 }
 
 - (void)setPlaying:(BOOL)playing {
     if (_playing == playing) return;
     _playing = playing;
-    [self sendPlaying];
+    [self sendState];
 }
 
 @end

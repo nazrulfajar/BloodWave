@@ -79,7 +79,7 @@ fn bw_track_row_art(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: b
                 v.spacer("cgap", .Fixed(12.0), .Fixed(1.0))
                 bw_track_meta(mut v, 4.0, 21.0, 17.0, "artist", title_st, st.txt_muted14, tr.title, tr.artist)
                 if current {
-                    bw_waveform_icon(mut v, "wave", 18.5, 18.0, bw_red())
+                    bw_waveform_icon(mut v, "wave", 18.5, 18.0, bw_icon_red())
                     if !menu {
                         v.spacer("pgap", .Fixed(8.0), .Fixed(1.0))
                         v.text_box("playing", "Diputar", .Fixed(64.0), .Fixed(18.0), st.txt_accent14)
@@ -138,7 +138,7 @@ fn bw_queue_row_art(mut v: ui.View<Msg>, st: DesignStyles, row: RowTarget, tr: b
 
 fn bw_music_list_controls<M>(mut v: ui.View<M>, st: DesignStyles, wide: bool, active: bool, duration: str, dur_st: ui.StyleId) {
     if active {
-        bw_waveform_icon(mut v, "wave", 18.5, 18.0, bw_red())
+        bw_waveform_icon(mut v, "wave", 18.5, 18.0, bw_icon_red())
         if wide {
             v.spacer("wgap", .Fixed(12.0), .Fixed(1.0))
             v.text_box("playing", "Diputar", .Fixed(48.0), .Fixed(17.0), st.txt_accent14)

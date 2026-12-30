@@ -1798,7 +1798,7 @@ fn bw_library_destinations(s: State, mut v: ui.View<Msg>, st: DesignStyles, widt
         bw_library_destination(mut v, "row-artist", "Artis Diikuti", "${s.library.followed_artists.len()} artis", .Artist, width, 64.0, true, st, Msg.Navigate(Page.Artist))
         bw_library_destination(mut v, "row-album", "Album Tersimpan", "${s.library.saved_albums.len()} album", .Album, width, 64.0, true, st, Msg.Navigate(Page.Album))
         bw_library_destination(mut v, "row-playlist", "Playlist", "${s.library.playlists.len()} playlist", .Playlist, width, 64.0, true, st, Msg.Navigate(Page.Playlist))
-        bw_library_destination(mut v, "row-local", "Lagu di Perangkat", "${s.library.device_files.len()} file", .Device, width, 64.0, false, st, Msg.Navigate(Page.LocalSongs))
+        bw_library_destination(mut v, "row-local", "Lagu di Perangkat", "${s.library.device_files.len()} file", .File, width, 64.0, false, st, Msg.Navigate(Page.LocalSongs))
     }
 }
 

@@ -26,6 +26,9 @@ test "tablet rail and mobile tab metrics keep margins and touch layout" {
     assert rail.content_width == 648.0
     assert rail.quick_columns == 2
 
+    let rail_queue = metrics(768.0, true)
+    assert rail_queue.content_width == 296.0 && rail_queue.quick_columns == 1
+
     let phone = metrics(412.0, false)
     assert phone.mode == .BottomTabs
     assert phone.nav_width == 0.0 && phone.margin == 20.0

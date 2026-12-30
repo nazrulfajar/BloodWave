@@ -1,0 +1,48 @@
+namespace bloodwave
+
+test "figcraft icons expose vector bounds without stroke padding" {
+    assert bw_icon_w(BwIcon.Search) == 18.1 && bw_icon_h(BwIcon.Search) == 17.9
+    assert bw_icon_w(BwIcon.Home) == 18.0 && bw_icon_h(BwIcon.Home) == 18.5
+    assert bw_icon_w(BwIcon.HomeOff) == 18.0 && bw_icon_h(BwIcon.HomeOff) == 18.5
+    assert bw_icon_w(BwIcon.Sunset) == 20.0 && bw_icon_h(BwIcon.Sunset) == 17.0
+    assert bw_icon_w(BwIcon.Headphones) == 18.0 && bw_icon_h(BwIcon.Headphones) == 18.0
+    assert bw_icon_w(BwIcon.Moon) == 16.939 && bw_icon_h(BwIcon.Moon) == 17.762
+    assert bw_icon_w(BwIcon.Mic) == 14.0 && bw_icon_h(BwIcon.Mic) == 19.0
+    assert bw_icon_w(BwIcon.File) == 20.0 && bw_icon_h(BwIcon.File) == 16.0
+    assert bw_icon_w(BwIcon.ChevronSmall) == 5.0 && bw_icon_h(BwIcon.ChevronSmall) == 10.0
+    assert bw_icon_w(BwIcon.Heart) == 20.0 && bw_icon_h(BwIcon.Heart) == 17.75
+    assert bw_icon_w(BwIcon.Device) == 14.0 && bw_icon_h(BwIcon.Device) == 20.0
+    assert bw_icon_w(BwIcon.Shuffle) == 18.0 && bw_icon_h(BwIcon.Shuffle) == 18.0
+    assert bw_icon_w(BwIcon.Repeat) == 18.0 && bw_icon_h(BwIcon.Repeat) == 18.0
+    assert bw_icon_w(BwIcon.Speaker) == 11.0
+    assert bw_icon_w(BwIcon.SoundWaves) == 5.925
+    assert bw_icon_w(BwIcon.Note) == 18.0 && bw_icon_h(BwIcon.Note) == 20.0
+    assert bw_icon_w(BwIcon.Fade) == 18.0 && bw_icon_h(BwIcon.Fade) == 10.0
+    assert bw_icon_w(BwIcon.Theme) == 17.768 && bw_icon_h(BwIcon.Theme) == 17.971
+    assert bw_icon_w(BwIcon.Text) == 17.0 && bw_icon_h(BwIcon.Text) == 13.0
+    assert bw_icon_w(BwIcon.Wifi) == 16.0 && bw_icon_h(BwIcon.Wifi) == 9.0
+    assert bw_icon_w(BwIcon.Settings) == 18.8 && bw_icon_h(BwIcon.Settings) == 20.4
+    assert bw_icon_w(BwIcon.Artist) == 16.0 && bw_icon_h(BwIcon.Artist) == 18.0
+    assert bw_icon_w(BwIcon.Album) == 20.0 && bw_icon_h(BwIcon.Album) == 20.0
+    assert bw_icon_w(BwIcon.Chart) == 18.0 && bw_icon_h(BwIcon.Chart) == 16.0
+}
+
+test "every waveui icon paints into a static canvas" {
+    let all: Vec<BwIcon> = [
+        .Search, .Home, .HomeOff, .Library, .Queue, .Sunset, .Headphones, .Moon, .Mic,
+        .Prev, .Next, .Play, .Pause, .Stop, .Rewind, .Forward, .Lyrics, .ChevronUp,
+        .ChevronDown, .ChevronLeft, .ChevronRight, .ChevronSmall, .Close, .Dots, .Heart,
+        .Device, .File, .Playlist, .Recent, .Settings, .Artist, .Album, .Podcast, .Chart,
+        .Shuffle, .Repeat, .Speaker, .SoundWaves, .Note, .Fade, .Theme, .Text, .Wifi,
+    ]
+    let v = ui.View.new<Msg>(808u64, 480.0, 320.0)
+    let st = bw_styles(mut v)
+    let before = v.node_count()
+    for i in 0..all.len() {
+        let kind = all[i]
+        assert bw_icon_w(kind) > 0.0 && bw_icon_h(kind) > 0.0
+        bw_icon(mut v, "icon${i}", kind, bw_text())
+    }
+    assert v.node_count() >= before + all.len()
+    assert st.panel != ui.StyleId.none()
+}

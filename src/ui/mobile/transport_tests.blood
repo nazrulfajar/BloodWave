@@ -3,20 +3,40 @@ namespace bloodwave
 test "mobile transport maps visible actions and keeps playback host owned" {
     let widths: Vec<f32> = [288.0, 304.0, 412.0]
     for i in 0..widths.len() {
-        let player = WavePlayer { playing: true }
+        let player = WavePlayer { controls: BwTransport { playing: true } }
         let scene = ui.Scene.open<Msg>(256, widths[i], 70.0)
         let shell = ui.FakeShell {}
         let _ = scene.step_with(player, mut shell, ui.OutlineText {}, wave_draw)
-        let controls = ui.key("transport").child("buttons").child("controls")
+        let controls = ui.key("transport").child("controls")
+        let .Some(shuffle) = scene.rect_of(controls.child("shuffle")) else { assert false; return }
+        let .Some(prev) = scene.rect_of(controls.child("prev")) else { assert false; return }
+        let .Some(play) = scene.rect_of(controls.child("play")) else { assert false; return }
+        let .Some(next) = scene.rect_of(controls.child("next")) else { assert false; return }
+        let .Some(repeat) = scene.rect_of(controls.child("repeat")) else { assert false; return }
+        assert shuffle.x + shuffle.w <= prev.x && prev.x + prev.w <= play.x
+        assert play.w == 70.0 && play.x + play.w <= next.x
+        assert next.x + next.w <= repeat.x && repeat.x + repeat.w <= widths[i] + 0.01
         scene.input_with(mut player, .Activate { id: controls.child("prev") }, wave_draw, wave_on)
         assert player.action == 1u32
-        scene.input_with(mut player, .Activate { id: controls.child("back10") }, wave_draw, wave_on)
-        assert player.action == (if i == 0 { 1u32 } else { 2u32 })
+        scene.input_with(mut player, .Activate { id: controls.child("shuffle") }, wave_draw, wave_on)
+        assert player.action == 2u32
         scene.input_with(mut player, .Activate { id: controls.child("play") }, wave_draw, wave_on)
-        assert player.action == 3u32 && player.playing
-        scene.input_with(mut player, .Activate { id: controls.child("fwd10") }, wave_draw, wave_on)
-        assert player.action == (if i == 0 { 3u32 } else { 4u32 })
+        assert player.action == 3u32 && player.controls.playing
+        scene.input_with(mut player, .Activate { id: controls.child("repeat") }, wave_draw, wave_on)
+        assert player.action == 4u32
         scene.input_with(mut player, .Activate { id: controls.child("next") }, wave_draw, wave_on)
         assert player.action == 5u32
     }
+}
+
+test "mobile transport receives the host modes without changing queue state" {
+    let s = WavePlayer {}
+    wave_sync(mut s, 7i32)
+    assert s.controls.playing && s.controls.shuffle && s.controls.repeat == .All && !s.controls.single
+    wave_sync(mut s, 24i32)
+    assert !s.controls.playing && !s.controls.shuffle && s.controls.repeat == .One && s.controls.single
+    wave_sync(mut s, 12i32)
+    assert s.controls.repeat == .One
+    wave_sync(mut s, 0i32)
+    assert s.controls.repeat == .Off && !s.controls.single
 }

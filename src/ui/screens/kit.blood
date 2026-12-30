@@ -73,12 +73,12 @@ fn bw_kit_mobile_actions(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
         }
         if width >= 320.0 {
             v.row("act-buttons-icon", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
-                bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.Playlist), st, Msg.OpenLocal)
-                bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Queue), st, Msg.ToggleShuffle)
+                bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
+                bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
             }
         } else {
-            bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.Playlist), st, Msg.OpenLocal)
-            bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Queue), st, Msg.ToggleShuffle)
+            bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
+            bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
         }
         v.row("act-play", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
             bw_play_button(mut v, "kit-play-70", 70.0, true, false, "Jeda", st, Msg.PlayPause)
@@ -101,8 +101,8 @@ fn bw_kit_desktop_actions(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
             bw_button(mut v, "kit-btn-secondary", "Coba lagi", 130.0, .Secondary, .None, st, Msg.OpenLocal)
         }
         v.row("act-buttons-icon", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
-            bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.Playlist), st, Msg.OpenLocal)
-            bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Queue), st, Msg.ToggleShuffle)
+            bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
+            bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
         }
         v.row("act-play", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
             bw_play_button(mut v, "kit-play-70", 70.0, true, false, "Jeda", st, Msg.PlayPause)
@@ -130,7 +130,7 @@ fn bw_kit_desktop_actions(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
         }
         v.row("act-music", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
             bw_music_action(mut v, "kit-music-primary", "Putar", .Play, 140.0, true, st, Msg.PlayPause)
-            bw_music_action(mut v, "kit-music-secondary", "Acak", .Playlist, 180.0, false, st, Msg.ToggleShuffle)
+            bw_music_action(mut v, "kit-music-secondary", "Acak", .Shuffle, 180.0, false, st, Msg.ToggleShuffle)
         }
         if width >= 516.0 {
             v.row("act-collection", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
@@ -170,7 +170,7 @@ fn bw_kit_mobile_inputs(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
             bw_switch_row(mut v, st, "kit-switch-row-on", "Transisi lagu", true, Msg.SwitchSetting(2))
             bw_switch_row(mut v, st, "kit-switch-row-off", "Bit perfect", false, Msg.SwitchSetting(3))
             bw_preference_row(mut v, "kit-pref-detail", "Kualitas audio", .Headphones, width, "Tinggi", false, false, st, Msg.SwitchSetting(4))
-            bw_preference_row(mut v, "kit-pref-switch", "Lirik besar", .Lyrics, width, "", true, true, st, Msg.SwitchSetting(5))
+            bw_preference_row(mut v, "kit-pref-switch", "Lirik besar", .Text, width, "", true, true, st, Msg.SwitchSetting(5))
         }
     }
 }
@@ -204,7 +204,7 @@ fn bw_kit_desktop_inputs(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
             bw_switch_row(mut v, st, "kit-switch-row-on", "Transisi lagu", true, Msg.SwitchSetting(2))
             bw_switch_row(mut v, st, "kit-switch-row-off", "Bit perfect", false, Msg.SwitchSetting(3))
             bw_preference_row(mut v, "kit-pref-detail", "Kualitas audio", .Headphones, pref_w, "Tinggi", false, false, st, Msg.SwitchSetting(4))
-            bw_preference_row(mut v, "kit-pref-switch", "Lirik besar", .Lyrics, pref_w, "", true, true, st, Msg.SwitchSetting(5))
+            bw_preference_row(mut v, "kit-pref-switch", "Lirik besar", .Text, pref_w, "", true, true, st, Msg.SwitchSetting(5))
         }
     }
 }
@@ -323,6 +323,7 @@ fn bw_kit_player_parts(mut v: ui.View<Msg>, st: DesignStyles, width: f32, compac
 fn bw_kit_mobile_player(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
     v.col("sec-player", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
         bw_kit_player_parts(mut v, st, width, true)
+        bw_player_controls(mut v, st, BwTransport { playing: true, repeat: .One }, if width > 340.0 { 340.0 } else { width }, true)
         let mini_w = if width >= 296.0 { 296.0 } else { width }
         bw_mini_player(mut v, st, "kit-mini-296", mini_w, "Gelombang Tenang", "Laut Dalam", 0.35, true, Msg.Navigate(Page.Lyrics), Msg.Prev, Msg.PlayPause, Msg.Next)
         if width >= 380.0 {
@@ -335,7 +336,9 @@ fn bw_kit_desktop_player(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
     v.col("sec-player", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
         bw_kit_player_parts(mut v, st, width, false)
         bw_mini_player(mut v, st, "kit-mini-380", 380.0, "Gelombang Tenang", "Laut Dalam", 0.42, true, Msg.Navigate(Page.Lyrics), Msg.Prev, Msg.PlayPause, Msg.Next)
-        bw_player_controls(mut v, st, true, false, false)
+        bw_player_controls(mut v, st, BwTransport { playing: true, shuffle: true }, 272.0, false)
+        bw_seek_bar(mut v, width, 0.31, 222000)
+        bw_volume(mut v, 160.0, 80, false)
     }
 }
 
@@ -395,10 +398,10 @@ fn bw_kit_desktop_mood(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
 }
 
 fn bw_kit_swatches(mut v: ui.View<Msg>, st: DesignStyles, width: f32, count: u64) {
-    let names: Vec<str> = ["Merah", "Aksen", "Kanvas", "Permukaan", "Kontrol", "Teks"]
-    let values: Vec<str> = ["#DC1F3A", "#FF7184", "#0E0E0E", "#222124", "#302D31", "#FAF8F8"]
-    let colors: Vec<ui.Color> = [bw_red(), bw_accent(), bw_canvas(), bw_surface(), bw_control(), bw_text()]
-    let widths: Vec<f32> = [166.0, 166.0, 166.0, 166.0, 166.0, 166.0]
+    let names: Vec<str> = ["Merah", "Merah ikon", "Aksen", "Kanvas", "Permukaan", "Kontrol", "Teks"]
+    let values: Vec<str> = ["#DC1F3A", "#FF2436", "#FF7184", "#0E0E0E", "#222124", "#302D31", "#FAF8F8"]
+    let colors: Vec<ui.Color> = [bw_red(), bw_icon_red(), bw_accent(), bw_canvas(), bw_surface(), bw_control(), bw_text()]
+    let widths: Vec<f32> = [166.0, 166.0, 166.0, 166.0, 166.0, 166.0, 166.0]
     let start = 0u64
     while start < count {
         let stop = bloodwave.layout.row_end(widths, start, width, 12.0)
@@ -424,7 +427,7 @@ fn bw_kit_mobile_decor(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
         bw_recap_cover(mut v, st, "kit-recap-cover", recap_w, recap_h)
         let ill_w = if width >= 412.0 { 412.0 } else { width }
         bw_recap_illustration(mut v, st, "kit-recap-ill", ill_w)
-        bw_kit_swatches(mut v, st, width, 1u64)
+        bw_kit_swatches(mut v, st, width, 2u64)
         bw_message_state(mut v, st, "kit-message-state", "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.", "Coba lagi", true, width, Msg.Search)
     }
 }
@@ -445,7 +448,7 @@ fn bw_kit_desktop_decor(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
         let ill_w = if width >= 572.0 { 572.0 } else { width }
         bw_recap_illustration(mut v, st, "kit-recap-ill", ill_w)
         v.col("decor-swatches", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
-            bw_kit_swatches(mut v, st, width, 6u64)
+            bw_kit_swatches(mut v, st, width, 7u64)
         }
         let msg_w = if width >= 420.0 { 420.0 } else { width }
         bw_message_state(mut v, st, "kit-message-state", "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.", "Coba lagi", true, msg_w, Msg.Search)

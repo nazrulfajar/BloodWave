@@ -47,7 +47,7 @@ fn bw_filter_chip<M>(mut v: ui.View<M>, key: str, label: str, width: f32, select
             v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(BW_CHIP_H), align: .Center }) { mut v =>
                 v.row("pill", ui.Box { w: .Fill, h: .Fixed(BW_CHIP_PILL_H), style: chip_st, gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
                     v.col("icbox", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
-                        let ink = if selected { bw_text() } else { bw_accent() }
+                        let ink = if selected { bw_text() } else { bw_icon_red() }
                         match ic {
                             .Sunset => bw_icon_sized(mut v, "ic", ic, 20.0, 17.0, ink)
                             .Headphones => bw_icon_sized(mut v, "ic", ic, 18.0, 18.0, ink)
@@ -134,7 +134,7 @@ fn bw_preference_row<M>(mut v: ui.View<M>, key: str, label: str, icon: BwIcon, w
     let detail_st = v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM), text_align: .Some(.Right), text_trim: ui.TextTrim.Cap })
     let group = v.open_stack(key, ui.Box { w: .Fixed(width), h: .Fixed(BW_ROW_QUICK_H) })
     v.row("content", ui.Box { w: .Fill, h: .Fixed(BW_ROW_QUICK_H), gap: 12.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: if with_switch { 0.0 } else { 22.0 }, bottom: 0.0 } }) { mut v =>
-        bw_icon_center(mut v, "icon", icon, 24.0, 24.0, bw_accent())
+        bw_icon_center(mut v, "icon", icon, 24.0, 24.0, bw_icon_red())
         v.text_box("label", label, .Fill, .Fixed(21.0), label_st)
         if detail.len() > 0 && (!with_switch || width >= 480.0) {
             v.text_box("detail", detail, .Fixed(138.0), .Fixed(18.0), detail_st)

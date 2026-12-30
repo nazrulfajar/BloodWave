@@ -85,7 +85,7 @@ fn bw_active_cover_indicator<M>(mut v: ui.View<M>, _st: DesignStyles, key: str, 
                 }
             })
         } else {
-            bw_icon_sized(mut v, "pause", BwIcon.Pause, 14.0, 14.0, bw_text())
+            bw_icon(mut v, "pause", BwIcon.Pause, bw_text())
         }
     }
     v.decorative()

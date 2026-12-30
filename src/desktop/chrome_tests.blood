@@ -1,0 +1,32 @@
+namespace bloodwave
+
+fn player_bar_probe(s: State, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    bw_player_shell(s, mut v, st)
+}
+
+test "desktop player leaves room for queue and volume at rail and sidebar widths" {
+    let widths: Vec<f32> = [640.0, 768.0, 1000.0, 1080.0, 1200.0, 1440.0]
+    let s = initial_state()
+    s.player = bloodwave.queue.Player.new([demo_track("a", "A", "Artist", 10000), demo_track("b", "B", "Artist", 20000)])
+    s.queue_open = true
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let scene = ui.Scene.open<Msg>(256, w, 94.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_bar_probe)
+        let row = ui.key("playershell").child("prow")
+        let .Some(cover) = scene.rect_of(row.child("pnow").child("cover")) else { assert false; return }
+        let .Some(controls) = scene.rect_of(row.child("controls")) else { assert false; return }
+        let .Some(play) = scene.rect_of(row.child("controls").child("play")) else { assert false; return }
+        let .Some(queue) = scene.rect_of(row.child("queue")) else { assert false; return }
+        let .Some(volume) = scene.rect_of(row.child("volume")) else { assert false; return }
+        assert cover.w == (if w < 1000.0 { 48.0 } else { 56.0 })
+        assert play.w == 48.0 && play.h == 48.0
+        assert play.x + 24.0 == (if w < 1000.0 { w * 0.5 - 24.0 } else { w * 0.5 })
+        assert controls.x + controls.w <= queue.x
+        assert queue.x + queue.w <= volume.x
+        assert volume.w == (if w < 1000.0 { 128.0 } else { 160.0 })
+        assert volume.x + volume.w <= w
+    }
+}

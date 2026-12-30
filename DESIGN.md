@@ -20,6 +20,11 @@ Jika tata letak berubah, perbarui komponen utama dan layar terkait. Ekspor ulang
 frame `Desktop / Beranda · 1440 × 832` dan `Mobile / Beranda · 412 × 892`
 bersama sebagai `docs/design/BloodWave-Home.png`, skala 1×.
 
+Ikon vektor FigCraft diekspor sebagai SVG ke `docs/design/icons/`. WaveUI
+(`src/waveui/components/icons.blood`) dan `GlyphView` Android memakai path dari
+SVG tersebut; setelah mengganti SVG, jalankan
+`node scripts/design/build_waveui_icons.mjs`.
+
 ## Beranda
 
 1. **Pencarian.** Tampilkan kolom pencarian di desktop dan tombol cari di sisi
@@ -32,9 +37,15 @@ bersama sebagai `docs/design/BloodWave-Home.png`, skala 1×.
 4. **Pilihan cepat.** Susun tiga lagu per kolom, dari atas ke bawah. Gunakan
    sampul 48 × 48, judul, artis, durasi, dan menu tindakan terpisah. Memilih
    lagu memulai pemutaran. Memilih menu tidak mengganti lagu.
-5. **Pemutar.** Sisakan ruang di bawah daftar untuk bilah pemutar. Di ponsel,
-   letakkan pemutar mini di atas navigasi bawah. Saat antrean desktop dibuka,
-   perkecil area konten tanpa menutup kontrol putar.
+5. **Pemutar.** Urutan kontrol di desktop dan pemutar penuh ponsel: **Acak**,
+   **Sebelumnya**, **Putar/Jeda**, **Berikutnya**, **Ulangi**. Tampilkan titik
+   merah di bawah ikon mode aktif. Pada contoh satu lagu, sembunyikan
+   Sebelumnya dan Berikutnya. Pemutar mini ponsel tetap di atas navigasi bawah.
+6. **Pemutar mini desktop.** Letakkan progres di tepi atas bilah, sampul dan
+   identitas lagu di kiri, kontrol putar di tengah, lalu waktu, lirik,
+   antrean dan volume di kanan. Tombol putar berwarna putih. Gunakan komponen
+   volume 160 × 48 atau 128 × 48 pada lebar 768. Contoh menunjukkan volume
+   80%. Saat antrean dibuka, perkecil area konten di atas bilah.
 
 Jika riwayat atau rekomendasi belum tersedia, sembunyikan bagian yang kosong.
 Tawarkan **Cari lagu** dan **Buka file** pada pemakaian pertama. Saat offline,
@@ -48,11 +59,12 @@ Gunakan variabel dalam koleksi `BloodWave` di FigCraft.
 
 | Variabel | Nilai | Penggunaan |
 | --- | --- | --- |
-| Merah Blood | `#DC1F3A` | Logo, tombol utama, filter terpilih, progres |
-| Aksen terang | `#FF7184` | Teks aktif, tautan, ikon pada latar gelap |
+| Merah Blood | `#DC1F3A` | Logo, tombol utama, filter terpilih, progres ponsel |
+| Merah ikon | `#FF2436` | Ikon aksen, penanda mode aktif, progres pemutar mini desktop |
+| Aksen terang | `#FF7184` | Teks aktif dan tautan pada latar gelap |
 | Kanvas | `#0E0E0E` | Latar dasar |
-| Bilah | `#19181A` | Navigasi samping |
-| Permukaan | `#222124` | Panel, bilah pemutar, filter biasa |
+| Bilah | `#19181A` | Navigasi samping dan pemutar mini desktop |
+| Permukaan | `#222124` | Panel dan filter biasa |
 | Kontrol | `#302D31` | Kolom pencarian dan kontrol sekunder |
 | Teks utama | `#FAF8F8` | Judul, isi, ikon pada tombol merah |
 | Teks sekunder | `#BDB9BC` | Artis, durasi, keterangan |

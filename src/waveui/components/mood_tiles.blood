@@ -86,18 +86,13 @@ fn mood_wave<M>(mut v: ui.View<M>, key: str, mood: BwMood, canvas_h: f32, y_scal
 
 // Chevron "Buka" 5 x 10, garis 2.3 warna bw_chevron().
 fn mood_chevron<M>(mut v: ui.View<M>, key: str) {
-    let ink = bw_chevron()
-    v.canvas_static(key, ui.Size { w: 5.0, h: 10.0 }, |mut c| {
-        let stroke = mood_bar_stroke(ink, 2.3)
-        c.line(ui.canvas.Pt.new(1.15, 1.15), ui.canvas.Pt.new(3.85, 5.0), stroke)
-        c.line(ui.canvas.Pt.new(3.85, 5.0), ui.canvas.Pt.new(1.15, 8.85), stroke)
-    })
+    bw_icon_sized(mut v, key, BwIcon.ChevronSmall, 5.0, 10.0, bw_chevron())
 }
 
 fn mood_icon_box<M>(mut v: ui.View<M>, mood: BwMood) {
     let (iw, ih) = mood_icon_size(mood)
     v.col("ic", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
-        bw_icon_sized(mut v, "g", bw_mood_icon(mood), iw, ih, bw_accent())
+        bw_icon_sized(mut v, "g", bw_mood_icon(mood), iw, ih, bw_icon_red())
     }
 }
 

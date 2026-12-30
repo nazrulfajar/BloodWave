@@ -34,7 +34,7 @@ pub fn metrics(window_width: f32, queue_open: bool) -> PageMetrics {
     }
     if width < 1000.0 {
         let margin = 24.0
-        let content = width - 72.0 - 2.0 * margin
+        let content = width - 72.0 - 2.0 * margin - (if queue_open { 352.0 } else { 0.0 })
         let quick = grid(content, 300.0, 24.0, 3)
         let cards = grid(content, 182.0, 16.0, 5)
         return PageMetrics {

@@ -36,16 +36,16 @@ fn draw_actions_fixture(_s: ActionsProbe, mut v: ui.View<Msg>) {
         bw_icon_button(mut v, "iconbtn", "pic", .Next, 48.0, ui.StyleId.none(), Msg.Next, "Berikutnya")
         bw_icon_button(mut v, "iconbtn_play", "pico", .Play, 48.0, st.btn_play, Msg.PageBack, "Putar")
         bw_button(mut v, "b_primary", "Cari", 96.0, .Primary, .None, st, Msg.Navigate(Page.SearchPage))
-        bw_button(mut v, "b_primary_icon", "Buka file", 148.0, .Primary, .Some(.Playlist), st, Msg.ToggleShuffle)
+        bw_button(mut v, "b_primary_icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.ToggleShuffle)
         bw_button(mut v, "b_secondary", "Coba lagi", 130.0, .Secondary, .None, st, Msg.OpenLocal)
-        bw_button(mut v, "b_secondary_icon", "Acak", 148.0, .Secondary, .Some(.Queue), st, Msg.Prev)
+        bw_button(mut v, "b_secondary_icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.Prev)
         bw_play_button(mut v, "play_paused", 48.0, false, false, "Putar", st, Msg.PlayPause)
         bw_play_button(mut v, "play_playing", 68.0, true, false, "Jeda", st, Msg.SeekBack)
         bw_play_button(mut v, "play_loading", 70.0, false, true, "Hentikan pemuatan", st, Msg.SeekFwd)
         bw_circle_button(mut v, "circle", .Queue, false, "Antrean", st, Msg.ToggleLyrics)
         bw_circle_button(mut v, "circle_on", .Queue, true, "Tutup antrean", st, Msg.CycleRepeat)
         bw_music_action(mut v, "music_on", "Putar", .Play, 140.0, true, st, Msg.Navigate(Page.Artist))
-        bw_music_action(mut v, "music_off", "Acak", .Playlist, 180.0, false, st, Msg.Navigate(Page.Album))
+        bw_music_action(mut v, "music_off", "Acak", .Shuffle, 180.0, false, st, Msg.Navigate(Page.Album))
         bw_collection_action(mut v, "collection", "Buka antrean", .Queue, 252.0, true, st, Msg.Navigate(Page.Library))
         bw_collection_action(mut v, "collection_plain", "Tutup", .Close, 252.0, false, st, Msg.Navigate(Page.Recent))
         bw_artist_link(mut v, "artist_desktop", "Laut Dalam", 174.0, false, st, Msg.Navigate(Page.LocalSongs))
@@ -134,13 +134,13 @@ test "play button states and button variants build nodes" {
     bw_button(mut v, "primary", "Cari", 96.0, .Primary, .None, st, Msg.Search)
     let primary = v.node_count()
     assert primary > loading
-    bw_button(mut v, "primary_icon", "Buka file", 148.0, .Primary, .Some(.Device), st, Msg.OpenLocal)
+    bw_button(mut v, "primary_icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
     let primary_icon = v.node_count()
     assert primary_icon > primary
     bw_button(mut v, "secondary", "Coba lagi", 130.0, .Secondary, .None, st, Msg.Search)
     let secondary = v.node_count()
     assert secondary > primary_icon
-    bw_button(mut v, "secondary_icon", "Acak", 148.0, .Secondary, .Some(.Playlist), st, Msg.ToggleShuffle)
+    bw_button(mut v, "secondary_icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
     let secondary_icon = v.node_count()
     assert secondary_icon > secondary
 

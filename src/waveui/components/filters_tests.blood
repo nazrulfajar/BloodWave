@@ -76,9 +76,9 @@ fn draw_filters_probe(_s: FilterProbe, mut v: ui.View<Msg>) {
         v.col("rows", ui.Box { w: .Fixed(540.0) }) { mut v =>
             bw_switch_row(mut v, st, "rowAuto", "Putar otomatis", true, Msg.SwitchSetting(3))
             bw_switch_row(mut v, st, "rowVol", "Samakan volume", false, Msg.SwitchSetting(2))
-            bw_preference_row(mut v, "prefTema", "Tema", BwIcon.Sunset, 540.0, "Gelap", false, false, st, Msg.Navigate(Page.Settings))
+            bw_preference_row(mut v, "prefTema", "Tema", BwIcon.Theme, 540.0, "Gelap", false, false, st, Msg.Navigate(Page.Settings))
             bw_preference_row(mut v, "prefAuto", "Putar otomatis", BwIcon.Play, 540.0, "", true, true, st, Msg.SwitchSetting(4))
-            bw_preference_row(mut v, "prefLirik", "Lirik besar", BwIcon.Lyrics, 372.0, "", false, false, st, Msg.Navigate(Page.Lyrics))
+            bw_preference_row(mut v, "prefLirik", "Lirik besar", BwIcon.Text, 372.0, "", false, false, st, Msg.Navigate(Page.Lyrics))
         }
     }
 }

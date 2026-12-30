@@ -375,25 +375,23 @@ fn apply_seek_to(mut s: State, target_ms: u64) {
     s.player.position_ms = s.segment_start_ms + ((pos / fb) * 1000) / rate
 }
 
-fn seek_by(mut s: State, forward: bool, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn seek_to(mut s: State, target: u64, label: str, mut cmds: ui.Cmds<Msg>) needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if s.player.current_entry().is_none() {
         return
     }
-    let target = seek_target_ms(s, forward)
-    let label = if forward { "Maju 10 detik" } else { "Mundur 10 detik" }
     if s.player.playing && s.phase == .Idle {
         close_device(mut s, mut cmds)
         apply_seek_to(mut s, target)
         start_playback(mut s, mut cmds)
         if s.player.playing {
-            s.status = label
+            s.status = label.clone()
         }
     } else if s.phase == .Idle {
         apply_seek_to(mut s, target)
-        s.status = label
+        s.status = label.clone()
     } else {
         s.player.position_ms = target
-        s.status = label
+        s.status = label.clone()
     }
 }
 

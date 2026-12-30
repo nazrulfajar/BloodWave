@@ -18,7 +18,8 @@ padding, radius, tinggi baris, dan area sentuh 48 × 48.
 | `src/waveui/foundation/tokens.blood` | Token jarak (`BW_S*`), radius (`BW_R_*`), ukuran kontrol (`BW_TOUCH`, `BW_SWITCH_*`, `BW_CHIP_*`, `BW_ROW_*`), `bw_cover_radius(size)`, dan `bw_margin_for(width)`. |
 | `src/waveui/layout/grid.blood` | Hitung lebar kolom dan batas baris. Modul `bloodwave.layout` murni, tanpa dependensi `ui`. |
 | `src/waveui/layout/responsive.blood` | `metrics(window_width, queue_open)` memilih mode shell (Sidebar 248 / Rail 72 / BottomTabs), margin 32 / 24 / 20 / 16, lebar konten, jumlah kolom cepat dan kartu. |
-| `src/waveui/components/` | Komponen generik `ui.View<M>`: navigasi, tombol, filter, input, sakelar, baris, kartu, pemutar, pencarian, dekorasi, dan permukaan. |
+| `src/waveui/components/` | Komponen generik `ui.View<M>`: navigasi, tombol, filter, input, sakelar, baris, kartu, pemutar, pencarian, dekorasi, dan permukaan. Ikon ada di `icons.blood` dan `icon_glyphs.blood`. |
+| `docs/design/icons/` | Ekspor SVG ikon dari halaman FigCraft; sumber `scripts/design/build_waveui_icons.mjs`. |
 | `src/ui/components/` | Komponen musik dengan `bloodwave.track.Track` dan `Msg`: sampul, kartu lagu, baris lagu, kontrol pemutar, kolom pencarian, empty state. |
 | `src/ui/screens/` | Susunan komponen. `bw_home` menerima data antrean, indeks aktif, suasana dan lebar konten. `bw_kit_showcase` menampilkan katalog komponen untuk desktop dan mobile. |
 | `src/ui/messages.blood` | Pesan dan tujuan navigasi. Host menangani efek samping seperti membuka berkas dan memulai audio. |
@@ -31,7 +32,7 @@ Contoh pemanggilan dari dalam `draw`, dengan `st` milik frame saat ini:
 
 ```blood
 bw_quick_row(mut v, st, ix, track, ix == current)
-bw_player_controls(mut v, st, playing, loading, compact)
+bw_player_controls(mut v, st, BwTransport { playing, loading }, 272.0, false)
 bw_filter_chip(mut v, "mood0", "Semua", 86.0, selected, .None, st, Msg.MoodPicked("Semua"))
 ```
 
@@ -40,6 +41,39 @@ dalam kontainer berkunci berbeda agar ID baris tidak bertabrakan.
 `TrackPicked(ix)` dan `TrackMenu(ix)` memakai dua target terpisah. Jika
 antrean berubah secara asinkron, host harus menolak kejadian dari daftar
 lama atau memetakan identitas lagu sebelum menerapkan aksi.
+
+## Ikon
+
+Ikon WaveUI memakai bounds vektor FigCraft (lebar dan tinggi node tanpa padding
+stroke). `bw_icon` menggambar pada ukuran alami, `bw_icon_sized` menskalakan
+path ke lebar dan tinggi yang diberikan, dan `bw_icon_center` memusatkannya di
+kotak tetap. Warna selalu berasal dari argumen `ink`.
+
+| Enum `BwIcon` | Sumber FigCraft | Bounds | Catatan |
+| --- | --- | --- | --- |
+| `Search`, `Home`, `HomeOff`, `Library`, `Queue` | Cari, Beranda, Pustaka, Antrean | 18.1×17.9, 18×18.5, 18×18.5, 16×19, 19.5×14 | `Home` terisi, `HomeOff` garis |
+| `Sunset`, `Headphones`, `Moon`, `Mic` | Senja, Fokus, Jazz, Indie | 20×17, 18×18, 16.939×17.762, 14×19 | Ikon suasana |
+| `Prev`, `Next`, `Play`, `Pause`, `Rewind`, `Forward` | Sebelumnya, Berikutnya, Putar, Jeda, Mundur, Maju | 16×16, 16×16, 15×19, 14×18, 18.46×19.09, 18.46×19.09 | `Stop` bukan dari FigCraft |
+| `Lyrics`, `ChevronUp`, `ChevronDown`, `ChevronLeft`, `ChevronRight`, `ChevronSmall` | Lirik, Naik, Turun, Kembali, Lanjut, Buka | 20×19, 14×7, 14×7, 7×14, 7×14, 5×10 | `ChevronSmall` garis 2.3 |
+| `Close`, `Heart`, `Device`, `File`, `Playlist`, `Recent`, `Settings`, `Artist`, `Album`, `Chart` | Tutup, Lagu Disukai, Lagu di Perangkat, File, Playlist, Baru Diputar, Pengaturan, Artis, Album, Rekap | 14×14, 20×17.75, 14×20, 20×16, 18×17, 18×18, 18.8×20.4, 16×18, 20×20, 18×16 | `Heart` terisi dan bergaris |
+| `Repeat`, `Speaker`, `SoundWaves` | Ulangi, Speaker, Gelombang suara | 18×18, 11×16.667, 5.925×13.6 | Pemutar dan volume |
+| `Shuffle`, `Note`, `Fade`, `Theme`, `Text`, `Wifi` | Acak, Nada, Pudar, Tema, Teks, Wi-Fi | 18×18, 18×20, 18×10, 17.768×17.971, 17×13, 16×9 | Preferensi dan aksi musik |
+| `Dots`, `Podcast` | — | 4×18, 20×20 | Digambar langsung di `icons.blood` |
+
+Pemetaan preferensi FigCraft: Putar otomatis `Play`, Samakan volume `Note`,
+Transisi lagu `Fade`, Tema `Theme`, Lirik besar `Text`, Simpan riwayat
+`Recent`, Rekap tahunan `Chart`. Tombol Buka file memakai `File`; aksi Acak
+memakai `Shuffle`; daftar tujuan memakai `ChevronSmall` untuk chevron 5×10.
+
+Ubah SVG di `docs/design/icons/` (hasil ekspor FigCraft) lalu jalankan:
+
+```sh
+node scripts/design/build_waveui_icons.mjs
+```
+
+Skrip itu membangkitkan `src/waveui/components/icon_glyphs.blood` (path stroke
+dan triangulasi untuk ikon terisi) serta `platforms/android/GlyphPaths.java`
+untuk `GlyphView`. Jangan menyunting kedua berkas hasil bangkitan secara manual.
 
 ## Katalog komponen
 
@@ -68,7 +102,8 @@ lama atau memetakan identitas lagu sebelum menerapkan aksi.
 | `bw_music_action` | Aksi musik | Pill 48 tinggi radius 24, ikon + label 16/600 di tengah. |
 | `bw_collection_action` | Tindakan koleksi | Baris 252 × 54, ikon aksen, label 17/500, pemisah dari x55. |
 | `bw_artist_link` | Tautan artis | Nama aksen 20/600 (desktop) atau 18/600 (mobile) + chevron. |
-| `bw_player_controls`, `bw_player_controls_sized` | Tombol ikon / Putar dan jeda | Prev/next 48 × 48, ikon 16 px; seek 18.5 × 19.1 + label `10` 11/600; mode ringkas menyembunyikan seek. |
+| `bw_player_controls`, `bw_mode_button` | Kontrol pemutar | Acak, Sebelumnya, Putar/Jeda, Berikutnya, Ulangi. Tombol tengah 48 px putih di desktop, 70 px merah di ponsel. Mode aktif memakai ikon dan titik #FF2436. Ulangi satu menambahkan angka 1. |
+| `bw_seek_bar`, `bw_volume` | Bilah desktop | Progres di tepi atas. Klik atau seret untuk mengatur posisi dan volume. Tombol speaker membisukan suara. Volume 160 × 48, atau 128 × 48 pada rel. |
 
 ### Input, filter, sakelar, preferensi
 
@@ -187,7 +222,7 @@ memakai sidebar tetap dan kontrol lengkap.
   `index` sebagai kunci; target sentuh terpisah memakai `hit` dan `menuhit`;
   mini player memakai `hit`, `prevwrap.prev`, `playwrap.play`,
   `nextwrap.next`; kontrol transport memakai `controls` dengan anak
-  `prev`/`back10`/`play`/`fwd10`/`next`; tab mobile memakai
+  `shuffle`/`prev`/`play`/`next`/`repeat`; tab mobile memakai
   `home`/`search`/`library`; kolom pencarian memakai `input` di dalam
   kunci field yang diberikan pemanggil. `bw_brand_logo` kini merender logo
   lengkap beserta teks "BloodWave"; jangan menambah label kedua di sebelahnya.
@@ -207,11 +242,12 @@ memakai sidebar tetap dan kontrol lengkap.
   sampai renderer menerima frame pertama. Android memakai kontrol native saat
   eksplorasi sentuh aktif pada saat pembuatan kontrol.
 - `src/ui/mobile/transport.blood` meneruskan status pemutaran ke
-  `bw_player_controls`. Lebar di bawah 304 satuan logis memakai mode ringkas.
-  MediaPlayer dan AVPlayer tetap memiliki sesi audio. Event 265 dengan
-  `a=0/1` memberi tahu Blood kapan ikon putar/jeda harus berubah.
+  `bw_player_controls`. Antrean satu lagu menyembunyikan Sebelumnya dan Berikutnya.
+  MediaPlayer dan AVPlayer tetap memiliki sesi audio. Event 265 mengirim status
+  lewat `a`: bit 0 diputar, bit 1 acak, bit 2–3 ulangi (0 mati, 1 semua, 2 satu),
+  dan bit 4 antrean satu lagu.
 - Khusus strip ini, tanpa editor teks, bit 16–23 jawaban event memuat satu aksi
-  (1 sebelumnya, 2 mundur 10 detik, 3 putar/jeda, 4 maju 10 detik, 5 berikutnya).
+  (1 sebelumnya, 2 acak, 3 putar/jeda, 4 ulangi, 5 berikutnya).
   Host memberi tanda bit 24 setelah presentasi frame tanpa drop. Patch di
   `scripts/ci/waveui/` menghapus bit tambahan sebelum host memproses
   keyboard. Jangan gunakan protokol ini untuk kolom teks.
