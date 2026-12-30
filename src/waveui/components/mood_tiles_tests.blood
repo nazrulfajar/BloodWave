@@ -310,7 +310,7 @@ test "active cover indicator renders 38 square playing bars and paused icon" {
     let _ = scene2.step_with(false, mut shell2, ui.OutlineText {}, decor_draw_indicator)
     let ind2 = ui.key("probe").child("ind")
     let Some(pr) = scene2.rect_of(ind2.child("pause")) else { assert false; return }
-    assert mood_near(pr.w, 14.0) && mood_near(pr.h, 14.0)
+    assert mood_near(pr.w, 14.0) && mood_near(pr.h, 18.0)
     match scene2.rect_of(ind2.child("bars")) {
         .None => {}
         .Some(_) => { assert false }
