@@ -400,11 +400,12 @@ static const uint64_t BWListDetail = 4;
     UIFont *font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
         attributes:@{NSFontAttributeName: font}];
+    cfg.titleLineBreakMode = NSLineBreakByTruncatingTail;
     if (image.length) {
-        cfg.image = [self symbol:image pointSize:17 weight:UIImageSymbolWeightMedium];
+        cfg.image = [self symbol:image pointSize:16 weight:UIImageSymbolWeightMedium];
         cfg.imagePlacement = NSDirectionalRectEdgeLeading;
-        cfg.imagePadding = 5;
-        cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 6);
+        cfg.imagePadding = 4;
+        cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, 12, 0, 6);
     } else {
         cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, 0, 0, 0);
     }
@@ -419,6 +420,10 @@ static const uint64_t BWListDetail = 4;
     UIButton *button = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     button.accessibilityLabel = title;
+    button.titleLabel.numberOfLines = 1;
+    button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.85;
     button.translatesAutoresizingMaskIntoConstraints = NO;
     [button.widthAnchor constraintEqualToConstant:width].active = YES;
     [button.heightAnchor constraintEqualToConstant:40].active = YES;
@@ -4275,11 +4280,11 @@ static const uint64_t BWListDetail = 4;
         [content.bottomAnchor constraintEqualToAnchor:mini.topAnchor constant:-10],
         [mini.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16],
         [mini.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16],
-        [mini.heightAnchor constraintEqualToConstant:64],
+        [mini.heightAnchor constraintEqualToConstant:60],
         [mini.bottomAnchor constraintEqualToAnchor:tabBar.topAnchor constant:-10],
         [tabBar.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16],
         [tabBar.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16],
-        [tabBar.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-8]
+        [tabBar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-26]
     ]];
 
     _homeSection = [self buildHomeSection:content];
@@ -4349,6 +4354,10 @@ static const uint64_t BWListDetail = 4;
         font:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold] color:BWHex(@"FAF8F8") lines:1];
     _miniArtist = [self makeLabel:@"Ketuk untuk memutar"
         font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:BWHex(@"BDB9BC") lines:1];
+    _miniTitle.adjustsFontSizeToFitWidth = YES;
+    _miniTitle.minimumScaleFactor = 0.86;
+    _miniArtist.adjustsFontSizeToFitWidth = YES;
+    _miniArtist.minimumScaleFactor = 0.82;
     UIStackView *miniLabels = [self verticalStack:@[_miniTitle, _miniArtist] spacing:2];
     UIButton *miniOpen = [UIButton buttonWithType:UIButtonTypeCustom];
     miniOpen.accessibilityLabel = @"Buka pemutar";
@@ -4418,7 +4427,7 @@ static const uint64_t BWListDetail = 4;
     tabBar.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.13].CGColor;
     tabBar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:tabBar];
-    _tabHome = [self tabButton:@"Beranda" image:@"house" action:@selector(showHomeTab)];
+    _tabHome = [self tabButton:@"Beranda" image:@"house.fill" action:@selector(showHomeTab)];
     _tabSearch = [self tabButton:@"Cari" image:@"magnifyingglass" action:@selector(showSearchTab)];
     _tabLibrary = [self tabButton:@"Pustaka" image:@"rectangle.stack" action:@selector(showLibraryTab)];
     [tabBar addSubview:_tabHome];
@@ -4437,7 +4446,7 @@ static const uint64_t BWListDetail = 4;
         [_tabLibrary.bottomAnchor constraintEqualToAnchor:tabBar.bottomAnchor constant:-5],
         [_tabLibrary.trailingAnchor constraintEqualToAnchor:tabBar.trailingAnchor constant:-5],
         [_tabLibrary.widthAnchor constraintEqualToAnchor:_tabHome.widthAnchor],
-        [tabBar.heightAnchor constraintEqualToConstant:66]
+        [tabBar.heightAnchor constraintEqualToConstant:62]
     ]];
     return tabBar;
 }
@@ -4553,7 +4562,7 @@ static const uint64_t BWListDetail = 4;
     _homeEmptyView = emptyContainer;
     UIStackView *homeStack = [self verticalStack:@[homeHeader, moodScroll, _listenHeader, _homeCardsScroll,
                                                    _quickHeader, _quickSourceLabel, _quickStack, _homeEmptyView] spacing:0];
-    [homeStack setCustomSpacing:13 afterView:homeHeader];
+    [homeStack setCustomSpacing:4 afterView:homeHeader];
     [homeStack setCustomSpacing:9 afterView:moodScroll];
     [homeStack setCustomSpacing:3 afterView:_listenHeader];
     [homeStack setCustomSpacing:18 afterView:_homeCardsScroll];
@@ -4561,7 +4570,7 @@ static const uint64_t BWListDetail = 4;
     [homeStack setCustomSpacing:10 afterView:_quickSourceLabel];
     [_homeSection addSubview:homeStack];
     [NSLayoutConstraint activateConstraints:@[
-        [homeStack.topAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.topAnchor constant:18],
+        [homeStack.topAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.topAnchor constant:12],
         [homeStack.bottomAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.bottomAnchor constant:-16],
         [homeStack.leadingAnchor constraintEqualToAnchor:_homeSection.contentLayoutGuide.leadingAnchor constant:20],
         [homeStack.trailingAnchor constraintEqualToAnchor:_homeSection.frameLayoutGuide.trailingAnchor constant:-20]
