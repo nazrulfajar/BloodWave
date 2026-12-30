@@ -303,9 +303,15 @@ fn bw_keyboard_shortcuts(mut v: ui.View<Msg>) {
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = bw_styles(mut v)
+    let use_rail = v.width() < 1000.0
+    let page_margin = if use_rail { 24.0 } else { PAGE_MARGIN }
     v.col("root", ui.Box { h: .Fill, style: st.canvas_bg }) { mut v =>
         v.row("main", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-            bw_sidebar(s, mut v, st)
+            if use_rail {
+                bw_rail(s, mut v, st)
+            } else {
+                bw_sidebar(s, mut v, st)
+            }
             v.col("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: st.divider }, |mut _v| {})
             v.col("right", ui.Box { w: .Fill, h: .Fill, style: st.canvas_bg }) { mut v =>
                 v.stack("rightstack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -319,7 +325,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                             if s.phase != .Idle || status_visible_error(s.status.clone()) {
                                 v.text_box("status", s.status.clone(), .Fill, .Fixed(18.0), st.txt_muted13)
                             }
-                            v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: PAGE_MARGIN, top: 0.0, right: PAGE_MARGIN, bottom: 24.0 } }) { mut v =>
+                            v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: page_margin, top: 0.0, right: page_margin, bottom: 24.0 } }) { mut v =>
                                 bw_page(s, mut v, st)
                             }
                         }

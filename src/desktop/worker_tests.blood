@@ -76,6 +76,16 @@ test "worker chunk payload splits url and binary body" {
     assert bad_url.is_empty() && empty.is_empty()
 }
 
+test "worker chunk payload packs url and binary body through one buffer" {
+    let url = "https://example.test/chunk?sig=2"
+    let body: Vec<u8> = [0u8, 255u8, 10u8, 7u8]
+    let packed = pack_chunk_payload(url, body)
+    let (out_url, out_body) = split_chunk_payload(packed)
+    assert out_url == url
+    assert out_body.len() == 4
+    assert out_body[0] == 0u8 && out_body[1] == 255u8 && out_body[2] == 10u8 && out_body[3] == 7u8
+}
+
 test "worker search payload roundtrips unicode tracks" {
     let tracks: Vec<bloodwave.track.Track> = []
     tracks.push(bloodwave.track.Track {

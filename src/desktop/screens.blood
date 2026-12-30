@@ -7,8 +7,7 @@ fn bw_search_tab_width(label: str) -> f32 {
 }
 
 fn bw_search_content_width(s: State, window_width: f32) -> f32 {
-    let panel = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
-    let w = window_width - SIDEBAR_WIDTH - 2.0 * PAGE_MARGIN - panel
+    let w = bloodwave.layout.metrics(window_width, s.queue_open).content_width
     if w < 120.0 { 120.0 } else { w }
 }
 
@@ -39,7 +38,8 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             }
         }
         bw_section_divider(mut v, "tabdivider", st)
-        if !s.search_history.is_empty() || !s.search_suggestions.is_empty() {
+        let show_history = !s.search_history.is_empty() && (s.query.trim().is_empty() || !s.search_suggestions.is_empty())
+        if show_history {
             v.col("historypanel", ui.Box { style: st.panel, gap: 4.0 }) { mut v =>
                 v.row("histhead", ui.Box { align: .Center }) { mut v =>
                     v.text_box("histtitle", if s.query.trim().is_empty() { "Riwayat pencarian" } else { "Saran riwayat" }, .Fill, .Fixed(22.0), st.txt_section24)
@@ -47,16 +47,12 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                         v.button_box("histclear", "Hapus riwayat", .Fixed(132.0), .Fixed(34.0), st.btn_ghost, Msg.SearchTabPicked("__history_clear"))
                     }
                 }
-                if s.search_suggestions.is_empty() {
-                    v.text_box("histnone", "Tidak ada saran riwayat untuk kueri ini.", .Fill, .Fixed(18.0), st.txt_muted14)
-                } else {
-                    for i in 0..s.search_suggestions.len() {
-                        let label = match s.search_suggestions.get_cloned(i) { .Some(x) => x, .None => "" }
-                        v.row_ix(i, ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center }) { mut v =>
-                            v.on_click(Msg.SearchTabPicked("__suggest:${label}"))
-                            v.text_box("sugg", label, .Fill, .Fixed(20.0), st.txt_card)
-                            v.text_box("suggo", "Cari", .Fixed(48.0), .Fixed(18.0), st.txt_accent14)
-                        }
+                for i in 0..s.search_suggestions.len() {
+                    let label = match s.search_suggestions.get_cloned(i) { .Some(x) => x, .None => "" }
+                    v.row_ix(i, ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center }) { mut v =>
+                        v.on_click(Msg.SearchTabPicked("__suggest:${label}"))
+                        v.text_box("sugg", label, .Fill, .Fixed(20.0), st.txt_card)
+                        v.text_box("suggo", "Cari", .Fixed(48.0), .Fixed(18.0), st.txt_accent14)
                     }
                 }
             }
@@ -73,16 +69,19 @@ fn bw_search(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
             v.text_box("none", "Tidak ada hasil ${s.search_tab} untuk kueri ini.", .Fill, .Fixed(22.0), st.txt_muted16)
         } else {
             let first_idx = match visible.get_cloned(0) { .Some(x) => x, .None => 0 }
+            let left_w = if avail < 760.0 { 280.0 } else { 420.0 }
             v.row("searchcols", ui.Box { gap: 28.0 }) { mut v =>
-                v.col("left", ui.Box { w: .Fixed(420.0), gap: 12.0 }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed(left_w), gap: 12.0 }) { mut v =>
                     v.text_box("toptitle", "Hasil teratas", .Fill, .Fixed(30.0), st.txt_section24)
                     let top = track_at(s.search_results, first_idx)
                     let top_row = search_row_target(s, first_idx)
                     v.col("topcard", ui.Box { style: st.panel, h: .Fixed(190.0), gap: 6.0 }) { mut v =>
                         v.on_click(Msg.TrackPicked(top_row))
                         v.describe_click_label(bw_track_pick_label(top.title))
-                        v.text_box("kind", "Artis", .Fill, .Fixed(20.0), st.txt_muted14)
-                        v.text_box("aname", top.artist.clone(), .Fill, .Fixed(44.0), st.txt_big36)
+                        let top_kind = if top.kind == "video" { "Video" } else if top.kind == "episode" || top.kind == "podcast" { "Podcast" } else { "Lagu" }
+                        let top_name = if top.artist.trim().is_empty() { top.title.clone() } else { top.artist.clone() }
+                        v.text_box("kind", top_kind, .Fill, .Fixed(20.0), st.txt_muted14)
+                        v.text_box("aname", top_name, .Fill, .Fixed(44.0), st.txt_big36)
                         v.spacer("tsp", .Fill, .Fill)
                         v.text_box("adetail", if top.album.is_empty() { top.title.clone() } else { "Album · ${top.album}" }, .Fill, .Fixed(20.0), st.txt_muted14)
                     }
@@ -219,7 +218,7 @@ fn bw_settings(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                     v.button_box("volup", "+10%", .Fixed(72.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__set:vol_up"))
                     v.button_box("mutebtn", if s.player.muted { "Bunyikan" } else { "Bisukan" }, .Fixed(104.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__set:mute_toggle"))
                 }
-                v.text_box("volnote", "Volume diterapkan pada PCM 16/24/32-bit di mode non-bit-perfect. Mode bit perfect mengirim sampel tanpa perubahan.", .Fill, .Fixed(20.0), st.txt_muted14)
+                v.text_box("volnote", "Volume berlaku di mode biasa; bit perfect mengirim sampel asli.", .Fill, .Fixed(20.0), st.txt_muted14)
                 let sleep_label = if s.sleep_stop_after_track {
                     "Timer: akhir lagu"
                 } else if s.sleep_remaining_ms > 0 {
@@ -297,7 +296,6 @@ fn bw_recap(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let all = bloodwave.recap.summarize(s.recap_events.clone(), "", "")
     let years = bloodwave.recap.summarize_years(s.recap_events.clone())
     v.col("recappage", ui.Box { gap: 16.0 }) { mut v =>
-        v.text_box("rtitle", "Recap BloodWave", .Fill, .Fixed(34.0), st.txt_section24)
         v.text_box("rnote", "Dihitung dari waktu putar aktual yang tercatat di profil ini. Data ini lokal dan tidak mewakili statistik audiens global atau riwayat lintas layanan.", .Fill, .Fixed(40.0), st.txt_muted14)
         if all.event_count == 0 {
             bw_empty(mut v, st, "Belum ada data dengar", "Putar lagu atau podcast minimal beberapa saat. Rekap akan muncul setelah waktu putar tercatat, termasuk setelah riwayat dijeda.")

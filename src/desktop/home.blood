@@ -472,7 +472,22 @@ fn bw_home_filter_row(s: State, mut v: ui.View<Msg>, st: DesignStyles, width: f3
                         .Some(x) => x,
                         .None => 86.0,
                     }
-                    bw_filter_chip(mut v, "hf${j}", label.clone(), w, active == label, .None, st, Msg.MoodPicked(label))
+                    let ic: Option<BwIcon> = if label == "Lokal" {
+                        .Some(.Device)
+                    } else if label == "YouTube Music" {
+                        .Some(.Playlist)
+                    } else if label == "Lagu" {
+                        .Some(.Headphones)
+                    } else if label == "Album" {
+                        .Some(.Album)
+                    } else if label == "Artis" {
+                        .Some(.Artist)
+                    } else if label == "Podcast" {
+                        .Some(.Podcast)
+                    } else {
+                        .None
+                    }
+                    bw_filter_chip(mut v, "hf${j}", label.clone(), w, active == label, ic, st, Msg.MoodPicked(label))
                 }
             }
             start = stop
@@ -497,7 +512,7 @@ fn bw_home_history(mut v: ui.View<Msg>, st: DesignStyles, s: State, hist: bloodw
         bw_link_action(mut v, "lqueue", "Antrean", action_w, st, Msg.ToggleQueue)
     }
     v.spacer("histsgap", .Fill, .Fixed(2.0))
-    let sub = if s.play_history.paused { "Perekaman riwayat dijeda" } else { "Riwayat putar BloodWave" }
+    let sub = if s.play_history.paused { "Perekaman riwayat dijeda" } else { "${hist.items.len()} lagu" }
     v.text_box("histsub", "${hist.source_text()}  ·  ${sub}", .Fill, .Fixed(18.0), st.txt_muted14)
     v.spacer("histgap", .Fill, .Fixed(8.0))
     let count = hist.items.len()
@@ -578,8 +593,7 @@ fn bw_home_quick(mut v: ui.View<Msg>, st: DesignStyles, s: State, quick: bloodwa
 }
 
 fn bw_desktop_home(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
-    let queue_width = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
-    let width = v.width() - SIDEBAR_WIDTH - 2.0 * PAGE_MARGIN - queue_width
+    let width = bloodwave.layout.metrics(v.width(), s.queue_open).content_width
     let hist = home_history_section(s)
     let quick = home_quick_section(s)
     v.col("home", ui.Box { gap: 0.0 }) { mut v =>

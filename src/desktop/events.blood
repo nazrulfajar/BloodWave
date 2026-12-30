@@ -560,6 +560,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             let _loaded = load_local(mut s, mut cmds)
         }
         .Search => {
+            if s.page != Page.SearchPage {
+                let _nav = desktop_navigate(mut s, Page.SearchPage)
+            }
             let _submitted = submit_search(mut s, mut cmds)
         }
         .SearchTabPicked(tab) => {

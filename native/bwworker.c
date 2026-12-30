@@ -157,38 +157,6 @@ int64_t bw_work_complete(uint64_t ch, uint64_t kind, uint64_t gen, uint64_t a, u
     return 0;
 }
 
-int64_t bw_work_complete2(uint64_t ch, uint64_t kind, uint64_t gen, uint64_t a, uint64_t b, uint64_t c, const uint8_t *head, size_t head_len, const uint8_t *body, size_t body_len) {
-    bw_lock();
-    BwChannel *c0 = channel_at(ch);
-    if (!c0) { bw_unlock(); return -1; }
-    if (c0->count == BW_RESULTS) {
-        job_clear(&c0->queue[c0->head]);
-        c0->head = (c0->head + 1) % BW_RESULTS;
-        c0->count--;
-    }
-    size_t total = head_len + body_len;
-    uint8_t *copy = NULL;
-    if (total > 0) {
-        copy = (uint8_t *)malloc(total);
-        if (!copy) { bw_unlock(); return -1; }
-        if (head_len > 0 && head) memcpy(copy, head, head_len);
-        if (body_len > 0 && body) memcpy(copy + head_len, body, body_len);
-    }
-    size_t slot = (c0->head + c0->count) % BW_RESULTS;
-    job_clear(&c0->queue[slot]);
-    c0->queue[slot].kind = kind;
-    c0->queue[slot].gen = gen;
-    c0->queue[slot].a = a;
-    c0->queue[slot].b = b;
-    c0->queue[slot].c = c;
-    c0->queue[slot].data = copy;
-    c0->queue[slot].len = total;
-    c0->queue[slot].has = 1;
-    c0->count++;
-    bw_unlock();
-    return 0;
-}
-
 int64_t bw_work_poll(uint64_t ch, uint64_t *kind, uint64_t *gen, uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *len) {
     bw_lock();
     BwChannel *c0 = channel_at(ch);

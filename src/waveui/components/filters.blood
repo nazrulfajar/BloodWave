@@ -13,6 +13,15 @@ fn bw_search_tab_line_width(width: f32) -> f32 {
     }
 }
 
+fn bw_hit_style<M>(mut v: ui.View<M>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.0)),
+        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.04)),
+        pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.08)),
+        radius: 12.0,
+    })
+}
+
 fn bw_switch_glyph<M>(mut v: ui.View<M>, on: bool, st: DesignStyles) {
     let knob_st = v.style(ui.Style { bg: .Some(bw_knob_white()), radius: 13.0 })
     v.row("track", ui.Box { w: .Fixed(BW_SWITCH_W), h: .Fixed(BW_SWITCH_H), style: if on { st.toggle_on } else { st.toggle_off }, gap: 0.0, align: .Center }) { mut v =>
@@ -96,7 +105,8 @@ fn bw_switch<M>(mut v: ui.View<M>, key: str, on: bool, st: DesignStyles, move ms
     v.row("box", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         bw_switch_glyph(mut v, on, st)
     }
-    v.button_box("hit", "", .Fill, .Fill, ui.StyleId.none(), move msg)
+    let hit_st = bw_hit_style(mut v)
+    v.button_box("hit", "", .Fill, .Fill, hit_st, move msg)
     v.describe_switch(on)
     v.describe_click_label(label)
     v.end(move group)
@@ -112,7 +122,8 @@ fn bw_switch_row<M>(mut v: ui.View<M>, st: DesignStyles, key: str, label: str, o
             bw_switch_glyph(mut v, on, st)
         }
     }
-    v.button_box("hit", "", .Fill, .Fill, ui.StyleId.none(), move msg)
+    let hit_st = bw_hit_style(mut v)
+    v.button_box("hit", "", .Fill, .Fill, hit_st, move msg)
     v.describe_switch(on)
     v.describe_click_label(label)
     v.end(move group)
@@ -137,7 +148,8 @@ fn bw_preference_row<M>(mut v: ui.View<M>, key: str, label: str, icon: BwIcon, w
     v.row("sep", ui.Box { w: .Fill, h: .Fixed(BW_ROW_QUICK_H), pad: ui.Insets { left: 54.0, top: 59.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
     }
-    v.button_box("hit", "", .Fill, .Fill, ui.StyleId.none(), move msg)
+    let hit_st = bw_hit_style(mut v)
+    v.button_box("hit", "", .Fill, .Fill, hit_st, move msg)
     if with_switch {
         v.describe_switch(on)
     }

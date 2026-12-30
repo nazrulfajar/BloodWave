@@ -9,7 +9,6 @@ shareable extern service BwWork {
     fn read(ch: u64, mut out: [u8]) -> i64 = "bw_work_read"
     fn done(ch: u64) -> i64 = "bw_work_done"
     fn complete(ch: u64, kind: u64, gen: u64, a: u64, b: u64, c: u64, data: [u8]) -> i64 = "bw_work_complete"
-    fn complete2(ch: u64, kind: u64, gen: u64, a: u64, b: u64, c: u64, head: [u8], body: [u8]) -> i64 = "bw_work_complete2"
     fn poll(ch: u64, mut kind: u64, mut gen: u64, mut a: u64, mut b: u64, mut c: u64, mut len: u64) -> i64 = "bw_work_poll"
     fn read_result(ch: u64, mut out: [u8]) -> i64 = "bw_work_read_result"
     fn free_result(ch: u64) -> i64 = "bw_work_free_result"
@@ -193,6 +192,18 @@ fn decode_hls_payload(text: str) -> Option<DecodedHls> {
     })
 }
 
+fn pack_chunk_payload(url: str, body: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in text_to_bytes(url) {
+        out.push(b)
+    }
+    out.push(10u8)
+    for b in body {
+        out.push(b)
+    }
+    out
+}
+
 fn split_chunk_payload(data: Vec<u8>) -> (str, Vec<u8>) {
     let nl = std.u64.MAX
     for i in 0..data.len() {
@@ -316,8 +327,8 @@ fn handle_media_job(kind: u64, gen: u64, a: u64, b: u64, c: u64, data: Vec<u8>) 
         let chunk_opt = try { bloodwave.stream.fetch_stream_chunk(video_id, url, a, b)? } catch { e => .None }
         match chunk_opt {
             .Some(chunk) => {
-                let url_bytes = text_to_bytes(chunk.url)
-                let _ = BwWork.complete2(WORK_CH_MEDIA, RES_WEBM_CHUNK, gen, a, 0, 0, url_bytes.view_of(), chunk.data.view_of())
+                let payload = pack_chunk_payload(chunk.url.clone(), chunk.data)
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_WEBM_CHUNK, gen, a, 0, 0, payload.view_of())
             }
             .None => {
                 let _ = BwWork.complete(WORK_CH_MEDIA, RES_WEBM_ERR, gen, a, b, 0, [])

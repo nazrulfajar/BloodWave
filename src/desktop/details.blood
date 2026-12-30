@@ -988,8 +988,15 @@ fn desktop_page_back(mut s: State) -> bool {
 fn desktop_page_title(s: State) -> str {
     match s.detail {
         .Some(key) => {
-            let title = detail_title(s, key)
-            if title.is_empty() { "Detail" } else { title }
+            if key.kind == "artist" {
+                "Artis"
+            } else if key.kind == "album" {
+                "Album"
+            } else if key.kind == "playlist" {
+                "Playlist"
+            } else {
+                "Lagu"
+            }
         }
         .None => bw_page_title(s.page),
     }
@@ -1151,72 +1158,85 @@ fn bw_detail_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let kind_label = detail_kind_label(key.clone())
     let list_title = detail_list_title(key.clone())
     let album_mode = key.kind == "album"
+    let wide_playlist = key.kind == "playlist" && key.media.id != "session-queue"
+    let narrow = v.width() < 1100.0
+    let left_w = if narrow { 280.0 } else { 360.0 }
+    let cover_sz = if narrow { 260.0 } else { 340.0 }
     let cover_art = match tracks.get_cloned(0) {
         .Some(first) => artwork_id(s, first.video_id.clone()),
         .None => ui.ImageId.none(),
     }
-    v.row("detailrow", ui.Box { gap: 32.0 }) { mut v =>
-        v.col("detailleft", ui.Box { w: .Fixed(360.0), gap: 12.0 }) { mut v =>
-            bw_cover_art(mut v, "dcover", title.clone(), cover_art, 340.0, 110.0, st.cover_hero, st.letter_hero)
-            v.text_box("dkind", kind_label, .Fill, .Fixed(18.0), st.txt_accent14)
-            v.text_box("dtitle", title, .Fill, .Fixed(64.0), st.txt_page)
-            v.text_box("dsub", subtitle, .Fill, .Fixed(46.0), st.txt_muted16)
-            if !description.is_empty() {
-                v.text_box("ddesc", description, .Fill, .Fixed(64.0), st.txt_muted14)
+    v.col("detailpage", ui.Box { gap: 18.0 }) { mut v =>
+        if wide_playlist {
+            v.col("plwide", ui.Box { style: st.panel, gap: 0.0 }) { mut v =>
+                bw_playlist_panel(s, mut v, st, key.clone())
             }
-            if playable.is_empty() {
-                v.text_box("dunavailable", "Tidak ada item yang dapat diputar di halaman ini.", .Fill, .Fixed(44.0), st.txt_muted14)
-            } else {
-                v.row("dactions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    v.button_box("dplay", "Putar", .Fixed(112.0), .Fixed(46.0), st.btn_red, Msg.SearchTabPicked("__detail:play_all"))
-                    v.button_box("dshuffle", "Acak", .Fixed(108.0), .Fixed(46.0), st.btn_ghost, Msg.SearchTabPicked("__detail:shuffle"))
+        }
+        v.row("detailrow", ui.Box { gap: 32.0 }) { mut v =>
+            v.col("detailleft", ui.Box { w: .Fixed(left_w), gap: 12.0 }) { mut v =>
+                bw_cover_art(mut v, "dcover", title.clone(), cover_art, cover_sz, 110.0, st.cover_hero, st.letter_hero)
+                v.text_box("dkind", kind_label, .Fill, .Fixed(18.0), st.txt_accent14)
+                v.text_box("dtitle", title, .Fill, .Fixed(64.0), st.txt_page)
+                v.text_box("dsub", subtitle, .Fill, .Fixed(46.0), st.txt_muted16)
+                if !description.is_empty() {
+                    v.text_box("ddesc", description, .Fill, .Fixed(64.0), st.txt_muted14)
+                }
+                if playable.is_empty() {
+                    v.text_box("dunavailable", "Tidak ada item yang dapat diputar di halaman ini.", .Fill, .Fixed(44.0), st.txt_muted14)
+                } else {
+                    v.row("dactions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        v.button_box("dplay", "Putar", .Fixed(112.0), .Fixed(46.0), st.btn_red, Msg.SearchTabPicked("__detail:play_all"))
+                        v.button_box("dshuffle", "Acak", .Fixed(108.0), .Fixed(46.0), st.btn_ghost, Msg.SearchTabPicked("__detail:shuffle"))
+                    }
+                }
+                if !wide_playlist {
+                    bw_collection_actions(s, mut v, st, key.clone())
                 }
             }
-            bw_collection_actions(s, mut v, st, key.clone())
-        }
-        v.col("detailright", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            v.row("detailhead", ui.Box { align: .Center }) { mut v =>
-                v.text_box("dt", list_title, .Fill, .Fixed(30.0), st.txt_section24)
-                v.text_box("dm", "${tracks.len()} lagu", .Fixed(180.0), .Fixed(20.0), st.txt_muted14)
-            }
-            if tracks.is_empty() {
-                bw_empty(mut v, st, "Belum ada lagu", "Data untuk halaman ini belum tersedia.")
-            } else {
-                for i in 0..tracks.len() {
-                    let track = match tracks.get_cloned(i) {
-                        .Some(x) => x,
-                        .None => continue,
-                    }
-                    if album_mode && track.disc_no > 0u64 {
-                        let prev_disc = if i == 0u64 {
-                            0u64
-                        } else {
-                            match tracks.get_cloned(i - 1u64) {
-                                .Some(prev) => prev.disc_no,
-                                .None => 0u64,
+            v.col("detailright", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                v.row("detailhead", ui.Box { align: .Center }) { mut v =>
+                    v.text_box("dt", list_title, .Fill, .Fixed(30.0), st.txt_section24)
+                    v.text_box("dm", "${tracks.len()} lagu", .Fixed(180.0), .Fixed(20.0), st.txt_muted14)
+                }
+                if tracks.is_empty() {
+                    bw_empty(mut v, st, "Belum ada lagu", "Data untuk halaman ini belum tersedia.")
+                } else {
+                    for i in 0..tracks.len() {
+                        let track = match tracks.get_cloned(i) {
+                            .Some(x) => x,
+                            .None => continue,
+                        }
+                        if album_mode && track.disc_no > 0u64 {
+                            let prev_disc = if i == 0u64 {
+                                0u64
+                            } else {
+                                match tracks.get_cloned(i - 1u64) {
+                                    .Some(prev) => prev.disc_no,
+                                    .None => 0u64,
+                                }
+                            }
+                            if track.disc_no != prev_disc {
+                                v.text_box("disc${i}", "Disc ${track.disc_no}", .Fill, .Fixed(24.0), st.txt_section18)
                             }
                         }
-                        if track.disc_no != prev_disc {
-                            v.text_box("disc${i}", "Disc ${track.disc_no}", .Fill, .Fixed(24.0), st.txt_section18)
-                        }
-                    }
-                    let row = detail_row_target(s, i, track.clone())
-                    let current = home_media_is_current(s, detail_track_media(track.clone()))
-                    let occurrence = if key.kind == "playlist" && key.media.id != "session-queue" {
-                        match host_find_playlist(s, key.media.id.clone()) {
-                            .Some(pl) => match pl.items.get_cloned(i) {
-                                .Some(item) => item.occurrence_id,
+                        let row = detail_row_target(s, i, track.clone())
+                        let current = home_media_is_current(s, detail_track_media(track.clone()))
+                        let occurrence = if key.kind == "playlist" && key.media.id != "session-queue" {
+                            match host_find_playlist(s, key.media.id.clone()) {
+                                .Some(pl) => match pl.items.get_cloned(i) {
+                                    .Some(item) => item.occurrence_id,
+                                    .None => 0u64,
+                                },
                                 .None => 0u64,
-                            },
-                            .None => 0u64,
+                            }
+                        } else {
+                            0u64
                         }
-                    } else {
-                        0u64
-                    }
-                    if occurrence > 0u64 {
-                        bw_playlist_detail_row(s, mut v, st, row, track, i, current, occurrence)
-                    } else {
-                        bw_detail_track_row(mut v, st, row, track.clone(), artwork_id(s, track.video_id.clone()), i, album_mode, current)
+                        if occurrence > 0u64 {
+                            bw_playlist_detail_row(s, mut v, st, row, track, i, current, occurrence)
+                        } else {
+                            bw_detail_track_row(mut v, st, row, track.clone(), artwork_id(s, track.video_id.clone()), i, album_mode, current)
+                        }
                     }
                 }
             }

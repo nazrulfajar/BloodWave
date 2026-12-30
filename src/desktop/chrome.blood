@@ -48,43 +48,43 @@ fn bw_side_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, icon
 fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let lib = bw_is_library_page(s.page)
     v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR_WIDTH - 1.0), h: .Fill, style: st.bar_bg, gap: 0.0 }) { mut v =>
-        v.spacer("topspace", .Fill, .Fixed(71.0))
+        v.spacer("topspace", .Fill, .Fixed(56.0))
         v.row("brand", ui.Box { h: .Fixed(36.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
             bw_brand_full(mut v, "logo", st)
         }
-        v.spacer("gapbrand", .Fill, .Fixed(38.0))
+        v.spacer("gapbrand", .Fill, .Fixed(24.0))
         let padx = ui.Insets { left: 14.0, top: 0.0, right: 13.0, bottom: 0.0 }
         v.col("navlist", ui.Box { gap: 3.0, pad: padx }) { mut v =>
             bw_side_row(mut v, st, "nav-home", "Beranda", if s.page == Page.Home { .Home } else { .HomeOff }, s.page == Page.Home, s.page == Page.Home, Msg.Navigate(Page.Home))
             bw_side_row(mut v, st, "nav-search", "Cari", .Search, s.page == Page.SearchPage, false, Msg.Navigate(Page.SearchPage))
             bw_side_row(mut v, st, "nav-explore", "Jelajah", .Sunset, s.page == Page.Explore, false, Msg.Navigate(Page.Explore))
-            bw_side_row(mut v, st, "nav-podcasts", "Podcast", .Mic, s.page == Page.Podcasts, false, Msg.Navigate(Page.Podcasts))
-            let lib_on = s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked || s.page == Page.Artist || s.page == Page.Album || s.page == Page.Playlist || s.page == Page.Settings || s.page == Page.Recap
+            bw_side_row(mut v, st, "nav-podcasts", "Podcast", .Podcast, s.page == Page.Podcasts, false, Msg.Navigate(Page.Podcasts))
+            let lib_on = s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked || s.page == Page.Artist || s.page == Page.Album || s.page == Page.Playlist || s.page == Page.Recap
             bw_side_row(mut v, st, "nav-library", "Pustaka", .Library, lib_on, false, Msg.Navigate(Page.Library))
         }
         if lib {
-            v.spacer("gc", .Fill, .Fixed(24.0))
+            v.spacer("gc", .Fill, .Fixed(20.0))
             v.row("collabelrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(18.0) }) { mut v =>
                 v.text_box("collabel", "Koleksi", .Fill, .Fixed(18.0), st.txt_nav_muted)
             }
-            v.spacer("gapk", .Fill, .Fixed(10.0))
+            v.spacer("gapk", .Fill, .Fixed(8.0))
             v.col("navlist2", ui.Box { gap: 3.0, pad: padx }) { mut v =>
-                bw_side_row(mut v, st, "nav-artist", "Artis", .Heart, s.page == Page.Artist, false, Msg.Navigate(Page.Artist))
-                bw_side_row(mut v, st, "nav-album", "Album", .Device, s.page == Page.Album, false, Msg.Navigate(Page.Album))
+                bw_side_row(mut v, st, "nav-artist", "Artis", .Artist, s.page == Page.Artist, false, Msg.Navigate(Page.Artist))
+                bw_side_row(mut v, st, "nav-album", "Album", .Album, s.page == Page.Album, false, Msg.Navigate(Page.Album))
                 bw_side_row(mut v, st, "nav-playlist", "Playlist", .Playlist, s.page == Page.Playlist, false, Msg.Navigate(Page.Playlist))
-                bw_side_row(mut v, st, "nav-recap", "Rekap", .Recent, s.page == Page.Recap, false, Msg.Navigate(Page.Recap))
+                bw_side_row(mut v, st, "nav-recap", "Rekap", .Chart, s.page == Page.Recap, false, Msg.Navigate(Page.Recap))
             }
-            v.spacer("gq2", .Fill, .Fixed(16.0))
+            v.spacer("gq2", .Fill, .Fixed(12.0))
             v.col("navsettings", ui.Box { pad: padx }) { mut v =>
                 bw_side_row(mut v, st, "nav-settings", "Pengaturan", .Settings, s.page == Page.Settings, false, Msg.Navigate(Page.Settings))
             }
             v.spacer("grow", .Fill, .Fill)
         } else {
-            v.spacer("gses", .Fill, .Fixed(40.0))
+            v.spacer("gses", .Fill, .Fixed(24.0))
             v.row("sesrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(18.0) }) { mut v =>
                 v.text_box("seslabel", "Sesi ini", .Fill, .Fixed(18.0), st.txt_nav_muted)
             }
-            v.spacer("gq", .Fill, .Fixed(10.0))
+            v.spacer("gq", .Fill, .Fixed(8.0))
             v.col("queuewrap", ui.Box { pad: padx }) { mut v =>
                 bw_queue_session(mut v, "nav-queue", s.player.entries.len(), s.queue_open, st, Msg.ToggleQueue)
             }
@@ -93,14 +93,14 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
                 v.row("nowemptyrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(20.0) }) { mut v =>
                     v.text_box("nowempty", "Belum ada lagu diputar", .Fill, .Fixed(20.0), st.txt_muted14)
                 }
-                v.spacer("bottome", .Fill, .Fixed(32.0))
+                v.spacer("bottome", .Fill, .Fixed(24.0))
             } else {
-                v.spacer("gnow", .Fill, .Fixed(63.0))
+                v.spacer("gnow", .Fill, .Fixed(16.0))
                 v.row("nowlabelrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
                     bw_waveform_icon(mut v, "nowwave", 18.5, 24.0, bw_red())
                     v.text_box("nowlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(17.0), st.txt_accent14)
                 }
-                v.spacer("gcover", .Fill, .Fixed(11.0))
+                v.spacer("gcover", .Fill, .Fixed(8.0))
                 v.row("nowcoverrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 27.0, bottom: 0.0 } }) { mut v =>
                     bw_cover_art(mut v, "nowcover", bw_cur_title(s), current_artwork_id(s), 192.0, 56.0, st.cover_lg, st.letter_lg)
                 }
@@ -110,12 +110,38 @@ fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     }
 }
 
+fn bw_rail(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let lib_on = s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked || s.page == Page.Artist || s.page == Page.Album || s.page == Page.Playlist || s.page == Page.Recap
+    v.col("rail", ui.Box { w: .Fixed(71.0), h: .Fill, style: st.bar_bg, gap: 6.0, align: .Center, pad: ui.Insets { left: 0.0, top: 56.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("railbrand", ui.Box { w: .Fixed(48.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+            bw_brand_symbol(mut v, "railmark", st)
+        }
+        v.spacer("railgap", .Fill, .Fixed(18.0))
+        bw_rail_item(mut v, "rail-home", "Beranda", .HomeOff, .Home, s.page == Page.Home, st, Msg.Navigate(Page.Home))
+        bw_rail_item(mut v, "rail-search", "Cari", .Search, .Search, s.page == Page.SearchPage, st, Msg.Navigate(Page.SearchPage))
+        bw_rail_item(mut v, "rail-explore", "Jelajah", .Sunset, .Sunset, s.page == Page.Explore, st, Msg.Navigate(Page.Explore))
+        bw_rail_item(mut v, "rail-podcasts", "Podcast", .Podcast, .Podcast, s.page == Page.Podcasts, st, Msg.Navigate(Page.Podcasts))
+        bw_rail_item(mut v, "rail-library", "Pustaka", .Library, .Library, lib_on, st, Msg.Navigate(Page.Library))
+        v.spacer("railgrow", .Fill, .Fill)
+        bw_rail_item(mut v, "rail-queue", "Antrean", .Queue, .Queue, s.queue_open, st, Msg.ToggleQueue)
+        bw_rail_item(mut v, "rail-settings", "Pengaturan", .Settings, .Settings, s.page == Page.Settings, st, Msg.Navigate(Page.Settings))
+        v.spacer("railbottom", .Fill, .Fixed(16.0))
+    }
+}
+
 fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     let show_back = desktop_show_back(s)
-    let sw = if s.queue_open { 462.0 } else { 471.0 }
+    let window_w = v.width()
+    let use_rail = window_w < 1000.0
+    let margin = if use_rail { 24.0 } else { PAGE_MARGIN }
+    let nav_w = if use_rail { 72.0 } else { SIDEBAR_WIDTH }
+    let panel_w = if s.queue_open { QUEUE_WIDTH } else { 0.0 }
+    let row_w = window_w - nav_w - 1.0 - 2.0 * margin - panel_w
+    let sw_raw = if row_w < 760.0 { row_w - 278.0 } else if s.queue_open { 462.0 } else { 471.0 }
+    let sw = if sw_raw < 160.0 { 160.0 } else { sw_raw }
     v.col("header", ui.Box { h: .Fixed(88.0), gap: 0.0 }) { mut v =>
         v.spacer("hpad", .Fill, .Fixed(8.0))
-        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets { left: PAGE_MARGIN, top: 0.0, right: PAGE_MARGIN, bottom: 0.0 } }) { mut v =>
+        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets { left: margin, top: 0.0, right: margin, bottom: 0.0 } }) { mut v =>
             if show_back {
                 bw_circle_button(mut v, "back", .ChevronLeft, false, "Kembali", st, Msg.PageBack)
                 v.spacer("bksp", .Fixed(12.0), .Fixed(1.0))

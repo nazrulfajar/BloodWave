@@ -55,13 +55,13 @@ fn bw_kit_desktop_nav(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
             }
         }
         v.row("nav-menu", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
-            bw_collection_menu_item(mut v, "menu-artists", "Artis", .Heart, true, st, Msg.Navigate(Page.Artist))
-            bw_collection_menu_item(mut v, "menu-albums", "Album", .Device, false, st, Msg.Navigate(Page.Album))
+            bw_collection_menu_item(mut v, "menu-artists", "Artis", .Artist, true, st, Msg.Navigate(Page.Artist))
+            bw_collection_menu_item(mut v, "menu-albums", "Album", .Album, false, st, Msg.Navigate(Page.Album))
         }
         let lib_desk_w = if width >= 522.0 { 522.0 } else { width }
-        bw_library_destination(mut v, "lib-desktop", "Artis", "Laut Dalam", .Heart, lib_desk_w, 64.0, true, st, Msg.Navigate(Page.Artist))
+        bw_library_destination(mut v, "lib-desktop", "Artis", "Laut Dalam", .Artist, lib_desk_w, 64.0, true, st, Msg.Navigate(Page.Artist))
         let lib_mobile_w = if width >= 372.0 { 372.0 } else { width }
-        bw_library_destination(mut v, "lib-mobile", "Lagu di Perangkat", "", .Library, lib_mobile_w, 72.0, false, st, Msg.Navigate(Page.LocalSongs))
+        bw_library_destination(mut v, "lib-mobile", "Lagu di Perangkat", "", .Device, lib_mobile_w, 72.0, false, st, Msg.Navigate(Page.LocalSongs))
     }
 }
 

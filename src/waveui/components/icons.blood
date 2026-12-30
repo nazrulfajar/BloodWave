@@ -1,7 +1,7 @@
 namespace bloodwave
 
 @derive(Copy, Eq)
-enum BwIcon { Search, Home, HomeOff, Library, Queue, Sunset, Headphones, Moon, Mic, Prev, Next, Play, Pause, Stop, Rewind, Forward, Lyrics, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Close, Dots, Heart, Device, Playlist, Recent, Settings }
+enum BwIcon { Search, Home, HomeOff, Library, Queue, Sunset, Headphones, Moon, Mic, Prev, Next, Play, Pause, Stop, Rewind, Forward, Lyrics, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Close, Dots, Heart, Device, Playlist, Recent, Settings, Artist, Album, Podcast, Chart }
 
 // Ikon vektor untuk WaveUI. Koordinat mengikuti ekspor SVG FigCraft
 // (garis 1.9 px, ujung bulat) agar tampilan sama dengan acuan.
@@ -367,18 +367,48 @@ fn ic_paint(mut c: ui.canvas.Ctx, kind: BwIcon, w: f32, h: f32, ink: ui.Color) {
         }
         .Settings => {
             let st = ic_st(ink, sw)
-            ic_circle_stroke(mut c, w * 0.5, h * 0.5, w * 0.27, sw, ink)
-            // Gigi luar disederhanakan menjadi delapan jari-jari pendek.
+            let tooth = ic_st(ink, 2.7)
+            ic_circle_stroke(mut c, w * 0.5, h * 0.5, w * 0.26, sw, ink)
+            ic_circle_fill(mut c, w * 0.5, h * 0.5, w * 0.075, ink)
             for i in 0..8u64 {
                 let a = i.to_f32() * 0.7853982
-                let r0 = w * 0.34
+                let r0 = w * 0.30
                 let r1 = w * 0.46
                 c.line(
                     ui.canvas.Pt.new(w * 0.5 + std.f32.cos(a) * r0, h * 0.5 + std.f32.sin(a) * r0),
                     ui.canvas.Pt.new(w * 0.5 + std.f32.cos(a) * r1, h * 0.5 + std.f32.sin(a) * r1),
-                    st,
+                    tooth,
                 )
             }
+        }
+        .Artist => {
+            let sx = w / 20.0
+            let sy = h / 20.0
+            let st = ic_st(ink, sw)
+            ic_circle_stroke(mut c, 10.0 * sx, 6.3 * sy, 3.7 * sx, sw, ink)
+            c.arc(ui.canvas.Pt.new(10.0 * sx, 19.2 * sy), 6.9 * sx, 3.1415927, 6.2831853, st)
+        }
+        .Album => {
+            let m = if w < h { w } else { h }
+            ic_circle_stroke(mut c, w * 0.5, h * 0.5, m * 0.42, sw, ink)
+            ic_circle_fill(mut c, w * 0.5, h * 0.5, m * 0.12, ink)
+            ic_arc(mut c, w * 0.5, h * 0.5, m * 0.26, 0.35, 1.35, sw * 0.8, ink)
+        }
+        .Podcast => {
+            let sx = w / 20.0
+            let sy = h / 20.0
+            let st = ic_st(ink, sw)
+            ic_circle_fill(mut c, 10.0 * sx, 10.5 * sy, 2.2 * sx, ink)
+            c.line(ui.canvas.Pt.new(10.0 * sx, 12.6 * sy), ui.canvas.Pt.new(10.0 * sx, 18.4 * sy), st)
+            c.arc(ui.canvas.Pt.new(10.0 * sx, 10.5 * sy), 5.0 * sx, -0.78, 0.78, st)
+            c.arc(ui.canvas.Pt.new(10.0 * sx, 10.5 * sy), 5.0 * sx, 3.1415927 - 0.78, 3.1415927 + 0.78, st)
+            c.arc(ui.canvas.Pt.new(10.0 * sx, 10.5 * sy), 8.2 * sx, -0.66, 0.66, st)
+            c.arc(ui.canvas.Pt.new(10.0 * sx, 10.5 * sy), 8.2 * sx, 3.1415927 - 0.66, 3.1415927 + 0.66, st)
+        }
+        .Chart => {
+            ic_round_rect_fill(mut c, w * 0.12, h * 0.54, w * 0.20, h * 0.36, w * 0.06, ink)
+            ic_round_rect_fill(mut c, w * 0.40, h * 0.22, w * 0.20, h * 0.68, w * 0.06, ink)
+            ic_round_rect_fill(mut c, w * 0.68, h * 0.38, w * 0.20, h * 0.52, w * 0.06, ink)
         }
     }
 }
@@ -428,6 +458,10 @@ fn bw_icon_w(k: BwIcon) -> f32 {
         .Playlist => 19.9,
         .Recent => 19.9,
         .Settings => 20.7,
+        .Artist => 20.0,
+        .Album => 20.0,
+        .Podcast => 20.0,
+        .Chart => 20.0,
     }
 }
 
@@ -461,6 +495,10 @@ fn bw_icon_h(k: BwIcon) -> f32 {
         .Playlist => 18.9,
         .Recent => 19.9,
         .Settings => 22.3,
+        .Artist => 20.0,
+        .Album => 20.0,
+        .Podcast => 20.0,
+        .Chart => 20.0,
     }
 }
 

@@ -1790,33 +1790,50 @@ fn bw_library_track_list(s: State, mut v: ui.View<Msg>, st: DesignStyles, empty_
     }
 }
 
+fn bw_library_destinations(s: State, mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    let list_st = v.style(ui.Style { bg: .Some(bw_surface()), radius: 16.0, clip_children: true })
+    v.col("libpanel", ui.Box { w: .Fixed(width), style: list_st, gap: 0.0 }) { mut v =>
+        bw_library_destination(mut v, "row-recent", "Baru Diputar", "${s.play_history.len()} lagu", .Recent, width, 64.0, true, st, Msg.Navigate(Page.Recent))
+        bw_library_destination(mut v, "row-liked", "Lagu Disukai", "${s.library.likes.len()} lagu", .Heart, width, 64.0, true, st, Msg.Navigate(Page.Liked))
+        bw_library_destination(mut v, "row-artist", "Artis Diikuti", "${s.library.followed_artists.len()} artis", .Artist, width, 64.0, true, st, Msg.Navigate(Page.Artist))
+        bw_library_destination(mut v, "row-album", "Album Tersimpan", "${s.library.saved_albums.len()} album", .Album, width, 64.0, true, st, Msg.Navigate(Page.Album))
+        bw_library_destination(mut v, "row-playlist", "Playlist", "${s.library.playlists.len()} playlist", .Playlist, width, 64.0, true, st, Msg.Navigate(Page.Playlist))
+        bw_library_destination(mut v, "row-local", "Lagu di Perangkat", "${s.library.device_files.len()} file", .Device, width, 64.0, false, st, Msg.Navigate(Page.LocalSongs))
+    }
+}
+
 fn bw_library_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let content_w = bloodwave.layout.metrics(v.width(), s.queue_open).content_width
+    let dest_w = if content_w < 522.0 { content_w } else { 522.0 }
+    let narrow = v.width() < 1240.0
     v.col("libraryhost", ui.Box { gap: 14.0 }) { mut v =>
-        v.row("libtop", ui.Box { gap: 20.0 }) { mut v =>
-            v.col("libpanelwrap", ui.Box { w: .Fixed(522.0) }) { mut v =>
-                let list_st = v.style(ui.Style { bg: .Some(bw_surface()), radius: 16.0, clip_children: true })
-                v.col("libpanel", ui.Box { w: .Fixed(522.0), style: list_st, gap: 0.0 }) { mut v =>
-                    bw_library_destination(mut v, "row-recent", "Baru Diputar", "${s.play_history.len()} lagu", .Recent, 522.0, 64.0, true, st, Msg.Navigate(Page.Recent))
-                    bw_library_destination(mut v, "row-liked", "Lagu Disukai", "${s.library.likes.len()} lagu", .Heart, 522.0, 64.0, true, st, Msg.Navigate(Page.Liked))
-                    bw_library_destination(mut v, "row-artist", "Artis Diikuti", "${s.library.followed_artists.len()} artis", .Mic, 522.0, 64.0, true, st, Msg.Navigate(Page.Artist))
-                    bw_library_destination(mut v, "row-album", "Album Tersimpan", "${s.library.saved_albums.len()} album", .Device, 522.0, 64.0, true, st, Msg.Navigate(Page.Album))
-                    bw_library_destination(mut v, "row-playlist", "Playlist", "${s.library.playlists.len()} playlist", .Playlist, 522.0, 64.0, true, st, Msg.Navigate(Page.Playlist))
-                    bw_library_destination(mut v, "row-local", "Lagu di Perangkat", "${s.library.device_files.len()} file", .Library, 522.0, 64.0, false, st, Msg.Navigate(Page.LocalSongs))
+        if narrow {
+            v.col("libtopnarrow", ui.Box { gap: 16.0 }) { mut v =>
+                bw_library_destinations(s, mut v, st, dest_w)
+                v.col("librecapn", ui.Box { w: .Fill }) { mut v =>
+                    bw_recap_card(mut v, st)
                 }
             }
-            v.col("librecap", ui.Box { w: .Fill }) { mut v =>
-                bw_recap_card(mut v, st)
+        } else {
+            v.row("libtop", ui.Box { gap: 20.0 }) { mut v =>
+                v.col("libpanelwrap", ui.Box { w: .Fixed(522.0) }) { mut v =>
+                    bw_library_destinations(s, mut v, st, 522.0)
+                }
+                v.col("librecap", ui.Box { w: .Fill }) { mut v =>
+                    bw_recap_card(mut v, st)
+                }
             }
         }
         bw_lib_tab_row(s, mut v, st, ["Lagu", "Album", "Artis", "Playlist", "Podcast"], "libtabs1")
         bw_lib_tab_row(s, mut v, st, ["Unduhan", "Disukai", "Riwayat", "Perangkat", "Unggahan"], "libtabs2")
+        let query_w = if narrow { 250.0 } else { 520.0 }
         v.row("libtools", ui.Box { gap: 10.0, align: .Center, h: .Fixed(48.0) }) { mut v =>
-            v.col("libquerycol", ui.Box { w: .Fixed(520.0) }) { mut v =>
+            v.col("libquerycol", ui.Box { w: .Fixed(query_w) }) { mut v =>
                 v.field("libquery", "Cari di pustaka", s.lib_query.clone(), ui.FieldSpec { style: st.field }, |move text| .QueryChanged(move text))
             }
             v.button_box("libsort", "Urutkan: ${s.lib_sort}", .Fixed(170.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:sort"))
             v.button_box("librefresh", "Muat ulang", .Fixed(130.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:refresh"))
-            if library_has_more(s) {
+            if library_has_more(s) && !narrow {
                 v.button_box("libmore", "Tampilkan lebih banyak", .Fixed(200.0), .Fixed(40.0), st.btn_ghost, Msg.SearchTabPicked("__lib:more_list"))
             }
         }
@@ -2063,7 +2080,7 @@ fn bw_local_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 fn bw_recent_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("recent", ui.Box { gap: 14.0 }) { mut v =>
         v.row("rhead", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.text_box("rtitle", "Baru Diputar", .Fill, .Fixed(30.0), st.txt_section24)
+            v.spacer("rheadgap", .Fill, .Fixed(1.0))
             v.button_box("rpause", if s.play_history.paused { "Lanjutkan riwayat" } else { "Jeda riwayat" }, .Fixed(160.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:pause"))
             v.button_box("rclear", "Hapus semua", .Fixed(120.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_history"))
         }
@@ -2102,7 +2119,7 @@ fn bw_recent_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 fn bw_liked_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("liked", ui.Box { gap: 14.0 }) { mut v =>
         v.row("lhead", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.text_box("dtitle", "Lagu Disukai", .Fill, .Fixed(30.0), st.txt_section24)
+            v.spacer("lheadgap", .Fill, .Fixed(1.0))
             v.text_box("lcount", "${s.library.likes.len()} lagu", .Fixed(100.0), .Fixed(20.0), st.txt_muted14)
             v.button_box("ldislikes", "Tidak suka semua", .Fixed(160.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:bulk_dislike_likes"))
             v.button_box("lclear", "Hapus semua suka", .Fixed(160.0), .Fixed(36.0), st.btn_ghost, Msg.SearchTabPicked("__lib:clear_likes"))
@@ -2116,7 +2133,6 @@ fn bw_liked_host(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
 
 fn bw_playlists(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
     v.col("playlists", ui.Box { gap: 14.0 }) { mut v =>
-        v.text_box("pltitle", "Playlist", .Fill, .Fixed(30.0), st.txt_section24)
         v.row("plnewrow", ui.Box { gap: 10.0, align: .Center, h: .Fixed(48.0) }) { mut v =>
             v.col("plnewcol", ui.Box { w: .Fixed(520.0) }) { mut v =>
                 v.field("plnew", "Nama playlist baru", s.lib_input.clone(), ui.FieldSpec { style: st.field }, |move text| .PathChanged(move text))
