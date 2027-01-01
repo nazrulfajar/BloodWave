@@ -5686,8 +5686,11 @@ static const uint64_t BWListDetail = 4;
 #pragma mark - Playback Logic
 
 #if TARGET_OS_SIMULATOR
+// simctl can return just the PID when a smoke assertion terminates the app.
+#define abort() do { fprintf(stderr, "iOS smoke failed at main.m:%d\n", __LINE__); __builtin_abort(); } while (0)
 - (void)runSmokeTest {
     if (![NSProcessInfo.processInfo.arguments containsObject:@"--smoke"]) return;
+    fprintf(stderr, "Starting iOS smoke assertions\n");
     NSURL *fixture = [NSBundle.mainBundle URLForResource:@"fixture" withExtension:@"wav"];
     NSData *legacyData = [@"{\"musicResponsiveListItemRenderer\":{\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"abc\"}}}}" dataUsingEncoding:NSUTF8StringEncoding];
     NSData *parsed = Transform(2, legacyData);
@@ -6199,8 +6202,11 @@ static const uint64_t BWListDetail = 4;
     [self clearProfileData];
 
     [self replace:@[song]];
+    [self showSection:BWSectionPlayer];
+    fprintf(stderr, "Starting iOS fixture playback\n");
     [self selectSongAtIndex:0];
 }
+#undef abort
 #endif
 
 - (void)dealloc {
@@ -7086,7 +7092,13 @@ static const uint64_t BWListDetail = 4;
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     [(PlayerController *)self.window.rootViewController setForeground:YES];
 #if TARGET_OS_SIMULATOR
-    [(PlayerController *)self.window.rootViewController runSmokeTest];
+    // Finish scene activation before running the synchronous simulator checks.
+    static dispatch_once_t smokeOnce;
+    dispatch_once(&smokeOnce, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [(PlayerController *)self.window.rootViewController runSmokeTest];
+        });
+    });
 #endif
 }
 - (void)sceneWillResignActive:(UIScene *)scene {
