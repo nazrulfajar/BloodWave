@@ -1,0 +1,407 @@
+namespace bloodwave
+
+// Kerangka aplikasi: sidebar, header, antrean, player bar, dan pemilih halaman.
+
+fn bw_is_library_page(p: Page) -> bool {
+    match p {
+        .Library => true,
+        .LocalSongs => true,
+        .Recent => true,
+        .Liked => true,
+        .Artist => true,
+        .Album => true,
+        .Playlist => true,
+        .Settings => true,
+        .Recap => true,
+        .Home => false,
+        .SearchPage => false,
+        .Lyrics => false,
+        .Explore => false,
+        .Podcasts => false,
+    }
+}
+
+fn bw_page_title(p: Page) -> str {
+    match p {
+        .Home => "Beranda",
+        .SearchPage => "Cari",
+        .Library => "Pustaka",
+        .LocalSongs => "Lagu di Perangkat",
+        .Recent => "Baru Diputar",
+        .Liked => "Lagu Disukai",
+        .Lyrics => "Lirik",
+        .Artist => "Artis",
+        .Album => "Album",
+        .Playlist => "Playlist",
+        .Settings => "Pengaturan",
+        .Recap => "Rekap 2026",
+        .Explore => "Jelajah",
+        .Podcasts => "Podcast",
+    }
+}
+
+fn bw_side_row(mut v: ui.View<Msg>, st: DesignStyles, key: str, label: str, icon: BwIcon, active: bool, show_ind: bool, move msg: Msg) {
+    let _ = show_ind
+    bw_sidebar_item(mut v, key, label, icon, icon, 220.0, active, st, move msg)
+}
+
+fn bw_sidebar(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let lib = bw_is_library_page(s.page)
+    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR_WIDTH - 1.0), h: .Fill, style: st.bar_bg, gap: 0.0 }) { mut v =>
+        v.spacer("topspace", .Fill, .Fixed(56.0))
+        v.row("brand", ui.Box { h: .Fixed(36.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+            bw_brand_full(mut v, "logo", st)
+        }
+        v.spacer("gapbrand", .Fill, .Fixed(24.0))
+        let padx = ui.Insets { left: 14.0, top: 0.0, right: 13.0, bottom: 0.0 }
+        v.col("navlist", ui.Box { gap: 3.0, pad: padx }) { mut v =>
+            bw_side_row(mut v, st, "nav-home", "Beranda", if s.page == Page.Home { .Home } else { .HomeOff }, s.page == Page.Home, s.page == Page.Home, Msg.Navigate(Page.Home))
+            bw_side_row(mut v, st, "nav-search", "Cari", .Search, s.page == Page.SearchPage, false, Msg.Navigate(Page.SearchPage))
+            bw_side_row(mut v, st, "nav-explore", "Jelajah", .Sunset, s.page == Page.Explore, false, Msg.Navigate(Page.Explore))
+            bw_side_row(mut v, st, "nav-podcasts", "Podcast", .Podcast, s.page == Page.Podcasts, false, Msg.Navigate(Page.Podcasts))
+            let lib_on = s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked || s.page == Page.Artist || s.page == Page.Album || s.page == Page.Playlist || s.page == Page.Recap
+            bw_side_row(mut v, st, "nav-library", "Pustaka", .Library, lib_on, false, Msg.Navigate(Page.Library))
+        }
+        if lib {
+            v.spacer("gc", .Fill, .Fixed(20.0))
+            v.row("collabelrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(18.0) }) { mut v =>
+                v.text_box("collabel", "Koleksi", .Fill, .Fixed(18.0), st.txt_nav_muted)
+            }
+            v.spacer("gapk", .Fill, .Fixed(8.0))
+            v.col("navlist2", ui.Box { gap: 3.0, pad: padx }) { mut v =>
+                bw_side_row(mut v, st, "nav-artist", "Artis", .Artist, s.page == Page.Artist, false, Msg.Navigate(Page.Artist))
+                bw_side_row(mut v, st, "nav-album", "Album", .Album, s.page == Page.Album, false, Msg.Navigate(Page.Album))
+                bw_side_row(mut v, st, "nav-playlist", "Playlist", .Playlist, s.page == Page.Playlist, false, Msg.Navigate(Page.Playlist))
+                bw_side_row(mut v, st, "nav-recap", "Rekap", .Chart, s.page == Page.Recap, false, Msg.Navigate(Page.Recap))
+            }
+            v.spacer("gq2", .Fill, .Fixed(12.0))
+            v.col("navsettings", ui.Box { pad: padx }) { mut v =>
+                bw_side_row(mut v, st, "nav-settings", "Pengaturan", .Settings, s.page == Page.Settings, false, Msg.Navigate(Page.Settings))
+            }
+            v.spacer("grow", .Fill, .Fill)
+        } else {
+            v.spacer("gses", .Fill, .Fixed(24.0))
+            v.row("sesrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(18.0) }) { mut v =>
+                v.text_box("seslabel", "Sesi ini", .Fill, .Fixed(18.0), st.txt_nav_muted)
+            }
+            v.spacer("gq", .Fill, .Fixed(8.0))
+            v.col("queuewrap", ui.Box { pad: padx }) { mut v =>
+                bw_queue_session(mut v, "nav-queue", s.player.entries.len(), s.queue_open, st, Msg.ToggleQueue)
+            }
+            if bw_cur_title(s).is_empty() {
+                v.spacer("grow", .Fill, .Fill)
+                v.row("nowemptyrow", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(20.0) }) { mut v =>
+                    v.text_box("nowempty", "Belum ada lagu diputar", .Fill, .Fixed(20.0), st.txt_muted14)
+                }
+                v.spacer("bottome", .Fill, .Fixed(24.0))
+            } else {
+                v.spacer("gnow", .Fill, .Fixed(16.0))
+                v.row("nowlabelrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 0.0 }, h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
+                    bw_waveform_icon(mut v, "nowwave", 18.5, 24.0, bw_icon_red())
+                    v.text_box("nowlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(17.0), st.txt_accent14)
+                }
+                v.spacer("gcover", .Fill, .Fixed(8.0))
+                v.row("nowcoverrow", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 27.0, bottom: 0.0 } }) { mut v =>
+                    bw_cover_art(mut v, "nowcover", bw_cur_title(s), current_artwork_id(s), 192.0, 56.0, st.cover_lg, st.letter_lg)
+                }
+                v.spacer("bottompad", .Fill, .Fill)
+            }
+        }
+    }
+}
+
+fn bw_rail(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let lib_on = s.page == Page.Library || s.page == Page.LocalSongs || s.page == Page.Recent || s.page == Page.Liked || s.page == Page.Artist || s.page == Page.Album || s.page == Page.Playlist || s.page == Page.Recap
+    v.col("rail", ui.Box { w: .Fixed(71.0), h: .Fill, style: st.bar_bg, gap: 6.0, align: .Center, pad: ui.Insets { left: 0.0, top: 56.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("railbrand", ui.Box { w: .Fixed(48.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+            bw_brand_symbol(mut v, "railmark", st)
+        }
+        v.spacer("railgap", .Fill, .Fixed(18.0))
+        bw_rail_item(mut v, "rail-home", "Beranda", .HomeOff, .Home, s.page == Page.Home, st, Msg.Navigate(Page.Home))
+        bw_rail_item(mut v, "rail-search", "Cari", .Search, .Search, s.page == Page.SearchPage, st, Msg.Navigate(Page.SearchPage))
+        bw_rail_item(mut v, "rail-explore", "Jelajah", .Sunset, .Sunset, s.page == Page.Explore, st, Msg.Navigate(Page.Explore))
+        bw_rail_item(mut v, "rail-podcasts", "Podcast", .Podcast, .Podcast, s.page == Page.Podcasts, st, Msg.Navigate(Page.Podcasts))
+        bw_rail_item(mut v, "rail-library", "Pustaka", .Library, .Library, lib_on, st, Msg.Navigate(Page.Library))
+        v.spacer("railgrow", .Fill, .Fill)
+        bw_rail_item(mut v, "rail-queue", "Antrean", .Queue, .Queue, s.queue_open, st, Msg.ToggleQueue)
+        bw_rail_item(mut v, "rail-settings", "Pengaturan", .Settings, .Settings, s.page == Page.Settings, st, Msg.Navigate(Page.Settings))
+        v.spacer("railbottom", .Fill, .Fixed(16.0))
+    }
+}
+
+fn bw_header(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let show_back = desktop_show_back(s)
+    let window_w = v.width()
+    let metrics = bloodwave.layout.metrics(window_w, s.queue_open)
+    let margin = metrics.margin
+    let row_w = metrics.content_width
+    let sw_raw = if row_w < 760.0 { row_w - 278.0 } else if s.queue_open { 462.0 } else { 471.0 }
+    let sw = if sw_raw < 160.0 { 160.0 } else { sw_raw }
+    v.col("header", ui.Box { h: .Fixed(88.0), gap: 0.0 }) { mut v =>
+        v.spacer("hpad", .Fill, .Fixed(8.0))
+        v.row("headerrow", ui.Box { h: .Fixed(80.0), gap: 0.0, align: .Center, pad: ui.Insets { left: margin, top: 0.0, right: margin, bottom: 0.0 } }) { mut v =>
+            if show_back {
+                bw_circle_button(mut v, "back", .ChevronLeft, false, "Kembali", st, Msg.PageBack)
+                v.spacer("bksp", .Fixed(12.0), .Fixed(1.0))
+            }
+            if row_w < 440.0 {
+                v.col("searchbox", ui.Box { w: .Fill, h: .Fixed(48.0) }) { mut v =>
+                    bw_search_field(mut v, st, "headsearch", s.query.clone(), false, "Cari lagu")
+                }
+                bw_icon_button(mut v, "searchbtn", "searchicon", .Search, BW_TOUCH, ui.StyleId.none(), Msg.Search, "Cari")
+            } else {
+                v.text_box("pagetitle", desktop_page_title(s), .Fill, .Fixed(38.0), st.txt_page)
+                v.col("searchbox", ui.Box { w: .Fixed(sw), h: .Fixed(48.0) }) { mut v =>
+                    bw_search_field(mut v, st, "headsearch", s.query.clone(), false, "Cari lagu, artis, atau album")
+                }
+                v.spacer("hsb", .Fixed(8.0), .Fixed(1.0))
+                bw_button(mut v, "searchbtn", "Cari", 96.0, .Primary, .None, st, Msg.Search)
+            }
+        }
+    }
+}
+
+fn bw_queue_panel(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("queuepanel", ui.Box { w: .Fixed(QUEUE_WIDTH), h: .Fill, style: st.queue_panel, gap: 0.0 }) { mut v =>
+        v.scroll("queue-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("qcontent", ui.Box { w: .Fill, gap: 0.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 19.0, bottom: 24.0 } }) { mut v =>
+                v.spacer("qtop", .Fill, .Fixed(20.0))
+                v.row("qhead", ui.Box { h: .Fixed(48.0), align: .Center, gap: 0.0 }) { mut v =>
+                    v.text_box("qtitle", "Antrean", .Fill, .Fixed(27.0), st.txt_queue_title)
+                    v.col("qclose", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), style: st.btn_circle, align: .Center, justify: .Center }) { mut v =>
+                        bw_icon(mut v, "cic", .Close, bw_muted())
+                    }
+                    v.on_click(Msg.ToggleQueue)
+                    v.describe_click_label("Tutup antrean")
+                }
+                v.spacer("qcgap1", .Fill, .Fixed(6.0))
+                v.row("qedit", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center }) { mut v =>
+                    v.button_box("qundo", "Urungkan", .Fixed(95.0), .Fixed(40.0), st.btn_ghost, Msg.QueueUndo)
+                    v.button_box("qclear", "Kosongkan", .Fixed(100.0), .Fixed(40.0), st.btn_ghost, Msg.QueueClear)
+                    v.button_box("qrestore", "Pulihkan", .Fixed(96.0), .Fixed(40.0), st.btn_ghost, Msg.RestoreOrder)
+                }
+                if s.player.entries.is_empty() {
+                    v.spacer("qemptygap", .Fill, .Fixed(36.0))
+                    v.text_box("qempty", "Antrean kosong", .Fill, .Fixed(24.0), st.txt_card)
+                    v.spacer("qemptyg2", .Fill, .Fixed(8.0))
+                    v.text_box("qempty2", "Cari lagu atau buka file untuk mengisinya.", .Fill, .Fixed(20.0), st.txt_muted14)
+                } else {
+                    v.spacer("qsgap", .Fill, .Fixed(32.0))
+                    v.row("qstatus", ui.Box { h: .Fixed(24.0), gap: 7.5, align: .Center }) { mut v =>
+                        bw_waveform_icon(mut v, "qwave", 18.5, 24.0, bw_icon_red())
+                        v.text_box("qlabel", if s.player.playing { "Diputar" } else { "Sedang dipilih" }, .Fill, .Fixed(17.0), st.txt_accent14)
+                    }
+                    v.spacer("qcgap", .Fill, .Fixed(16.0))
+                    v.row("qnow", ui.Box { h: .Fixed(72.0), gap: 16.0, align: .Start }) { mut v =>
+                        v.col("qcoverbox", ui.Box { w: .Fixed(72.0), h: .Fixed(72.0), align: .Center, justify: .Center }) { mut v =>
+                            bw_cover_art(mut v, "qcover", bw_cur_title(s), current_artwork_id(s), 72.0, 32.0, st.cover_lg, st.letter_md)
+                        }
+                        v.col("qnowmeta", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { left: 0.0, top: 11.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.text_box("qnowtitle", bw_cur_title(s), .Fill, .Fixed(20.0), st.txt_card)
+                            v.text_box("qnowartist", bw_cur_artist(s), .Fill, .Fixed(17.0), st.txt_muted14)
+                        }
+                    }
+                    let has_prev = s.player.index > 0
+                    let has_next = s.player.index + 1 < s.player.entries.len()
+                    if has_prev {
+                        v.spacer("qpgap", .Fill, .Fixed(47.0))
+                        v.row("qprevhead", ui.Box { h: .Fixed(22.0) }) { mut v =>
+                            v.text_box("qprev", "Sebelumnya", .Fill, .Fixed(22.0), st.txt_section18)
+                        }
+                        v.spacer("qpgap2", .Fill, .Fixed(15.0))
+                        for i in 0..s.player.entries.len() {
+                            if i < s.player.index {
+                                match s.player.entries.get_cloned(i) {
+                                    .Some(entry) => {
+                                        let art = artwork_id(s, entry.track.video_id.clone())
+                                        bw_queue_row_art(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track, art)
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                        v.spacer("qnextgap", .Fill, .Fixed(38.0))
+                    } else {
+                        v.spacer("qnextgap0", .Fill, .Fixed(47.0))
+                    }
+                    v.row("qnexthead", ui.Box { h: .Fixed(22.0) }) { mut v =>
+                        v.text_box("qnext", "Berikutnya", .Fill, .Fixed(22.0), st.txt_section18)
+                    }
+                    v.spacer("qngap2", .Fill, .Fixed(15.0))
+                    if has_next {
+                        for i in 0..s.player.entries.len() {
+                            if i > s.player.index {
+                                match s.player.entries.get_cloned(i) {
+                                    .Some(entry) => {
+                                        let art = artwork_id(s, entry.track.video_id.clone())
+                                        bw_queue_row_art(mut v, st, queue_row_target(s, QUEUE_LIST_ID, i), entry.track, art)
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                    } else {
+                        v.text_box("qnope", "Tidak ada lagu berikutnya.", .Fill, .Fixed(20.0), st.txt_muted14)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn bw_context_menu(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let target = match s.menu_target {
+        .Some(t) => t,
+        .None => return,
+    }
+    let title = match resolved_track(s, target) {
+        .Some(tr) => tr.title,
+        .None => "",
+    }
+    let artist = match resolved_track(s, target) {
+        .Some(tr) => tr.artist,
+        .None => "",
+    }
+    let has_detail = match resolved_track(s, target) {
+        .Some(_) => true,
+        .None => false,
+    }
+    let detail_msg = match resolved_track(s, target) {
+        .Some(tr) => detail_open_msg(detail_key_for_track(s, tr)),
+        .None => Msg.MenuClose,
+    }
+    let liked = match resolved_track(s, target) {
+        .Some(tr) => s.library.is_liked(bloodwave.media.media_for_track(tr)),
+        .None => false,
+    }
+    let disliked = match resolved_track(s, target) {
+        .Some(tr) => s.library.is_disliked(bloodwave.media.media_for_track(tr)),
+        .None => false,
+    }
+    v.row("menuoverlay", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 96.0, right: 32.0, bottom: 0.0 } }) { mut v =>
+        v.spacer("menuspace", .Fill, .Fixed(1.0))
+        v.col("contextmenu", ui.Box { w: .Fixed(300.0), style: st.panel, gap: 6.0 }) { mut v =>
+            v.text_box("menutitle", if title.is_empty() { "Menu lagu" } else { title.clone() }, .Fill, .Fixed(24.0), st.txt_card)
+            v.text_box("menuartist", artist, .Fill, .Fixed(18.0), st.txt_muted14)
+            v.button_box("menuplaynow", "Putar sekarang", .Fixed(260.0), .Fixed(44.0), st.btn_red, Msg.MenuPlayNow)
+            v.button_box("menuplaynext", "Putar berikutnya", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuPlayNext)
+            v.button_box("menuaddqueue", "Tambah ke antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuAddQueue)
+            if has_detail {
+                v.button_box("menulike", if liked { "Batal suka" } else { "Suka" }, .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_like"))
+                v.button_box("menudislike", if disliked { "Batal tidak suka" } else { "Tidak suka" }, .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_dislike"))
+                v.button_box("menusavepl", "Simpan ke playlist", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_save_playlist"))
+                v.button_box("menudownload", "Tambahkan ke unduhan", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_download"))
+                v.button_box("menuupload", "Tambah ke unggahan", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.SearchTabPicked("__lib:menu_upload"))
+            }
+            if target.list_id == HOME_HISTORY_LIST_ID {
+                v.button_box("menuhistremove", "Hapus dari riwayat", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.QueueRemove(target.entry_id))
+            } else if is_queue_target_list(target.list_id) && target.entry_id != 0 {
+                v.button_box("menuup", "Naikkan", .Fixed(126.0), .Fixed(44.0), st.btn_ghost, Msg.QueueMoveUp(target.entry_id))
+                v.button_box("menudown", "Turunkan", .Fixed(126.0), .Fixed(44.0), st.btn_ghost, Msg.QueueMoveDown(target.entry_id))
+                v.button_box("menuqueue", "Hapus dari antrean", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.QueueRemove(target.entry_id))
+            }
+            if has_detail {
+                v.button_box("menudetail", "Lihat detail", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, detail_msg)
+            }
+            v.button_box("menuclose", "Tutup", .Fixed(260.0), .Fixed(44.0), st.btn_ghost, Msg.MenuClose)
+        }
+    }
+}
+
+fn bw_player_shell(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    let width = v.width()
+    let compact = width < 1000.0
+    let stacked = width < 640.0
+    let edge = if compact { 12.0 } else { 24.0 }
+    let cover = if compact { 48.0 } else { 56.0 }
+    let volume_w = if compact { 128.0 } else { 160.0 }
+    let controls_w = if compact { 248.0 } else { 272.0 }
+    let right_w = edge + volume_w + BW_TOUCH + 4.0
+    let time_w: f32 = if width >= 1080.0 { 114.0 } else if compact && width >= 768.0 { 84.0 } else { 0.0 }
+    let center = if compact { width * 0.5 - 24.0 } else { width * 0.5 }
+    let left_w = if stacked { width - right_w } else { center - controls_w * 0.5 }
+    let dur = current_duration_ms(s)
+    let pos = s.player.position_ms
+    let ratio = if dur > 0 { pos.to_f32() / dur.to_f32() } else { 0.0 }
+    let title = bw_cur_title(s)
+    let artist = bw_cur_artist(s)
+    let source = if current_media_source(s) == "youtube_music" { "YouTube Music" } else { "File audio" }
+    let detail = if title.is_empty() { "Pilih lagu untuk mulai" } else if artist.is_empty() { source } else { "${artist}  ·  ${source}" }
+    let controls = BwTransport {
+        playing: s.player.playing, loading: s.phase != .Idle, shuffle: s.player.shuffle,
+        single: s.player.entries.len() == 1,
+        repeat: match s.player.repeat { .Off => .Off, .All => .All, .One => .One },
+    }
+    v.col("playershell", ui.Box { h: .Fixed(if stacked { 138.0 } else { 94.0 }), style: st.player_bg }) { mut v =>
+        // Changing songs cancels a pending drag on the previous timeline.
+        v.row_ix(s.player.current_id(), ui.Box { w: .Fill, h: .Fixed(12.0) }) { mut v =>
+            bw_seek_bar(mut v, width, ratio, dur)
+        }
+        v.row("prow", ui.Box { w: .Fill, h: .Fixed(72.0), align: .Center }) { mut v =>
+            let gap = if compact { 10.0 } else { 16.0 }
+            v.row("pnow", ui.Box { w: .Fixed(left_w), h: .Fixed(60.0), gap, align: .Center, pad: ui.Insets { left: edge } }) { mut v =>
+                if !title.is_empty() {
+                    bw_cover_art(mut v, "cover", title.clone(), current_artwork_id(s), cover, 24.0, st.cover_sm, st.letter_sm)
+                }
+                let inset = if title.is_empty() { edge } else { edge + cover + gap }
+                bw_now_playing_identity(mut v, st, "identity", if title.is_empty() { "Belum ada lagu" } else { title.clone() }, detail, left_w - inset - 10.0, compact)
+            }
+            if !title.is_empty() {
+                v.on_click(Msg.ToggleLyrics)
+                v.describe_click_label("Lirik")
+            }
+            if !stacked {
+                bw_player_controls(mut v, st, controls, controls_w, false)
+                v.spacer("space", .Fill, .Fixed(1.0))
+            }
+            if time_w > 0.0 {
+                let time = if dur > 0 { "${bloodwave.track.fmt_ms(pos)} / ${bloodwave.track.fmt_duration_ms(dur)}" } else { bloodwave.track.fmt_ms(pos) }
+                v.text_box("time", time, .Fixed(time_w), .Fixed(20.0), st.txt_time_l)
+            }
+            if !compact {
+                bw_mode_button(mut v, "lyrics", .Lyrics, s.page == .Lyrics, false, "Lirik", Msg.ToggleLyrics)
+                v.spacer("lyricsgap", .Fixed(4.0), .Fixed(1.0))
+            }
+            bw_mode_button(mut v, "queue", .Queue, s.queue_open, false, "Antrean", Msg.ToggleQueue)
+            v.spacer("volgap", .Fixed(4.0), .Fixed(1.0))
+            bw_volume(mut v, volume_w, s.player.volume, s.player.muted)
+            v.spacer("edge", .Fixed(edge), .Fixed(1.0))
+        }
+        if stacked {
+            v.row("lower", ui.Box { w: .Fill, h: .Fixed(48.0), justify: .Center }) { mut v =>
+                bw_player_controls(mut v, st, controls, controls_w, false)
+            }
+        }
+    }
+}
+
+fn bw_page(s: State, mut v: ui.View<Msg>, st: DesignStyles) {
+    match s.page {
+        .Home => bw_desktop_home(s, mut v, st),
+        .SearchPage => bw_search(s, mut v, st),
+        .Library => bw_library(s, mut v, st),
+        .LocalSongs => bw_local(s, mut v, st),
+        .Recent => {
+            if s.detail.is_some() {
+                bw_detail_page(s, mut v, st)
+            } else {
+                bw_recent(s, mut v, st)
+            }
+        },
+        .Liked => bw_liked(s, mut v, st),
+        .Lyrics => bw_lyrics(s, mut v, st),
+        .Artist => bw_detail_page(s, mut v, st),
+        .Album => bw_detail_page(s, mut v, st),
+        .Playlist => {
+            if s.detail.is_some() {
+                bw_detail_page(s, mut v, st)
+            } else {
+                bw_playlists(s, mut v, st)
+            }
+        },
+        .Settings => bw_settings(s, mut v, st),
+        .Recap => bw_recap(s, mut v, st),
+        .Explore => bw_explore(s, mut v, st),
+        .Podcasts => bw_podcasts(s, mut v, st),
+    }
+}

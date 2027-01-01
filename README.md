@@ -54,6 +54,21 @@ FAAD2 are subject to GPLv2. The Linux package includes wgpu-native v29.0.1.1
 under the MIT license (see `platforms/linux/LICENSE-wgpu-native`).
 
 
+## Artwork
+
+Remote tracks load cover thumbnails from YouTube's public image CDN. Only
+validated video ids (1–64 ASCII letters, digits, `_` or `-`) become
+`i.ytimg.com` URLs; downloads are bounded at 1.5 MiB with timeouts, centre-cropped
+to 320 × 320, and cached in memory on desktop and in memory plus disk on Android
+and iOS. Until a cover loads, and for local files without artwork, components
+show the first-grapheme placeholder.
+
+## Design reference
+
+Use the [BloodWave design guide](DESIGN.md) and [editable FigCraft file](docs/design/BloodWave.figcraft)
+for desktop and mobile UI work. The [home screen preview](docs/design/BloodWave-Home.png)
+shows the intended design. See the platform notes above for current app behavior.
+
 ## Layout
 
 The desktop package uses `src/` with the dependencies, grants and native
@@ -111,6 +126,7 @@ select the branch, or `gh workflow run ci.yml --ref <branch>`.
 ## Running the CLI bits
 
     bloodwave --self-test            # queue + lyrics + duration checks, exits 0/1
+    bloodwave --artwork-check ID     # fetch + crop + resize cover thumbnail; exits 0/1
     bloodwave --search lo-fi beats   # prints "Title - Artist [video_id]" per result
     bloodwave --engine-selftest      # bit-exact decode+render proof via null sink, exits 0/1
     bloodwave --play song.wav        # play WAV/FLAC bit-perfectly; prints backend and bitperfect yes/no
@@ -121,15 +137,33 @@ select the branch, or `gh workflow run ci.yml --ref <branch>`.
     bloodwave --decode-check-aac a.ts a.wav # CI: compare AAC with priming delay compensation
     bloodwave                        # desktop window
 
-## Roadmap
+## Implemented locally
 
-1. Move download and decode work off the UI thread. The desktop client
-   still buffers whole tracks for progressive playback and whole initial
-   HLS playlists. Buffered input is capped at 64 MiB (32 MiB per HLS
-   segment). Live updates retain one decoded segment at a time.
-2. Persist queues, integrate system media sessions and test audio interruptions on physical devices.
-3. Sign-in (OAuth), library pages, downloads, themes, mini-player.
-4. Resolve the remaining lint warnings and make warnings blocking.
+- Desktop search, stream resolution, chunk downloads, Opus/AAC decode,
+  local audio reads, artwork fetch/crop and audio device writes run on
+  bounded worker mailboxes instead of blocking the UI thread. Pending work
+  is latest-wins per channel, stale generations are discarded, and the
+  worker bus is tested in CI.
+- Search supports server pagination cursors with duplicate filtering, URL
+  parsing for track, album, artist, playlist, podcast and episode links,
+  and keeps playback untouched while queries change or fail. Audio uses
+  bounded chunk buffers (64 MiB track cap, 32 MiB segment cap) with
+  limited reconnect retries for progressive and HLS streams.
+- Session snapshots are schema v2 with ordered v1 migration, per-profile
+  isolation, paused restore, profile switching, missing-file detection,
+  relink, and profile-data clearing that leaves original audio files
+  untouched. Settings persist per profile (autoplay, lyrics size, history,
+  yearly recap, bit-perfect and volume/mute).
+- Desktop has Jelajah and Podcast pages, deterministic local
+  **Mix BloodWave**, actual listening-time **Recap BloodWave** with
+  privacy-safe share preview, local LRC sidecar loading, sleep timer,
+  software volume/mute outside bit-perfect mode, and keyboard shortcuts
+  (Space, Left/Right, N/P/M/L/Q/=/−).
+- Manual QA still needs live accounts, official API credentials and
+  physical devices for the external integrations listed in the plan
+  (OAuth/account library, official player embed, background/OS media
+  sessions, RSS feeds, downloads with explicit rights, social features
+  and cross-device targets).
 
 ## Credits
 

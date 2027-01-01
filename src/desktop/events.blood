@@ -10,102 +10,634 @@ fn local_track(path: str, src: bloodwave.audiofile.PcmSource) -> bloodwave.track
     bloodwave.track.Track { title: path.clone(), artist: "Local file", duration_ms: duration }
 }
 
-fn load_local(mut s: State) needs { std.sys.Fs, bloodwave.audioengine.BwAudio } {
-    let path = s.path.trim().clone()
-    let source = try { bloodwave.audiofile.load_source(path)? } catch { e => .None }
-    match source {
-        .None => s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file.",
-        .Some(pcm) => {
-            stop_playback(mut s)
-            s.player = bloodwave.queue.Player.new([local_track(path, pcm)])
-            s.local_file = true
-            s.pcm = pcm
-            s.lines = []
-            s.status = "Local audio ready. Press Play."
+fn is_search_target_list(list_id: u64) -> bool {
+    list_id == SEARCH_LIST_ID
+}
+
+fn is_queue_target_list(list_id: u64) -> bool {
+    list_id == QUEUE_LIST_ID || list_id == HOME_LIST_ID || list_id == LIBRARY_LIST_ID || list_id == LOCAL_LIST_ID || list_id == RECENT_LIST_ID || list_id == ARTIST_LIST_ID || list_id == ALBUM_LIST_ID || list_id == PLAYLIST_LIST_ID || list_id == RECAP_LIST_ID
+}
+
+fn is_home_target_list(list_id: u64) -> bool {
+    list_id == HOME_HISTORY_LIST_ID || list_id == HOME_QUICK_LIST_ID
+}
+
+fn is_library_target_list(list_id: u64) -> bool {
+    list_id == LIBRARY_ITEMS_LIST_ID
+}
+
+fn validate_row_target(s: State, t: RowTarget) -> bool {
+    if t.list_id == SEARCH_LIST_ID {
+        if t.revision != s.search_revision {
+            return false
+        }
+        if t.entry_id != 0 {
+            return false
+        }
+        t.index < s.search_results.len()
+    } else if t.list_id == HOME_HISTORY_LIST_ID {
+        validate_home_history_target(s, t)
+    } else if t.list_id == HOME_QUICK_LIST_ID {
+        validate_home_quick_target(s, t)
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        validate_detail_target(s, t)
+    } else if is_library_target_list(t.list_id) {
+        validate_library_target(s, t)
+    } else if is_queue_target_list(t.list_id) {
+        if t.revision != s.player.revision {
+            return false
+        }
+        if t.entry_id == 0 {
+            return false
+        }
+        s.player.find_entry(t.entry_id) != std.u64.MAX
+    } else {
+        false
+    }
+}
+
+fn resolved_track(s: State, t: RowTarget) -> Option<bloodwave.track.Track> {
+    if !validate_row_target(s, t) {
+        return .None
+    }
+    if t.list_id == SEARCH_LIST_ID {
+        s.search_results.get_cloned(t.index)
+    } else if is_home_target_list(t.list_id) {
+        resolved_home_track(s, t)
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        resolved_detail_track(s, t)
+    } else if is_library_target_list(t.list_id) {
+        resolved_library_track(s, t)
+    } else {
+        let idx = s.player.find_entry(t.entry_id)
+        if idx == std.u64.MAX {
+            .None
+        } else {
+            match s.player.entries.get_cloned(idx) {
+                .Some(entry) => .Some(entry.track),
+                .None => .None,
+            }
         }
     }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
+fn open_track_menu(mut s: State, t: RowTarget) -> bool {
+    if validate_row_target(s, t) {
+        s.menu_target = .Some(t)
+        true
+    } else {
+        false
+    }
+}
+
+fn menu_target_valid(s: State) -> bool {
+    match s.menu_target {
+        .Some(t) => validate_row_target(s, t),
+        .None => false,
+    }
+}
+
+fn select_queue_row(mut s: State, t: RowTarget) -> bool {
+    if !is_queue_target_list(t.list_id) || !validate_row_target(s, t) {
+        return false
+    }
+    s.player.select(t.entry_id)
+}
+
+fn pick_search_row(mut s: State, t: RowTarget) -> bool {
+    if !is_search_target_list(t.list_id) || !validate_row_target(s, t) {
+        return false
+    }
+    s.player.play_context(s.search_results.clone(), t.index, "search")
+    s.menu_target = .None
+    true
+}
+
+fn pick_playable_row(mut s: State, t: RowTarget) -> bool {
+    if is_home_target_list(t.list_id) {
+        pick_home_row(mut s, t)
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        pick_detail_row(mut s, t)
+    } else if is_library_target_list(t.list_id) {
+        pick_library_row(mut s, t)
+    } else {
+        false
+    }
+}
+
+fn origin_for_target(t: RowTarget) -> str {
+    if t.list_id == SEARCH_LIST_ID {
+        "search"
+    } else if t.list_id == HOME_HISTORY_LIST_ID {
+        "history"
+    } else if t.list_id == HOME_QUICK_LIST_ID {
+        "home"
+    } else if t.list_id == DETAIL_ITEMS_LIST_ID {
+        "detail"
+    } else if is_library_target_list(t.list_id) {
+        "library"
+    } else {
+        "queue"
+    }
+}
+
+fn menu_play_now(mut s: State) -> bool {
+    let t = match s.menu_target {
+        .Some(row) => row,
+        .None => return false,
+    }
+    if !validate_row_target(s, t) {
+        s.menu_target = .None
+        return false
+    }
+    if is_search_target_list(t.list_id) {
+        pick_search_row(mut s, t)
+    } else if is_home_target_list(t.list_id) || t.list_id == DETAIL_ITEMS_LIST_ID {
+        let ok = pick_playable_row(mut s, t)
+        s.menu_target = .None
+        ok
+    } else {
+        let ok = select_queue_row(mut s, t)
+        s.menu_target = .None
+        ok
+    }
+}
+
+fn menu_play_next(mut s: State) -> bool {
+    let t = match s.menu_target {
+        .Some(row) => row,
+        .None => return false,
+    }
+    let tr = match resolved_track(s, t) {
+        .Some(track) => track,
+        .None => {
+            s.menu_target = .None
+            return false
+        }
+    }
+    if !desktop_track_available(tr.clone()) {
+        s.status = "Item ini tidak tersedia untuk diputar."
+        s.menu_target = .None
+        return false
+    }
+    let origin = origin_for_target(t)
+    s.player.play_next(tr, origin)
+    s.menu_target = .None
+    true
+}
+
+fn menu_add_queue(mut s: State) -> bool {
+    let t = match s.menu_target {
+        .Some(row) => row,
+        .None => return false,
+    }
+    let tr = match resolved_track(s, t) {
+        .Some(track) => track,
+        .None => {
+            s.menu_target = .None
+            return false
+        }
+    }
+    if !desktop_track_available(tr.clone()) {
+        s.status = "Item ini tidak tersedia untuk diputar."
+        s.menu_target = .None
+        return false
+    }
+    let origin = origin_for_target(t)
+    s.player.add_to_queue(tr, origin)
+    s.menu_target = .None
+    true
+}
+
+fn apply_search_results(mut s: State, found: Vec<bloodwave.track.Track>) {
+    s.search_revision += 1
+    s.search_results = found.clone()
+    s.menu_target = .None
+    if s.search_results.is_empty() {
+        s.search_status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
+    } else {
+        s.search_status = "${s.search_results.len()} hasil"
+        for i in 0..s.search_results.len() {
+            match s.search_results.get_cloned(i) {
+                .Some(track) => if !track.video_id.is_empty() {
+                    let _added = s.library.add_catalog_track(track)
+                },
+                .None => {}
+            }
+        }
+        s.lib_revision += 1
+    }
+}
+
+fn load_local(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = s.path.trim().clone()
+    if path.is_empty() {
+        s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
+        return false
+    }
+    stop_playback(mut s, mut cmds)
+    s.pending_local_path = path.clone()
+    s.local_open_pending = true
+    s.phase = .Local
+    if work_submit_text(WORK_CH_MEDIA, JOB_LOCAL_LOAD, s.generation, 0, 0, 0, path) {
+        s.status = "Loading audio..."
+        request_tick(mut s, mut cmds)
+        true
+    } else {
+        reset_loading(mut s)
+        s.status = "Cannot read audio. Enter the full path to a WAV or FLAC file."
+        false
+    }
+}
+
+fn on_ui_msg(mut s: State, move msg: Msg) -> bool needs { std.sys.Env, std.sys.Fs, bloodwave.audioengine.BwAudio } {
+    match msg {
+        .Navigate(target) => {
+            desktop_navigate(mut s, target)
+        }
+        .PageBack => {
+            desktop_page_back(mut s)
+        }
+        .ToggleQueue => {
+            s.queue_open = !s.queue_open
+            s.menu_target = .None
+            true
+        }
+        .ToggleLyrics => {
+            if s.page == Page.Lyrics {
+                let _ = desktop_page_back(mut s)
+            } else {
+                let _ = desktop_navigate(mut s, Page.Lyrics)
+            }
+            true
+        }
+        .MoodPicked(mood) => {
+            s.mood = mood
+            s.home_revision += 1
+            s.menu_target = .None
+            true
+        }
+        .SearchTabPicked(tab) => {
+            if tab.starts_with("__home:") {
+                let handled = match handle_home_command(mut s, tab) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else if tab.starts_with("__detail:") {
+                let handled = match handle_detail_ui_command(mut s, tab.clone()) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else if tab.starts_with("__lib:") {
+                let handled = match handle_library_command(mut s, tab.clone()) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else if tab.starts_with("__pl:") {
+                let handled = match handle_playlist_command(mut s, tab.clone()) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else {
+                if tab == "__history_clear" {
+                    let _cleared = clear_search_history(mut s)
+                } else {
+                    s.search_tab = tab
+                }
+                s.menu_target = .None
+                true
+            }
+        }
+        .TrackMenu(row) => {
+            open_track_menu(mut s, row)
+            true
+        }
+        .MenuClose => {
+            s.menu_target = .None
+            true
+        }
+        .RestoreOrder => {
+            if s.player.restore_order() {
+                s.status = "Urutan dipulihkan"
+                let _saved = save_state_snapshot(s)
+            }
+            true
+        }
+        .SwitchSetting(ix) => {
+            if ix == 0 {
+                s.set_autoplay = !s.set_autoplay
+            } else if ix == 1 {
+                s.set_volume = !s.set_volume
+            } else if ix == 2 {
+                s.set_transition = !s.set_transition
+            } else if ix == 3 {
+                s.set_big_lyrics = !s.set_big_lyrics
+            } else if ix == 4 {
+                let next_save = !s.set_save_history
+                let _changed = host_set_history_paused_only(mut s, !next_save)
+                let _saved = host_persist_library(mut s)
+            } else if ix == 5 {
+                s.set_yearly_recap = !s.set_yearly_recap
+            } else if ix == 6 {
+                s.set_bitperfect = !s.set_bitperfect
+                s.status = if s.set_bitperfect { "Bit perfect aktif (berlaku saat mulai putar)" } else { "Bit perfect nonaktif" }
+            }
+            let _settings_saved = save_settings(s, s.profile.clone())
+            true
+        }
+        _ => false,
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client, BwWork, bloodwave.audioengine.BwAudio } {
     match msg {
         .PlayPause => {
             if s.phase != .Idle {
                 reset_loading(mut s)
                 s.status = "Loading cancelled"
+                let _saved = save_state_snapshot(s)
             } else if s.player.playing {
-                close_device(mut s)
+                close_device(mut s, mut cmds)
                 s.status = "Paused"
-            } else if s.handle == 0 {
+                let _saved = save_state_snapshot(s)
+            } else if s.audio_state == .Closed {
                 if !s.pcm.data.is_empty() {
                     start_playback(mut s, mut cmds)
-                } else if s.player.tracks.is_empty() {
+                } else if s.player.entries.is_empty() {
                     s.status = "Open a file or search for a track first."
-                } else if start_loading(mut s) {
-                    s.status = "Loading stream..."
-                    cmds.after(std.time.millis(50), .Tick(s.generation))
                 } else {
-                    s.status = "Could not resolve stream for this track"
+                    play_current(mut s, mut cmds)
                 }
             }
         }
         .Next => {
-            stop_playback(mut s)
+            let was_active = s.player.playing || s.phase != .Idle
+            stop_playback(mut s, mut cmds)
             if s.player.advance() {
-                s.status = "Next track"
+                if was_active {
+                    play_current(mut s, mut cmds)
+                } else {
+                    s.status = "Next track - press Play"
+                }
             } else {
                 s.status = "End of queue"
             }
+            let _saved = save_state_snapshot(s)
         }
         .Prev => {
-            stop_playback(mut s)
-            s.player.back()
-            s.status = "Stopped - press Play"
+            let was_active = s.player.playing || s.phase != .Idle
+            stop_playback(mut s, mut cmds)
+            if s.player.back() {
+                if was_active {
+                    play_current(mut s, mut cmds)
+                } else {
+                    s.status = "Stopped - press Play"
+                }
+            } else {
+                s.status = "Stopped - press Play"
+            }
+            let _saved = save_state_snapshot(s)
         }
         .ToggleShuffle => {
-            s.player.shuffle = !s.player.shuffle
+            s.player.toggle_shuffle()
+            s.menu_target = .None
+            let _saved = save_state_snapshot(s)
         }
         .CycleRepeat => {
             s.player.cycle_repeat()
+            s.status = "Ulang: ${repeat_label(s.player.repeat)}"
+            let _saved = save_state_snapshot(s)
         }
-        .TrackPicked(i) => {
-            if i < s.player.tracks.len() {
-                stop_playback(mut s)
-                s.player.index = i
-                s.player.position_ms = 0
-                s.status = "Selected - press Play"
+        .TrackPicked(row) => {
+            if validate_row_target(s, row) {
+                if row.list_id == SEARCH_LIST_ID {
+                    stop_playback(mut s, mut cmds)
+                    if pick_search_row(mut s, row) {
+                        play_current(mut s, mut cmds)
+                    }
+                } else if is_home_target_list(row.list_id) || row.list_id == DETAIL_ITEMS_LIST_ID || is_library_target_list(row.list_id) {
+                    if pick_playable_row(mut s, row) {
+                        stop_playback(mut s, mut cmds)
+                        play_current(mut s, mut cmds)
+                    }
+                } else if is_queue_target_list(row.list_id) {
+                    stop_playback(mut s, mut cmds)
+                    if select_queue_row(mut s, row) {
+                        s.status = "Selected - press Play"
+                    }
+                }
+                let _saved = save_state_snapshot(s)
             }
         }
-        .QueryChanged(text) => {
-            s.query = text
-        }
-        .PathChanged(text) => {
-            s.path = text
-        }
-        .OpenLocal => load_local(mut s),
-        .Search => {
-            let found = try { bloodwave.ytmusic.search(s.query.clone())? } catch { e => bloodwave.ytmusic.empty_tracks() }
-            if found.is_empty() {
-                s.status = "No results (network or Blood TLS may have failed; try --search in a terminal)"
+        .MenuPlayNow => {
+            if menu_target_valid(s) {
+                if menu_play_now(mut s) {
+                    stop_playback(mut s, mut cmds)
+                    play_current(mut s, mut cmds)
+                }
+                let _saved = save_state_snapshot(s)
             } else {
-                stop_playback(mut s)
-                s.local_file = false
-                s.pcm = bloodwave.audiofile.PcmSource { data: [] }
-                s.lines = []
-                s.player.tracks = found
-                s.player.index = 0
-                s.player.position_ms = 0
-                s.status = "Search results loaded"
+                s.menu_target = .None
             }
         }
-        .Tick(generation) => {
-            if generation == s.generation {
-                if s.phase != .Idle {
-                    loading_tick(mut s, mut cmds)
-                } else if s.player.playing && s.handle != 0 {
-                    playback_tick(mut s, mut cmds)
+        .MenuPlayNext => {
+            if menu_play_next(mut s) {
+                let _saved = save_state_snapshot(s)
+            }
+        }
+        .MenuAddQueue => {
+            if menu_add_queue(mut s) {
+                let _saved = save_state_snapshot(s)
+            }
+        }
+        .QueueRemove(entry_id) => {
+            let history_target = match s.menu_target {
+                .Some(t) => t.list_id == HOME_HISTORY_LIST_ID,
+                .None => false,
+            }
+            if history_target {
+                if remove_play_history_entry(mut s, entry_id) {
+                    s.status = "Riwayat putar dihapus"
+                }
+                s.menu_target = .None
+                let _saved = save_state_snapshot(s)
+            } else {
+                let was_active = s.player.current_id() == entry_id
+                let was_playing = s.player.playing || s.phase != .Idle
+                if was_active {
+                    stop_playback(mut s, mut cmds)
+                }
+                if s.player.remove_entry(entry_id) {
+                    if was_active {
+                        if s.player.entries.is_empty() {
+                            s.status = "Antrean kosong"
+                        } else if was_playing {
+                            play_current(mut s, mut cmds)
+                        } else {
+                            s.status = "Selected - press Play"
+                        }
+                    }
+                    let _saved = save_state_snapshot(s)
                 }
             }
         }
+        .QueueMoveUp(entry_id) => {
+            let idx = s.player.find_entry(entry_id)
+            if idx != std.u64.MAX && idx > 0 && s.player.move_entry(entry_id, idx - 1) {
+                s.status = "Lagu dinaikkan"
+                let _saved = save_state_snapshot(s)
+            }
+            s.menu_target = .None
+        }
+        .QueueMoveDown(entry_id) => {
+            let idx = s.player.find_entry(entry_id)
+            if idx != std.u64.MAX && idx + 1 < s.player.entries.len() && s.player.move_entry(entry_id, idx + 1) {
+                s.status = "Lagu diturunkan"
+                let _saved = save_state_snapshot(s)
+            }
+            s.menu_target = .None
+        }
+        .QueueUndo => {
+            if s.player.undo() {
+                stop_playback(mut s, mut cmds)
+                s.status = "Antrean dikembalikan"
+                let _saved = save_state_snapshot(s)
+            }
+        }
+        .QueueClear => {
+            stop_playback(mut s, mut cmds)
+            s.player.clear_queue()
+            s.status = "Antrean dikosongkan"
+            let _saved = save_state_snapshot(s)
+        }
+        .SeekTo(target) => {
+            seek_to(mut s, target, bloodwave.track.fmt_ms(target), mut cmds)
+            let _saved = save_state_snapshot(s)
+        }
+        .SetVolume(value, commit) => {
+            s.player.volume = if value > 100 { 100 } else { value }
+            s.player.muted = false
+            if commit { let _saved = save_state_snapshot(s) }
+        }
+        .SeekBack => {
+            let target = seek_target_ms(s, false)
+            seek_to(mut s, target, "Mundur 10 detik", mut cmds)
+            let _saved = save_state_snapshot(s)
+        }
+        .SeekFwd => {
+            let target = seek_target_ms(s, true)
+            seek_to(mut s, target, "Maju 10 detik", mut cmds)
+            let _saved = save_state_snapshot(s)
+        }
+        .QueryChanged(text) => {
+            if s.page == Page.Library {
+                s.lib_query = text
+                s.lib_revision += 1
+            } else {
+                s.query = text
+                s.search_input_seq += 1
+                let seq = s.search_input_seq
+                refresh_search_suggestions(mut s)
+                cmds.after(std.time.millis(180), .SearchTabPicked("__debounce:${seq}"))
+            }
+        }
+        .ProfileChanged(text) => {
+            s.profile_input = text
+            s.clear_profile_confirm = false
+        }
+        .RelinkChanged(text) => {
+            s.relink_input = text
+            s.clear_profile_confirm = false
+        }
+        .PathChanged(text) => {
+            if s.page == Page.Playlist {
+                s.lib_input = text
+            } else if s.page == Page.Library {
+                s.lib_query = text
+                s.lib_revision += 1
+            } else {
+                s.path = text
+            }
+        }
+        .OpenLocal => {
+            let _loaded = load_local(mut s, mut cmds)
+        }
+        .Search => {
+            if s.page != Page.SearchPage {
+                let _nav = desktop_navigate(mut s, Page.SearchPage)
+            }
+            let _submitted = submit_search(mut s, mut cmds)
+        }
+        .SearchTabPicked(tab) => {
+            if tab.starts_with("__home:") {
+                let _handled = handle_home_command(mut s, tab)
+                s.menu_target = .None
+            } else if tab.starts_with("__detail:") {
+                let _handled = handle_detail_command(mut s, tab, mut cmds)
+                let _saved = save_state_snapshot(s)
+            } else if tab.starts_with("__lib:") {
+                let _handled = handle_library_command(mut s, tab)
+                s.menu_target = .None
+            } else if tab.starts_with("__pl:") {
+                let _handled = handle_playlist_command(mut s, tab)
+                s.menu_target = .None
+            } else if tab.starts_with("__set:") {
+                let _handled = handle_settings_command(mut s, tab, mut cmds)
+                s.menu_target = .None
+            } else if tab.starts_with("__explore:") {
+                let handled = match handle_explore_command(mut s, tab, mut cmds) {
+                    .Some(v) => v,
+                    .None => false,
+                }
+                s.menu_target = .None
+                handled
+            } else if tab == "__search:more" {
+                let _more = load_more_search(mut s, mut cmds)
+                s.menu_target = .None
+            } else if tab == "__history_clear" {
+                let _cleared = clear_search_history(mut s)
+                s.menu_target = .None
+            } else if tab.starts_with("__suggest:") {
+                let text = tab[10..tab.len()].clone()
+                s.query = text.clone()
+                s.search_input_seq += 1
+                refresh_search_suggestions(mut s)
+                let _submitted = submit_search(mut s, mut cmds)
+            } else if tab.starts_with("__debounce:") {
+                let seq = bloodwave.track.parse_u64_or(tab[11..tab.len()].clone(), std.u64.MAX)
+                let _applied = apply_debounced_query(mut s, seq)
+            } else {
+                s.search_tab = tab
+                s.menu_target = .None
+            }
+        }
+        .Tick(generation) => {
+            work_tick(mut s, mut cmds, generation)
+        }
+        .SearchTick(id) => {
+            poll_search_result(mut s)
+            if s.search_inflight && id == s.search_request_id {
+                cmds.after(std.time.millis(16), .SearchTick(id))
+            }
+        }
+        .ArtKick => {
+            art_sync(mut s, mut cmds)
+        }
+        .ArtTick => {
+            art_tick(mut s, mut cmds)
+        }
+        other => {
+            on_ui_msg(mut s, other)
+        }
     }
+    art_sync(mut s, mut cmds)
     cmds
 }

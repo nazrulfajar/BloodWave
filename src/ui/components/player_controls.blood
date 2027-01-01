@@ -1,0 +1,130 @@
+namespace bloodwave
+
+fn bw_player_play_icon(playing: bool, loading: bool) -> BwIcon {
+    if loading {
+        .Stop
+    } else if playing {
+        .Pause
+    } else {
+        .Play
+    }
+}
+
+fn bw_player_play_label(playing: bool, loading: bool) -> str {
+    if loading {
+        "Hentikan pemuatan"
+    } else if playing {
+        "Jeda"
+    } else {
+        "Putar"
+    }
+}
+
+@derive(Copy, Eq)
+enum BwRepeat { Off, All, One }
+
+@derive(Copy)
+struct BwTransport {
+    playing: bool = false
+    loading: bool = false
+    shuffle: bool = false
+    repeat: BwRepeat = .Off
+    single: bool = false
+}
+
+fn bw_player_controls(mut v: ui.View<Msg>, st: DesignStyles, state: BwTransport, width: f32, mobile: bool) {
+    let play_size = if mobile { 70.0 } else { BW_TOUCH }
+    let play_st = if mobile { st.btn_play } else { v.style(ui.Style { bg: .Some(bw_text()), corners: .Circle }) }
+    let play_icon = bw_player_play_icon(state.playing, state.loading)
+    let repeat_label = match state.repeat {
+        .Off => "Ulangi mati",
+        .All => "Ulangi semua aktif",
+        .One => "Ulangi satu aktif",
+    }
+    let free = player_nonneg(width - play_size - (if state.single { 2.0 } else { 4.0 }) * BW_TOUCH)
+    // FigCraft mobile: 25 pt outside the skips and 14 pt next to play.
+    let outer = if state.single { free * 0.5 } else if mobile { free * 25.0 / 78.0 } else { free * 0.25 }
+    let inner = free * 0.5 - outer
+    v.row("controls", ui.Box { w: .Fixed(width), h: .Fixed(play_size), align: .Center }) { mut v =>
+        bw_mode_button(mut v, "shuffle", .Shuffle, state.shuffle, false, if state.shuffle { "Acak aktif" } else { "Acak mati" }, Msg.ToggleShuffle)
+        v.spacer("left", .Fixed(outer), .Fixed(1.0))
+        if !state.single {
+            bw_icon_button(mut v, "prev", "pic", .Prev, BW_TOUCH, ui.StyleId.none(), Msg.Prev, "Lagu sebelumnya")
+            v.spacer("before", .Fixed(inner), .Fixed(1.0))
+        }
+        v.col("play", ui.Box { w: .Fixed(play_size), h: .Fixed(play_size), style: play_st, align: .Center, justify: .Center }) { mut v =>
+            bw_icon(mut v, "picon", play_icon, if mobile { bw_text() } else { bw_canvas() })
+        }
+        v.on_click(Msg.PlayPause)
+        v.describe_click_label(bw_player_play_label(state.playing, state.loading))
+        if !state.single {
+            v.spacer("after", .Fixed(inner), .Fixed(1.0))
+            bw_icon_button(mut v, "next", "nic", .Next, BW_TOUCH, ui.StyleId.none(), Msg.Next, "Lagu berikutnya")
+        }
+        v.spacer("right", .Fixed(outer), .Fixed(1.0))
+        bw_mode_button(mut v, "repeat", .Repeat, state.repeat != .Off, state.repeat == .One, repeat_label, Msg.CycleRepeat)
+    }
+}
+
+// Leave room for the volume knob at both ends.
+fn bw_slider_ratio(ev: ui.DragEvent, inset: f32) -> f32 {
+    let span = ev.rect.w - 2.0 * inset
+    if span > 0.0 { player_clamp01((ev.x - ev.rect.x - inset) / span) } else { 0.0 }
+}
+
+fn bw_seek_bar(mut v: ui.View<Msg>, width: f32, progress: f32, duration: u64) {
+    v.canvas_static("progress", ui.Size { w: width, h: 12.0 }, |mut c| {
+        let x = width * player_clamp01(progress)
+        player_fill_round_rect(mut c, 0.0, 4.0, width, 4.0, 2.0, bw_control())
+        if x > 0.0 {
+            player_fill_round_rect(mut c, 0.0, 4.0, x, 4.0, 2.0, bw_icon_red())
+        }
+        if duration > 0 {
+            player_fill_circle(mut c, x, 6.0, 6.0, bw_icon_red())
+        }
+    })
+    if duration > 0 {
+        v.on_click(Msg.SeekFwd)
+        v.describe_click_label("Posisi pemutaran")
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .End {
+                .Some(Msg.SeekTo((duration.to_f32() * ev.ratio_x()).to_u64()))
+            } else { .None }
+        })
+    }
+}
+
+fn bw_volume(mut v: ui.View<Msg>, width: f32, volume: u64, muted: bool) {
+    let level = if muted { 0 } else { volume }
+    let w = width - BW_TOUCH
+    v.row("volume", ui.Box { w: .Fixed(width), h: .Fixed(BW_TOUCH), align: .Center }) { mut v =>
+        v.row("mute", ui.Box { w: .Fixed(BW_TOUCH), h: .Fixed(BW_TOUCH), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            bw_icon(mut v, "speaker", .Speaker, bw_muted())
+            if muted {
+                bw_icon_sized(mut v, "cross", .Close, 8.0, 8.0, bw_muted())
+            } else if level > 0 {
+                bw_icon(mut v, "sound", .SoundWaves, bw_muted())
+            }
+        }
+        v.on_click(Msg.SearchTabPicked("__set:mute_toggle"))
+        v.describe_click_label(if muted { "Aktifkan suara" } else { "Bisukan" })
+        v.canvas_static("slider", ui.Size { w, h: BW_TOUCH }, |mut c| {
+            let track = w - 12.0
+            let fill = track * player_clamp01(level.to_f32() / 100.0)
+            player_fill_round_rect(mut c, 6.0, 21.5, track, 5.0, 2.5, bw_track())
+            if fill > 0.0 {
+                player_fill_round_rect(mut c, 6.0, 21.5, fill, 5.0, 2.5, bw_text())
+            }
+            player_fill_circle(mut c, 6.0 + fill, 24.0, 6.0, bw_text())
+        })
+        v.on_click(Msg.SearchTabPicked("__set:vol_up"))
+        v.describe_click_label("Volume ${level}%")
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let value = std.f32.round(100.0 * bw_slider_ratio(ev, 6.0)).to_u64()
+            .Some(Msg.SetVolume(value, ev.kind is .End))
+        })
+        v.on_key(.Left, ui.Mods {}, Msg.SearchTabPicked("__set:vol_down"))
+        v.on_key(.Right, ui.Mods {}, Msg.SearchTabPicked("__set:vol_up"))
+    }
+}

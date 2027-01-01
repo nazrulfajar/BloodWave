@@ -1,0 +1,63 @@
+namespace bloodwave
+
+fn recap_test_cover(width: f32, height: f32) {
+    let view = ui.View.new<u64>(256, width, height)
+    let st = bw_styles(mut view)
+    let before = view.node_count()
+    bw_recap_cover(mut view, st, "cover", width, height)
+    assert view.node_count() > before
+}
+
+test "recap cover renders all three FigCraft sizes" {
+    recap_test_cover(582.0, 256.0)
+    recap_test_cover(544.0, 234.0)
+    recap_test_cover(372.0, 155.0)
+}
+
+fn recap_test_illustration(width: f32) {
+    let height = if width >= 500.0 { 425.0 } else { 278.0 }
+    let view = ui.View.new<u64>(256, width, height)
+    let st = bw_styles(mut view)
+    let before = view.node_count()
+    bw_recap_illustration(mut view, st, "illustration", width)
+    assert view.node_count() > before
+}
+
+test "recap illustration renders both FigCraft widths" {
+    recap_test_illustration(572.0)
+    recap_test_illustration(412.0)
+}
+
+fn draw_recap_swatches(_s: u64, mut v: ui.View<u64>) {
+    let st = bw_styles(mut v)
+    v.row("swatches", ui.Box { w: .Fixed(1056.0), h: .Fixed(138.0), gap: 12.0 }) { mut v =>
+        bw_swatch(mut v, st, "red", "Merah Blood", "#DC1F3A", bw_red())
+        bw_swatch(mut v, st, "accent", "Aksen", "#FF7184", bw_accent())
+        bw_swatch(mut v, st, "canvas", "Kanvas", "#0E0E0E", bw_canvas())
+        bw_swatch(mut v, st, "surface", "Permukaan", "#222124", bw_surface())
+        bw_swatch(mut v, st, "text", "Teks", "#FAF8F8", bw_text())
+        bw_swatch(mut v, st, "muted", "Redup", "#BDB9BC", bw_muted())
+    }
+}
+
+test "recap swatches render six unique cards in a row" {
+    let view = ui.View.new<u64>(256, 1056.0, 138.0)
+    let st = bw_styles(mut view)
+    let before = view.node_count()
+    view.row("swatches", ui.Box { w: .Fixed(1056.0), h: .Fixed(138.0), gap: 12.0 }) { mut v =>
+        bw_swatch(mut v, st, "red", "Merah Blood", "#DC1F3A", bw_red())
+        bw_swatch(mut v, st, "accent", "Aksen", "#FF7184", bw_accent())
+        bw_swatch(mut v, st, "canvas", "Kanvas", "#0E0E0E", bw_canvas())
+        bw_swatch(mut v, st, "surface", "Permukaan", "#222124", bw_surface())
+        bw_swatch(mut v, st, "text", "Teks", "#FAF8F8", bw_text())
+        bw_swatch(mut v, st, "muted", "Redup", "#BDB9BC", bw_muted())
+    }
+    assert view.node_count() > before + 24
+}
+
+test "recap swatches also render through a scene" {
+    let scene = ui.Scene.open<u64>(256, 1056.0, 138.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(0u64, mut shell, ui.OutlineText {}, draw_recap_swatches)
+    assert scene.node_count() > 0
+}

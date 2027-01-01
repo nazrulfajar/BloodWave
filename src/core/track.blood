@@ -9,7 +9,11 @@ pub struct Track {
     pub artist: str = ""
     pub album: str = ""
     pub duration_ms: u64 = 0
-}
+    pub disc_no: u64 = 0
+    pub track_no: u64 = 0
+    pub kind: str = ""
+    pub artist_id: str = ""
+    pub album_id: str = ""}
 
 /// Parses a decimal u64, or returns `fallback` instead of failing.
 pub fn parse_u64_or(text: str, fallback: u64) -> u64 {
@@ -36,6 +40,18 @@ fn pad2(n: u64) -> str {
     if n < 10 { "0$n" } else { "$n" }
 }
 
+pub fn fmt_duration_ms(ms: u64) -> str {
+    if ms == 0 {
+        ""
+    } else {
+        fmt_ms(ms)
+    }
+}
+
+pub fn duration_known(ms: u64) -> bool {
+    ms > 0
+}
+
 /// Formats milliseconds as "m:ss" (or "h:mm:ss" past an hour).
 pub fn fmt_ms(ms: u64) -> str {
     let secs = ms / 1000
@@ -46,4 +62,35 @@ pub fn fmt_ms(ms: u64) -> str {
     } else {
         "$mins:${pad2(s)}"
     }
+}
+
+/// Video ids usable in a public thumbnail URL: 1-64 ASCII letters, digits, '_' or '-'.
+pub fn artwork_video_id_ok(video_id: str) -> bool {
+    if video_id.is_empty() || video_id.len() > 64 {
+        return false
+    }
+    for i in 0..video_id.len() {
+        let b = video_id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Stable, unsigned YouTube thumbnail URLs for a remote track. The 16:9
+/// mqdefault frame has no letterbox bars, so its centre square is the cover.
+pub fn artwork_url_for(video_id: str) -> str {
+    if !artwork_video_id_ok(video_id) {
+        return ""
+    }
+    "https://i.ytimg.com/vi/${video_id}/mqdefault.jpg"
+}
+
+pub fn artwork_url_highres(video_id: str) -> str {
+    if !artwork_video_id_ok(video_id) {
+        return ""
+    }
+    "https://i.ytimg.com/vi/${video_id}/maxresdefault.jpg"
 }

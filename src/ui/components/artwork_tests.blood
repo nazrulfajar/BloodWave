@@ -1,0 +1,175 @@
+namespace bloodwave
+
+test "brand full and symbol build spectrum bars and label" {
+    let v = ui.View.new<Msg>(128, 190.0, 36.0)
+    let st = bw_styles(mut v)
+    let before = v.node_count()
+    bw_brand_full(mut v, "brandfull", st)
+    let after_full = v.node_count()
+    assert after_full > before + 10
+    bw_brand_symbol(mut v, "brandsym", st)
+    assert v.node_count() > after_full
+    bw_brand_logo(mut v, "brandlogo")
+    assert v.node_count() > after_full
+
+    // The brand helpers are generic over the view state, so WaveUI can use them too.
+    let w = ui.View.new<u64>(128, 190.0, 36.0)
+    let st2 = bw_styles(mut w)
+    let w0 = w.node_count()
+    bw_brand_full(mut w, "brandfull", st2)
+    bw_brand_symbol(mut w, "brandsym", st2)
+    assert w.node_count() > w0 + 10
+}
+
+@derive(Copy)
+struct ArtEmptyProbe {
+    search: u64 = 0
+    open: u64 = 0
+}
+
+fn art_empty_on(mut s: ArtEmptyProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Navigate(p) => {
+            if p == Page.SearchPage {
+                s.search += 1
+            } else if p == Page.LocalSongs {
+                s.open += 1
+            } else {
+                assert false
+            }
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+fn draw_art_empty_probe(_s: ArtEmptyProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { w: .Fixed(288.0), h: .Fill }) { mut v =>
+        bw_empty(mut v, st, "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.")
+    }
+}
+
+test "empty state actions fit narrow width and emit navigation" {
+    let s = ArtEmptyProbe {}
+    let scene = ui.Scene.open<Msg>(256, 288.0, 360.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_art_empty_probe)
+    let actions = ui.key("probe").child("empty").child("eactions")
+    scene.input_with(mut s, .Activate { id: actions.child("gosearch") }, draw_art_empty_probe, art_empty_on)
+    assert s.search == 1 && s.open == 0
+    scene.input_with(mut s, .Activate { id: actions.child("goopen") }, draw_art_empty_probe, art_empty_on)
+    assert s.search == 1 && s.open == 1
+}
+
+@derive(Copy)
+struct ArtTrackProbe {
+    picks: u64 = 0
+    target: RowTarget = RowTarget {}
+    width: f32 = 208.0
+    current: bool = false
+}
+
+fn art_track_target() -> RowTarget {
+    RowTarget { list_id: 5, revision: 2, entry_id: 77, index: 3 }
+}
+
+fn art_track_on(mut s: ArtTrackProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .TrackPicked(t) => {
+            s.picks += 1
+            s.target = t
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+fn draw_art_track_probe(s: ArtTrackProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let tr = bloodwave.track.Track { title: "Langit Jingga", artist: "Rona" }
+    v.col("probe", ui.Box { h: .Fill }) { mut v =>
+        bw_track_card(mut v, st, art_track_target(), tr, "Rona", s.width, s.current)
+    }
+}
+
+test "track card renders at card widths and click emits track picked target" {
+    let widths: Vec<f32> = [136.0, 190.0, 208.0]
+    for i in 0..widths.len() {
+        let s = ArtTrackProbe { width: widths[i], current: i == 1 }
+        let scene = ui.Scene.open<Msg>(256, widths[i], 420.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_art_track_probe)
+        let card = ui.key("probe").index(77)
+        scene.input_with(mut s, .Activate { id: card }, draw_art_track_probe, art_track_on)
+        assert s.picks == 1
+        assert s.target == art_track_target()
+    }
+}
+
+fn draw_art_cover_probe(_s: ArtTrackProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+        let widths: Vec<f32> = [136.0, 190.0, 208.0]
+        for i in 0..widths.len() {
+            v.col_ix(i, ui.Box { w: .Fixed(widths[i]) }) { mut v =>
+                bw_cover_meta(mut v, st, "Langit Jingga", "Rona", i == 2, widths[i] < 190.0)
+            }
+        }
+        bw_cover(mut v, "c40", "Langit", 40.0, 24.0, st.cover_sm, st.letter_sm)
+        bw_cover(mut v, "c48", "Langit", 48.0, 26.0, st.cover_xs, st.letter_sm)
+        bw_cover(mut v, "c176", "Langit", 176.0, 48.0, st.cover_md, st.letter_lg)
+        bw_cover(mut v, "c348", "", 348.0, 94.0, st.cover_hero, st.letter_hero)
+    }
+}
+
+test "cover meta and cover sizes render in a scene" {
+    let s = ArtTrackProbe {}
+    let scene = ui.Scene.open<Msg>(256, 420.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_art_cover_probe)
+    // Cover placeholders stay centered with a hugging glyph box at every size.
+    assert bw_initial("Langit") == "L"
+    assert bw_initial("") == "?"
+}
+
+fn draw_art_cover_image_probe(_s: ArtTrackProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let img = ui.ImageId.external(ui.ExternalSlot { raw: 1u32 })
+    let tr = bloodwave.track.Track { title: "Langit Jingga", artist: "Rona" }
+    v.col("probe", ui.Box { gap: 8.0 }) { mut v =>
+        bw_cover_art(mut v, "art48", "Langit Jingga", img, 48.0, 26.0, st.cover_xs, st.letter_sm)
+        bw_cover_art(mut v, "art208", "", img, 208.0, 56.0, st.cover_card, st.letter_lg)
+        v.col("cardbox", ui.Box { w: .Fixed(208.0) }) { mut v =>
+            bw_track_card_art(mut v, st, art_track_target(), tr.clone(), img, "Rona", 208.0, true)
+        }
+        v.col("quickbox", ui.Box { w: .Fixed(360.0) }) { mut v =>
+            bw_quick_row_art(mut v, st, art_track_target(), tr.clone(), img, true)
+        }
+        v.col("queuebox", ui.Box { w: .Fixed(360.0) }) { mut v =>
+            bw_queue_row_art(mut v, st, art_track_target(), tr.clone(), img)
+        }
+        v.col("rowbox", ui.Box { w: .Fixed(420.0) }) { mut v =>
+            bw_track_row_art(mut v, st, art_track_target(), tr, img, true, true)
+        }
+    }
+}
+
+test "covers render uploaded artwork through every shared row component" {
+    assert !ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }).is_none()
+    assert ui.ImageId.none().is_none()
+    let s = ArtTrackProbe {}
+    let scene = ui.Scene.open<Msg>(256, 430.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_art_cover_image_probe)
+    assert scene.node_count() > 30
+    assert scene.rect_of(ui.key("probe").child("art48").child("img")).is_some()
+}
+
+test "cover meta is generic over view state" {
+    let w = ui.View.new<u64>(128, 208.0, 54.0)
+    let st = bw_styles(mut w)
+    let before = w.node_count()
+    bw_cover_meta(mut w, st, "Gelombang Tenang", "Laut Dalam", true, false)
+    assert w.node_count() > before
+}

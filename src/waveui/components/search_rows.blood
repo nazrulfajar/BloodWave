@@ -1,0 +1,162 @@
+namespace bloodwave
+
+// FigCraft component sets:
+// - "Sampul dan profil pencarian" (cover/artist media placeholders)
+// - "Baris hasil teratas" (top result row)
+// - "Identitas hasil" (result identity column)
+// - "Akun hasil pencarian" (account result row)
+
+@derive(Copy, Eq)
+enum BwProfileKind { Cover, Artist }
+
+fn search_initial(title: str) -> str {
+    if title.is_empty() { "?" } else { title[0..std.text.next_grapheme(title, 0)].clone() }
+}
+
+fn search_media<M>(mut v: ui.View<M>, key: str, kind: BwProfileKind, size: f32, title: str, radius: f32, bg: ui.Color) {
+    let fs = if size >= 120.0 { 32.0 } else { 24.0 }
+    let box_st = match kind {
+        .Cover => v.style(ui.Style { bg: .Some(bg), radius: radius, clip_children: true }),
+        .Artist => v.style(ui.Style { bg: .Some(bg), corners: .Circle, clip_children: true }),
+    }
+    let letter_st = v.style(ui.Style {
+        color: .Some(bw_text()),
+        font: ui.Font.sized(fs, ui.FACE_BOLD),
+        text_align: .Some(.Center),
+        text_trim: ui.TextTrim.Cap,
+    })
+    v.col(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: box_st, align: .Center, justify: .Center }) { mut v =>
+        v.text_box("ch", search_initial(title), .Fixed(size), .Fixed(fs + 4.0), letter_st)
+    }
+}
+
+fn bw_profile_media<M>(mut v: ui.View<M>, st: DesignStyles, key: str, kind: BwProfileKind, size: f32, title: str) {
+    let _ = st
+    search_media(mut v, key, kind, size, title, BW_R_COVER_SM, bw_canvas())
+}
+
+fn bw_top_result_row<M>(mut v: ui.View<M>, st: DesignStyles, key: str, title: str, detail: str, width: f32, with_link: bool, cover: bool, move msg: M) {
+    let _ = st
+    // FigCraft treats 360 and 416 as the large 80 px variant; 372 stays compact.
+    let large = (width >= 360.0 && width < 372.0) || width >= 416.0
+    let row_h = if large { 80.0 } else { 68.0 }
+    let pad_l = if large { 14.0 } else { 12.0 }
+    let thumb = if large { 56.0 } else { 48.0 }
+    let text_x = pad_l + thumb + BW_S8
+    let title_h = if large { 22.0 } else { 21.0 }
+    let detail_h = if large { 18.0 } else { 17.0 }
+    let meta_gap = if large { 4.0 } else { 5.0 }
+    let title_st = v.style(ui.Style {
+        color: .Some(bw_text()),
+        font: ui.Font.sized(if large { 18.0 } else { 17.0 }, ui.FACE_SEMIBOLD),
+    })
+    let detail_st = v.style(ui.Style {
+        color: .Some(bw_muted()),
+        font: ui.Font.sized(if large { 15.0 } else { 14.0 }, ui.FACE_REGULAR),
+    })
+    let divider_st = v.style(ui.Style { bg: .Some(bw_border_soft()) })
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(row_h) }) { mut v =>
+        if with_link {
+            v.on_click(move msg)
+            v.describe_click_label(title)
+        }
+        v.row("main", ui.Box {
+            w: .Fill,
+            h: .Fixed(row_h - 1.0),
+            gap: BW_S8,
+            align: .Center,
+            pad: ui.Insets { left: pad_l, top: 0.0, right: 10.0, bottom: 0.0 },
+        }) { mut v =>
+            if cover {
+                search_media(mut v, "cover", BwProfileKind.Cover, thumb, title, BW_R_COVER_XS, bw_canvas())
+            } else {
+                v.spacer("cover_gap", .Fixed(thumb), .Fixed(thumb))
+            }
+            v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: meta_gap }) { mut v =>
+                v.text_box("title", title, .Fill, .Fixed(title_h), title_st)
+                v.text_box("detail", detail, .Fill, .Fixed(detail_h), detail_st)
+            }
+            if with_link {
+                bw_icon_sized(mut v, "chev", BwIcon.ChevronSmall, 5.0, 10.0, bw_nav_text_muted())
+            }
+        }
+        v.row("sep", ui.Box {
+            w: .Fill,
+            h: .Fixed(1.0),
+            pad: ui.Insets { left: text_x, top: 0.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: divider_st }, |mut _v| {})
+        }
+    }
+}
+
+fn bw_result_identity<M>(mut v: ui.View<M>, st: DesignStyles, key: str, name: str, detail: str, width: f32, large: bool) {
+    let _ = st
+    let name_st = v.style(ui.Style {
+        color: .Some(bw_text()),
+        font: ui.Font.sized(if large { 19.0 } else { 16.0 }, ui.FACE_SEMIBOLD),
+    })
+    let detail_st = v.style(ui.Style {
+        color: .Some(bw_muted()),
+        font: ui.Font.sized(if large { 16.0 } else { 14.0 }, ui.FACE_REGULAR),
+    })
+    let name_h = if large { 23.0 } else { 20.0 }
+    let detail_h = if large { 20.0 } else { 17.0 }
+    // FigCraft places the detail at y=30 under the 23-high name (gap 7),
+    // and at y=24 under the 20-high compact name (gap 4).
+    let meta_gap = if large { 7.0 } else { 4.0 }
+    v.col(key, ui.Box { w: .Fixed(width), h: .Hug, gap: meta_gap }) { mut v =>
+        v.text_box("name", name, .Fill, .Fixed(name_h), name_st)
+        v.text_box("detail", detail, .Fill, .Fixed(detail_h), detail_st)
+    }
+}
+
+fn bw_account_result_row<M>(mut v: ui.View<M>, st: DesignStyles, key: str, name: str, handle: str, count: str, width: f32, large: bool, move msg: M) {
+    let row_h = if large { 91.0 } else { 81.0 }
+    let pad_l = if large { 14.0 } else { 12.0 }
+    let avatar = if large { 60.0 } else { 48.0 }
+    let text_x = pad_l + avatar + BW_S14
+    let name_h = if large { 22.0 } else { 21.0 }
+    let handle_h = if large { 18.0 } else { 17.0 }
+    let count_h = if large { 20.0 } else { 17.0 }
+    let meta_gap = if large { 4.0 } else { 5.0 }
+    let name_st = v.style(ui.Style {
+        color: .Some(bw_text()),
+        font: ui.Font.sized(if large { 18.0 } else { 17.0 }, ui.FACE_SEMIBOLD),
+    })
+    let handle_st = v.style(ui.Style {
+        color: .Some(bw_muted()),
+        font: ui.Font.sized(if large { 15.0 } else { 14.0 }, ui.FACE_REGULAR),
+    })
+    let count_st = v.style(ui.Style {
+        color: .Some(bw_muted()),
+        font: ui.Font.sized(if large { 16.0 } else { 14.0 }, ui.FACE_MEDIUM),
+        text_align: .Some(.Right),
+    })
+    let divider_st = v.style(ui.Style { bg: .Some(bw_border_soft()) })
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(row_h) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(name)
+        v.row("main", ui.Box {
+            w: .Fill,
+            h: .Fixed(row_h - 1.0),
+            gap: BW_S14,
+            align: .Center,
+            pad: ui.Insets { left: pad_l, top: 0.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            bw_profile_media(mut v, st, "avatar", BwProfileKind.Artist, avatar, name)
+            v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: meta_gap }) { mut v =>
+                v.text_box("name", name, .Fill, .Fixed(name_h), name_st)
+                v.text_box("handle", handle, .Fill, .Fixed(handle_h), handle_st)
+            }
+            v.text_box("count", count, .Fixed(120.0), .Fixed(count_h), count_st)
+        }
+        v.row("sep", ui.Box {
+            w: .Fill,
+            h: .Fixed(1.0),
+            pad: ui.Insets { left: text_x, top: 0.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.col("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: divider_st }, |mut _v| {})
+        }
+    }
+}

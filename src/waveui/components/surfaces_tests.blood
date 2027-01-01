@@ -1,0 +1,39 @@
+namespace bloodwave
+
+@derive(Copy)
+struct StateProbe {
+    hits: u64 = 0
+}
+
+fn message_state_draw(_s: StateProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { gap: 12.0 }) { mut v =>
+        bw_page_heading(mut v, st, "Cari")
+        bw_section_header(mut v, st, "section", "Dengarkan lagi", true, "Antrean", true, 122.0, Msg.ToggleQueue)
+        bw_section_divider(mut v, "divider", st)
+        bw_message_state(mut v, st, "offline", "Pencarian gagal", "Periksa koneksi internet, lalu coba lagi.", "Coba lagi", true, 288.0, Msg.Search)
+        bw_message_state(mut v, st, "empty", "Tidak ada hasil", "Periksa ejaan atau coba kata kunci lain.", "Coba lagi", false, 288.0, Msg.Search)
+    }
+}
+
+fn message_state_on(mut s: StateProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Search => { s.hits += 1 }
+        .ToggleQueue => { s.hits += 1 }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "section header and message state render and emit only their active action" {
+    let s = StateProbe {}
+    let scene = ui.Scene.open<Msg>(128, 360.0, 520.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, message_state_draw)
+    scene.input_with(mut s, .Activate { id: ui.key("probe").child("section").child("action") }, message_state_draw, message_state_on)
+    assert s.hits == 1
+    scene.input_with(mut s, .Activate { id: ui.key("probe").child("offline").child("action") }, message_state_draw, message_state_on)
+    assert s.hits == 2
+    scene.input_with(mut s, .Activate { id: ui.key("probe").child("empty").child("action") }, message_state_draw, message_state_on)
+    assert s.hits == 2
+}

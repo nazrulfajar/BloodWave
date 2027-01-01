@@ -1,24 +1,97 @@
 namespace bloodwave.stream
 
-/// Resolves a video id to its Opus stream (itag 251) if one exists.
-pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+fn fetch_player(video_id: str, visitor: str) -> std.json.Value needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest.post(PLAYER_URL)
         .with_header("Content-Type", "application/json")?
         .with_header("User-Agent", UA)?
         .with_header("X-YouTube-Client-Name", "101")?
         .with_header("X-YouTube-Client-Version", "1.02")?
         .with_header("Origin", "https://www.youtube.com")?
+    let req = if visitor.is_empty() {
+        req
+    } else {
+        req.with_header("X-Goog-Visitor-Id", visitor)?
+    }
     let payload: Vec<u8> = std.bytes.of_str(player_body(video_id))
     let req = req.with_bytes_body(payload)
     let root = http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
-    let prog = find_format(root.clone(), 251)
-    match prog {
+    root
+}
+
+fn player_status_ok(root: std.json.Value) -> bool {
+    match jchild(root, "playabilityStatus") {
+        .Some(status) => match jchild(status, "status") {
+            .Some(value) => match jtext(value) {
+                .Some(text) => text == "OK",
+                .None => false,
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+fn response_visitor(root: std.json.Value) -> str {
+    match jchild(root, "responseContext") {
+        .Some(ctx) => match jchild(ctx, "visitorData") {
+            .Some(value) => match jtext(value) {
+                .Some(text) => text,
+                .None => "",
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+fn find_audio_format(root: std.json.Value) -> Option<StreamInfo> {
+    match find_format(root.clone(), 251) {
+        .Some(info) => .Some(info),
+        .None => match find_format(root.clone(), 250) {
+            .Some(info) => .Some(info),
+            .None => find_format(root, 249),
+        },
+    }
+}
+
+fn resolve_once(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let first = fetch_player(video_id, "")?
+    let root = if player_status_ok(first.clone()) {
+        first
+    } else {
+        let visitor = response_visitor(first)
+        if visitor.is_empty() {
+            first.clone()
+        } else {
+            fetch_player(video_id, visitor)?
+        }
+    }
+    match find_audio_format(root) {
         .Some(info) => .Some(info),
         .None => match find_manifest_url(root) {
             .Some(mu) => .Some(StreamInfo { url: "", size: 0, itag: 0, kind: 1, manifest_url: mu }),
             .None => .None,
         },
     }
+}
+
+/// Resolves a video id to its Opus stream if one exists. VisionOS needs a
+/// visitor id from the first player response before it returns HLS and
+/// full-range stream URLs. A rejected handshake is retried with a fresh
+/// visitor session.
+pub fn resolve_audio(video_id: str) -> Option<StreamInfo> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let resolved: Option<StreamInfo> = loop (attempt: u64 = 0) {
+        let current = try { resolve_once(video_id.clone())? } catch { e => .None }
+        match current {
+            .Some(info) => break .Some(info),
+            .None => if attempt < 2 {
+                continue(attempt + 1)
+            } else {
+                break .None
+            },
+        }
+    }
+    resolved
 }
 
 /// Downloads a stream URL, following redirects (googlevideo

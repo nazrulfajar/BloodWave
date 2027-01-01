@@ -119,9 +119,70 @@ jobs:
           path: codec fixtures
       - name: Verify sources, build, test and package
         run: python scripts/ci/verify.py ${{ matrix.target }}
+      - name: Install Pillow for UI comparison
+        if: matrix.target == 'windows-x86_64' || matrix.target == 'macos-arm64' || matrix.target == 'android-arm64'
+        run: python -m pip install --quiet pillow
+      - name: Set CI display resolution for UI capture
+        if: matrix.target == 'windows-x86_64'
+        shell: powershell
+        run: |
+          $sig = @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class BWDisplay {
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+            public struct DEVMODE {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+              public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+              public int dmFields;
+              public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+              public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+              public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+              public int dmDisplayFlags; public int dmDisplayFrequency;
+              public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType;
+              public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+            }
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern bool EnumDisplaySettingsA(string deviceName, int modeNum, ref DEVMODE devMode);
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern int ChangeDisplaySettingsA(ref DEVMODE devMode, int flags);
+            public static bool Set(int w, int h) {
+              DEVMODE dm = new DEVMODE();
+              dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+              for (int i = 0; EnumDisplaySettingsA(null, i, ref dm); i++) {
+                if (dm.dmPelsWidth == w && dm.dmPelsHeight == h && dm.dmBitsPerPel == 32) {
+                  return ChangeDisplaySettingsA(ref dm, 0) == 0;
+                }
+              }
+              return false;
+            }
+          }
+          "@
+          try {
+            Add-Type -TypeDefinition $sig
+            if ([BWDisplay]::Set(1920, 1080)) { "display set to 1920x1080" } else { "display mode unchanged" }
+            Start-Sleep -Seconds 2
+          } catch {
+            "display change skipped: $_"
+          }
+      - name: Capture desktop home screenshot
+        if: matrix.target == 'windows-x86_64'
+        run: python scripts/ci/desktop-screenshot.py staging/bloodwave.exe ui-desktop-home.png
+      - name: Compare desktop home with FigCraft reference
+        if: matrix.target == 'windows-x86_64'
+        env:
+          UI_COMPARE_MAX_MEAN: "10"
+          UI_COMPARE_MAX_PCT: "10"
+        run: python scripts/ci/ui-compare.py --screenshot ui-desktop-home.png --ref scripts/ci/ui-refs/desktop-home-1440x832.png --report ui-compare-desktop.json --diff ui-diff-desktop.png --mask 275,150,1420,470 --mask 275,500,1420,805 --mask 10,505,235,725
       - name: Package macOS and iOS apps and test iPhone playback
         if: matrix.target == 'macos-arm64'
         run: bash scripts/ci/apple.sh
+      - name: Compare iOS home with FigCraft reference
+        if: matrix.target == 'macos-arm64'
+        env:
+          UI_COMPARE_REPORT_ONLY: "1"
+        run: python scripts/ci/ui-compare.py --screenshot ui-mobile-home-ios.png --ref scripts/ci/ui-refs/mobile-home-412x892.png --report ui-compare-ios.json --diff ui-diff-ios.png --mask 0,0,412,58 --mask 15,200,412,400 --mask 15,475,412,685
       - name: Package and verify Android APK and App Bundle
         if: matrix.target == 'android-arm64'
         run: bash scripts/ci/android.sh
@@ -137,6 +198,22 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash scripts/ci/android-smoke.sh
+      - name: Compare Android home with FigCraft reference
+        if: matrix.target == 'android-arm64'
+        env:
+          UI_COMPARE_REPORT_ONLY: "1"
+        run: python scripts/ci/ui-compare.py --screenshot ui-mobile-home.png --ref scripts/ci/ui-refs/mobile-home-412x892.png --report ui-compare-android.json --diff ui-diff-android.png --mask 0,0,412,58 --mask 15,200,412,400 --mask 15,475,412,685
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && (matrix.target == 'windows-x86_64' || matrix.target == 'macos-arm64' || matrix.target == 'android-arm64')
+        with:
+          name: ui-screenshots-${{ matrix.target }}
+          path: |
+            ui-desktop-home.png
+            ui-mobile-home.png
+            ui-mobile-home-ios.png
+            ui-compare-*.json
+            ui-diff-*.png
+          if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bloodwave-${{ matrix.target }}

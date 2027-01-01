@@ -1,26 +1,23 @@
 namespace bloodwave
 
-enum Msg {
-    PlayPause,
-    Next,
-    Prev,
-    ToggleShuffle,
-    CycleRepeat,
-    Search,
-    OpenLocal,
-    PathChanged(str),
-    Tick(u64),
-    TrackPicked(u64),
-    QueryChanged(str),
-}
+@derive(Copy, Eq)
+enum Phase { Idle, Resolving, Local, Webm, Hls }
 
 @derive(Copy, Eq)
-enum Phase { Idle, Webm, Hls }
+enum AudioState { Closed, Opening, Writing, Open }
 
 struct State {
+    profile: str = "guest"
+    save_ticks: u64 = 0
     query: str = ""
     path: str = ""
-    local_file: bool = false
+    search_results: Vec<bloodwave.track.Track> = [],
+    search_status: str = "",
+    search_revision: u64 = 0,
+    search_history: Vec<str> = [],
+    search_suggestions: Vec<str> = [],
+    search_input_seq: u64 = 0,
+    menu_target: Option<RowTarget> = .None,
     player: bloodwave.queue.Player,
     status: str = ""
     lines: Vec<bloodwave.lrc.LrcLine>,
@@ -30,6 +27,36 @@ struct State {
     segment_start_ms: u64 = 0
     generation: u64 = 0
     phase: Phase = .Idle
+    tick_scheduled: bool = false
+    tick_generation: u64 = 0
+    audio_epoch: u64 = 0
+    audio_state: AudioState = .Closed
+    audio_backend: i64 = 0
+    audio_bitperfect: bool = false
+    live_inflight: bool = false
+    live_retry_wait: bool = false
+    live_wait_ticks: u64 = 0
+    live_fail_count: u64 = 0
+    retry_wait: bool = false
+    retry_ticks: u64 = 0
+    stream_retries: u64 = 0
+    search_request_id: u64 = 0
+    search_inflight: bool = false
+    search_pending_query: str = ""
+    search_cursor: str = ""
+    search_append: bool = false
+    mix_seed: u64 = 1
+    sleep_remaining_ms: u64 = 0
+    sleep_stop_after_track: bool = false
+    recap_events: Vec<bloodwave.recap.ListenEvent> = [],
+    listen_accum_ms: u64 = 0
+    local_open_pending: bool = false
+    pending_local_path: str = ""
+    profile_input: str = ""
+    relink_input: str = ""
+    relink_target: u64 = 0
+    missing_local: Vec<u64> = []
+    clear_profile_confirm: bool = false
     dl_url: str = ""
     manifest_url: str = ""
     dl_buf: Vec<u8>,
@@ -39,6 +66,48 @@ struct State {
     hls_endlist: bool = false
     live_mode: bool = false
     next_seq: u64 = 0
+    page: Page = .Home
+    prev_page: Page = .Home
+    queue_open: bool = false
+    mood: str = "Semua"
+    search_tab: str = "Semua"
+    play_history: bloodwave.home.PlayHistory,
+    home_revision: u64 = 0,
+    home_history_limit: u64 = 12,
+    home_quick_limit: u64 = 12,
+    page_scroll: u64 = 0,
+    back_stack: bloodwave.home.BackStack,
+    detail: Option<bloodwave.home.DetailKey> = .None,
+    detail_revision: u64 = 0,
+    artist_details: Vec<ArtistDetailRecord> = [],
+    album_details: Vec<AlbumDetailRecord> = [],
+    playlist_details: Vec<PlaylistDetailRecord> = [],
+    track_details: Vec<bloodwave.track.Track> = [],
+    set_autoplay: bool = true
+    set_volume: bool = true
+    set_transition: bool = false
+    set_big_lyrics: bool = false
+    set_save_history: bool = true
+    set_yearly_recap: bool = true
+    set_bitperfect: bool = false
+    library: bloodwave.library.Library,
+    lib_tab: str = "Lagu",
+    lib_query: str = "",
+    lib_sort: str = "judul",
+    lib_input: str = "",
+    lib_status: str = "",
+    lib_export_text: str = "",
+    lib_share_text: str = "",
+    lib_selected: Vec<u64> = [],
+    lib_revision: u64 = 0,
+    list_limit: u64 = 60
+    art_entries: Vec<ArtEntry> = [],
+    art_inflight: bool = false
+    art_pending_video: str = ""
+    art_uploads: Vec<ArtUpload> = [],
+    art_releases: Vec<ui.ImageId> = [],
+    art_tick_waiting: bool = false,
+    art_window: Option<ui.Window> = .None,
 }
 
 fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
@@ -53,13 +122,46 @@ fn demo_track(id: str, title: str, artist: str, duration_ms: u64) -> bloodwave.t
 
 fn initial_state() -> State {
     State {
+        profile: "guest",
+        save_ticks: 0,
         query: "",
+        search_results: [],
+        search_status: "",
+        search_revision: 0,
+        search_history: [],
+        search_suggestions: [],
+        search_input_seq: 0,
+        menu_target: .None,
         pcm: bloodwave.audiofile.PcmSource { data: [] },
         dl_buf: [],
         hls_segments: [],
         player: bloodwave.queue.Player.new([]),
         status: "Search YouTube Music or open a local audio file.",
         lines: [],
+        page: .Home,
+        prev_page: .Home,
+        queue_open: false,
+        mood: "Semua",
+        play_history: bloodwave.home.PlayHistory.new("guest"),
+        back_stack: bloodwave.home.BackStack.new(),
+        search_tab: "Semua",
+        set_autoplay: true,
+        set_volume: true,
+        set_transition: false,
+        set_big_lyrics: false,
+        set_save_history: true,
+        set_yearly_recap: true,
+        set_bitperfect: false,
+        library: bloodwave.library.Library.new("guest"),
+        lib_tab: "Lagu",
+        lib_query: "",
+        lib_sort: "judul",
+        lib_input: "",
+        lib_status: "",
+        lib_export_text: "",
+        lib_share_text: "",
+        lib_selected: [],
+        lib_revision: 0,
     }
 }
 
@@ -113,48 +215,136 @@ fn track_at(tracks: Vec<bloodwave.track.Track>, i: u64) -> bloodwave.track.Track
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root_style = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
-    let field_style = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(10.0, 6.0), radius: 6.0 })
-    let now_title = match s.player.current() {
-        .Some(tr) => tr.title,
-        .None => "Nothing queued",
+// Logical widths include the sidebar divider. Use the same values for drawing and layout.
+const SIDEBAR_WIDTH: f32 = 248.0
+const QUEUE_WIDTH: f32 = 352.0
+const PAGE_MARGIN: f32 = 32.0
+
+const SEARCH_LIST_ID: u64 = 1
+const QUEUE_LIST_ID: u64 = 2
+const HOME_LIST_ID: u64 = 3
+const LIBRARY_LIST_ID: u64 = 4
+const LOCAL_LIST_ID: u64 = 5
+const RECENT_LIST_ID: u64 = 6
+const ARTIST_LIST_ID: u64 = 7
+const ALBUM_LIST_ID: u64 = 8
+const PLAYLIST_LIST_ID: u64 = 9
+const RECAP_LIST_ID: u64 = 10
+const HOME_HISTORY_LIST_ID: u64 = 11
+const HOME_QUICK_LIST_ID: u64 = 12
+const DETAIL_ITEMS_LIST_ID: u64 = 13
+const LIBRARY_ITEMS_LIST_ID: u64 = 14
+
+fn state_tracks(s: State) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    for i in 0..s.player.entries.len() {
+        match s.player.entries.get_cloned(i) {
+            .Some(entry) => out.push(entry.track),
+            .None => {}
+        }
     }
-    let now_dur = match s.player.current() {
-        .Some(tr) => tr.duration_ms,
+    out
+}
+
+fn queue_row_target(s: State, list_id: u64, i: u64) -> RowTarget {
+    let entry_id = match s.player.entries.get_cloned(i) {
+        .Some(entry) => entry.entry_id,
         .None => 0,
     }
-    let lyric = lyric_now(s.lines, s.player.position_ms)
-    let lyric_up = lyric_next(s.lines, s.player.position_ms)
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_style }) { mut v =>
-        v.text("title", "BloodWave", v.style(ui.Style { font: ui.Font { scale: 1.8, face: ui.FACE_USER } }))
-        v.text("status", s.status, ui.StyleId.none())
-        v.field("search", "Search YouTube Music", s.query, ui.FieldSpec { style: field_style }, |move text| .QueryChanged(move text))
-        v.field("path", "Local WAV or FLAC path", s.path, ui.FieldSpec { style: field_style }, |move text| .PathChanged(move text))
-        v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
-            v.button("searchbtn", "Search", .Search)
-            v.button("openbtn", "Open file", .OpenLocal)
-            v.button("prevbtn", "Prev", .Prev)
-            v.button("playbtn", if s.phase != .Idle { "Cancel" } else if s.player.playing { "Pause" } else { "Play" }, .PlayPause)
-            v.button("nextbtn", "Next", .Next)
-            v.button("shufflebtn", if s.player.shuffle { "Shuffle on" } else { "Shuffle off" }, .ToggleShuffle)
-            v.button("repeatbtn", "Repeat: ${repeat_label(s.player.repeat)}", .CycleRepeat)
-        }
-        v.scroll("tracks", ui.Box { h: .Fill }) { mut v =>
-            for i in 0..s.player.tracks.len() {
-                let tr = track_at(s.player.tracks, i)
-                let marker = if i == s.player.index { "> " } else { "" }
-                v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
-                    v.on_click(.TrackPicked(i))
-                    v.label("$marker${tr.title} - ${tr.artist}")
+    RowTarget { list_id: list_id, revision: s.player.revision, entry_id: entry_id, index: i }
+}
+
+fn search_row_target(s: State, i: u64) -> RowTarget {
+    RowTarget { list_id: SEARCH_LIST_ID, revision: s.search_revision, entry_id: 0, index: i }
+}
+
+fn entry_is_local(entry: bloodwave.media.QueueEntry) -> bool {
+    entry.media.source == "local"
+}
+
+fn current_local_path(s: State) -> str {
+    match s.player.current_entry() {
+        .Some(entry) => if entry.media.source == "local" { entry.media.id.clone() } else { "" },
+        .None => "",
+    }
+}
+
+fn current_video_id(s: State) -> str {
+    match s.player.current_entry() {
+        .Some(entry) => if entry.media.source == "local" { "" } else { entry.media.id.clone() },
+        .None => "",
+    }
+}
+
+fn current_media_source(s: State) -> str {
+    match s.player.current_entry() {
+        .Some(entry) => entry.media.source.clone(),
+        .None => "",
+    }
+}
+
+fn status_visible_error(status: str) -> bool {
+    status.contains("failed") || status.contains("Could not") || status.contains("Cannot") || status.contains("gagal") || status.contains("ditolak")
+}
+
+fn bw_keyboard_shortcuts(mut v: ui.View<Msg>) {
+    let none = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
+    v.key(ui.KeyIn.Space, none, Msg.PlayPause)
+    v.key(ui.KeyIn.Left, none, Msg.SeekBack)
+    v.key(ui.KeyIn.Right, none, Msg.SeekFwd)
+    v.key(ui.KeyIn.Char { ch: 'n' }, none, Msg.Next)
+    v.key(ui.KeyIn.Char { ch: 'p' }, none, Msg.Prev)
+    v.key(ui.KeyIn.Char { ch: 'm' }, none, Msg.SearchTabPicked("__set:mute_toggle"))
+    v.key(ui.KeyIn.Char { ch: 'l' }, none, Msg.ToggleLyrics)
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, Msg.ToggleQueue)
+    v.key(ui.KeyIn.Char { ch: '=' }, none, Msg.SearchTabPicked("__set:vol_up"))
+    v.key(ui.KeyIn.Char { ch: '-' }, none, Msg.SearchTabPicked("__set:vol_down"))
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let use_rail = v.width() < 1000.0
+    let page_margin = if use_rail { 24.0 } else { PAGE_MARGIN }
+    v.col("root", ui.Box { h: .Fill, style: st.canvas_bg }) { mut v =>
+        v.row("main", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+            if use_rail {
+                bw_rail(s, mut v, st)
+            } else {
+                bw_sidebar(s, mut v, st)
+            }
+            v.col("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: st.divider }, |mut _v| {})
+            v.col("right", ui.Box { w: .Fill, h: .Fill, style: st.canvas_bg }) { mut v =>
+                v.stack("rightstack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("glow", ui.Box { w: .Fill, h: .Fixed(360.0) }) { mut v =>
+                        v.col("glowtop", ui.Box { w: .Fill, h: .Fixed(169.0), style: st.glow_top }, |mut _v| {})
+                        v.col("glowbot", ui.Box { w: .Fill, h: .Fixed(191.0), style: st.glow_bot }, |mut _v| {})
+                    }
+                    v.row("contentrow", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                        v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            bw_header(s, mut v, st)
+                            if s.phase != .Idle || status_visible_error(s.status.clone()) {
+                                v.text_box("status", s.status.clone(), .Fill, .Fixed(18.0), st.txt_muted13)
+                            }
+                            v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: page_margin, top: 0.0, right: page_margin, bottom: 24.0 } }) { mut v =>
+                                bw_page(s, mut v, st)
+                            }
+                        }
+                        if s.queue_open {
+                            bw_queue_panel(s, mut v, st)
+                        }
+                    }
+                    if s.menu_target.is_some() {
+                        bw_context_menu(s, mut v, st)
+                    }
+                    if s.art_window.is_some() {
+                        v.row("artkick", ui.Box { w: .Fixed(4.0), h: .Fixed(4.0) }) { mut v => {} }
+                        v.on_click(Msg.ArtKick)
+                        v.describe_click_label("Muat sampul")
+                    }
                 }
             }
         }
-        if !s.lines.is_empty() {
-            v.text("lyricnext", lyric_up, ui.StyleId.none())
-            v.text("lyric", lyric, v.style(ui.Style { font: ui.Font { scale: 1.4, face: ui.FACE_USER } }))
-        }
-        v.text("now", "Now: $now_title  ${bloodwave.track.fmt_ms(s.player.position_ms)} / ${bloodwave.track.fmt_ms(now_dur)}", ui.StyleId.none())
+        bw_player_shell(s, mut v, st)
+        bw_keyboard_shortcuts(mut v)
     }
 }

@@ -1,0 +1,426 @@
+namespace bloodwave
+
+fn search_filter_labels() -> Vec<str> {
+    ["Semua", "Lagu", "Video", "Album", "Artis", "Playlist", "Podcast", "Episode"]
+}
+
+fn byte_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn text_starts_with_ci(text: str, prefix: str) -> bool {
+    if text.len() < prefix.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if byte_lower(text.byte(i)) != byte_lower(prefix.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+fn text_contains_ci(text: str, needle: str) -> bool {
+    if needle.is_empty() {
+        return true
+    }
+    if text.len() < needle.len() {
+        return false
+    }
+    let limit = text.len() - needle.len()
+    for start in 0..limit + 1 {
+        let ok = true
+        for j in 0..needle.len() {
+            if byte_lower(text.byte(start + j)) != byte_lower(needle.byte(j)) {
+                ok = false
+            }
+        }
+        if ok {
+            return true
+        }
+    }
+    false
+}
+
+fn looks_like_url(text: str) -> bool {
+    let trimmed = text.trim()
+    if text_starts_with_ci(trimmed.clone(), "http://") || text_starts_with_ci(trimmed.clone(), "https://") {
+        return true
+    }
+    if text_contains_ci(trimmed.clone(), "youtube.com") || text_contains_ci(trimmed.clone(), "youtu.be") {
+        return true
+    }
+    text_contains_ci(trimmed.clone(), "://")
+}
+
+fn suggestions_for_history(entries: Vec<str>, query: str, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if limit == 0 {
+        return out
+    }
+    let q = query.trim()
+    for i in 0..entries.len() {
+        if out.len() >= limit {
+            break
+        }
+        match entries.get_cloned(i) {
+            .Some(entry) => {
+                let ok = q.is_empty() || text_starts_with_ci(entry.clone(), q.clone())
+                if ok {
+                    out.push(entry)
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+fn refresh_search_suggestions(mut s: State) {
+    s.search_suggestions = suggestions_for_history(s.search_history.clone(), s.query.trim(), 8)
+}
+
+fn search_visible_indices(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let filter = bloodwave.search.parse_filter(s.search_tab.clone())
+    match filter {
+        .All => {
+            for i in 0..s.search_results.len() {
+                out.push(i)
+            }
+        }
+        .Tracks => {
+            for i in 0..s.search_results.len() {
+                out.push(i)
+            }
+        }
+        .Albums => {
+            for i in 0..s.search_results.len() {
+                match s.search_results.get_cloned(i) {
+                    .Some(track) => if !track.album.trim().is_empty() {
+                        out.push(i)
+                    },
+                    .None => {}
+                }
+            }
+        }
+        .Artists => {
+            for i in 0..s.search_results.len() {
+                match s.search_results.get_cloned(i) {
+                    .Some(track) => if !track.artist.trim().is_empty() {
+                        out.push(i)
+                    },
+                    .None => {}
+                }
+            }
+        }
+        .Videos => {}
+        .Playlists => {}
+        .Podcasts => {}
+        .Episodes => {}
+    }
+    out
+}
+
+fn find_search_track(tracks: Vec<bloodwave.track.Track>, video_id: str) -> Option<bloodwave.track.Track> {
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(track) => if track.video_id == video_id {
+                return .Some(track)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn history_file_name(profile: str) -> str {
+    "${safe_profile(profile)}.history.json"
+}
+
+fn history_file_path(profile: str) -> str needs { std.sys.Env } {
+    join_path_style(data_dir(), history_file_name(profile), std.os.windows())
+}
+
+fn save_search_history(h: bloodwave.search.SearchHistory, profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = history_file_path(profile)
+    let dir = data_dir()
+    let bytes = text_to_bytes(bloodwave.search.SearchHistory.encode(h))
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn decode_search_history_text(raw: Vec<u8>) -> bloodwave.search.SearchHistory {
+    if raw.is_empty() || raw.len() > bloodwave.search.SEARCH_HISTORY_MAX_BYTES {
+        return bloodwave.search.SearchHistory.new()
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return bloodwave.search.SearchHistory.new() }
+    match bloodwave.search.SearchHistory.decode(text) {
+        .Some(h) => h,
+        .None => bloodwave.search.SearchHistory.new(),
+    }
+}
+
+fn load_search_history(profile: str) -> bloodwave.search.SearchHistory needs { std.sys.Env, std.sys.Fs } {
+    let path = history_file_path(profile)
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return bloodwave.search.SearchHistory.new() }
+    decode_search_history_text(raw)
+}
+
+fn add_search_history(mut s: State, text: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let h = bloodwave.search.SearchHistory { entries: s.search_history.clone() }
+    if !h.add(text) {
+        return false
+    }
+    s.search_history = h.entries.clone()
+    let _saved = save_search_history(h, s.profile.clone())
+    true
+}
+
+fn clear_search_history(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let h = bloodwave.search.SearchHistory.new()
+    s.search_history = []
+    s.search_suggestions = []
+    save_search_history(h, s.profile.clone())
+}
+
+fn apply_search_failure(mut s: State, message: str) {
+    s.menu_target = .None
+    s.search_status = message.clone()
+}
+
+fn url_destination_track(s: State, media: bloodwave.media.MediaRef) -> bloodwave.track.Track {
+    match find_search_track(s.search_results.clone(), media.id.clone()) {
+        .Some(found) => found,
+        .None => bloodwave.track.Track { video_id: media.id.clone(), title: media.id.clone(), artist: "YouTube Music", album: "", duration_ms: 0 },
+    }
+}
+
+fn apply_url_destination(mut s: State, media: bloodwave.media.MediaRef) -> bool {
+    if media.kind == "playlist" {
+        s.page = Page.SearchPage
+        s.search_tab = "Playlist"
+        s.query = media.id.clone()
+        s.search_status = "Playlist terdeteksi (${media.id}). Pilih Cari atau tempel tautan lagu untuk memutar."
+        refresh_search_suggestions(mut s)
+        return true
+    }
+    if media.kind == "artist" {
+        s.page = Page.SearchPage
+        s.search_tab = "Artis"
+        s.query = media.id.clone()
+        s.search_status = "Artis terdeteksi (${media.id}). Pilih Cari atau tempel tautan lagu untuk memutar."
+        refresh_search_suggestions(mut s)
+        return true
+    }
+    if media.kind == "album" {
+        s.page = Page.SearchPage
+        s.search_tab = "Album"
+        s.query = media.id.clone()
+        s.search_status = "Album terdeteksi (${media.id}). Pilih Cari atau tempel tautan lagu untuk memutar."
+        refresh_search_suggestions(mut s)
+        return true
+    }
+    if media.kind == "podcast" || media.kind == "episode" {
+        s.page = Page.SearchPage
+        s.search_tab = if media.kind == "podcast" { "Podcast" } else { "Episode" }
+        s.query = media.id.clone()
+        s.search_status = "Tautan ${media.kind} terdeteksi (${media.id}). Hasil podcast/episode dari penyedia belum tersedia; cari judul atau buka di YouTube Music."
+        refresh_search_suggestions(mut s)
+        return true
+    }
+    s.search_status = "Jenis URL tidak didukung. Gunakan tautan lagu, album, playlist, artis, podcast, atau episode YouTube Music."
+    false
+}
+
+fn apply_media_url(mut s: State, media: bloodwave.media.MediaRef, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
+    s.menu_target = .None
+    if media.kind == "track" {
+        let track = url_destination_track(s, media.clone())
+        stop_playback(mut s, mut cmds)
+        if s.player.play_context([track], 0, "url") {
+            play_current(mut s, mut cmds)
+            s.search_tab = "Lagu"
+            s.search_status = "Memutar lagu dari URL (${media.id})."
+            s.search_suggestions = []
+            let _saved = save_state_snapshot(s)
+            return true
+        }
+        s.search_status = "URL lagu valid tetapi tidak dapat diputar."
+        return false
+    }
+    apply_url_destination(mut s, media)
+}
+
+fn apply_debounced_query(mut s: State, seq: u64) -> bool {
+    if seq != s.search_input_seq {
+        return false
+    }
+    refresh_search_suggestions(mut s)
+    true
+}
+
+fn classify_search_query(text: str) -> (str, Option<bloodwave.media.MediaRef>) {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return ("empty", .None)
+    }
+    match bloodwave.media.parse_media_url(trimmed.clone()) {
+        .Some(media) => return ("media", .Some(media)),
+        .None => {}
+    }
+    if looks_like_url(trimmed) {
+        return ("invalid_url", .None)
+    }
+    ("query", .None)
+}
+
+fn submit_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Env, std.sys.Fs, BwWork, std.sys.Clock } {
+    let text = s.query.trim().clone()
+    let (kind, media_opt) = classify_search_query(text.clone())
+    if kind == "empty" {
+        s.search_status = "Masukkan kata kunci atau tempel URL YouTube Music."
+        return false
+    }
+    if kind == "media" {
+        match media_opt {
+            .Some(media) => return apply_media_url(mut s, media, mut cmds),
+            .None => {}
+        }
+    }
+    if kind == "invalid_url" {
+        s.search_status = "URL tidak valid. Tempel tautan https://music.youtube.com atau https://youtu.be untuk lagu, playlist, atau artis."
+        s.menu_target = .None
+        return false
+    }
+    s.search_request_id += 1
+    let req = s.search_request_id
+    s.search_pending_query = text.clone()
+    s.search_inflight = true
+    s.search_append = false
+    s.search_status = "Mencari..."
+    s.menu_target = .None
+    if work_submit_text(WORK_CH_SEARCH, JOB_SEARCH, req, 0, 0, 0, text) {
+        cmds.after(std.time.millis(16), .SearchTick(req))
+        true
+    } else {
+        s.search_inflight = false
+        s.search_pending_query = ""
+        apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
+        false
+    }
+}
+
+fn poll_search_result(mut s: State) needs { std.sys.Env, std.sys.Fs, BwWork } {
+    if !s.search_inflight {
+        let _stale = poll_channel(WORK_CH_SEARCH)
+        return
+    }
+    let r = match poll_channel(WORK_CH_SEARCH) {
+        .Some(x) => x,
+        .None => return,
+    }
+    if r.gen != s.search_request_id || !s.search_inflight {
+        return
+    }
+    s.search_inflight = false
+    let query = s.search_pending_query.clone()
+    s.search_pending_query = ""
+    if r.kind == RES_SEARCH_OK {
+        match decode_search_page_payload(r.data) {
+            .Some(page) => {
+                if s.search_append {
+                    apply_search_page_append(mut s, page.tracks, page.cursor)
+                } else {
+                    apply_search_results(mut s, page.tracks)
+                    s.search_cursor = page.cursor
+                    let _added = add_search_history(mut s, query)
+                    s.search_suggestions = []
+                }
+                s.search_append = false
+            }
+            .None => {
+                s.search_append = false
+                apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
+                s.search_suggestions = []
+            }
+        }
+    } else if r.kind == RES_SEARCH_ERR {
+        s.search_append = false
+        apply_search_failure(mut s, "Pencarian gagal. Periksa koneksi lalu coba lagi; hasil dan riwayat sebelumnya tetap tersimpan.")
+        s.search_suggestions = []
+    }
+}
+
+fn search_has_track(tracks: Vec<bloodwave.track.Track>, track: bloodwave.track.Track) -> bool {
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(existing) => {
+                if !track.video_id.is_empty() && existing.video_id == track.video_id {
+                    return true
+                }
+                if track.video_id.is_empty() && existing.title == track.title && existing.artist == track.artist {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn apply_search_page_append(mut s: State, tracks: Vec<bloodwave.track.Track>, cursor: str) {
+    let added = 0u64
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(track) => {
+                if !search_has_track(s.search_results.clone(), track.clone()) {
+                    s.search_results.push(track.clone())
+                    added += 1
+                    if !track.video_id.is_empty() {
+                        let _lib_added = s.library.add_catalog_track(track)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    if added > 0 {
+        s.search_revision += 1
+        s.lib_revision += 1
+    }
+    s.search_cursor = cursor.clone()
+    s.menu_target = .None
+    s.search_status = "${s.search_results.len()} hasil"
+}
+
+fn load_more_search(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool needs { BwWork } {
+    if s.search_inflight {
+        s.search_status = "Pencarian masih berjalan..."
+        return false
+    }
+    if s.search_cursor.is_empty() {
+        s.search_status = "Tidak ada halaman berikutnya."
+        return false
+    }
+    s.search_request_id += 1
+    let req = s.search_request_id
+    s.search_inflight = true
+    s.search_append = true
+    s.search_status = "Memuat lebih banyak..."
+    let token = s.search_cursor.clone()
+    if work_submit_text(WORK_CH_SEARCH, JOB_SEARCH, req, 1, 0, 0, token) {
+        cmds.after(std.time.millis(16), .SearchTick(req))
+        true
+    } else {
+        s.search_inflight = false
+        s.search_append = false
+        s.search_status = "Gagal memuat halaman berikutnya. Coba lagi."
+        false
+    }
+}

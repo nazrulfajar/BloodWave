@@ -1,0 +1,328 @@
+namespace bloodwave
+
+@derive(Copy)
+struct PlayerProbe {
+    width: f32 = 380.0
+    progress: f32 = 0.5
+    playing: bool = true
+    open: bool = true
+    active: bool = false
+    compact: bool = false
+    opens: u64 = 0
+    plays: u64 = 0
+    prevs: u64 = 0
+    nexts: u64 = 0
+    queues: u64 = 0
+    lyrics: u64 = 0
+}
+
+fn player_test_near(a: f32, b: f32) -> bool {
+    let d = a - b
+    d < 0.01 && d > -0.01
+}
+
+fn player_probe_on(mut s: PlayerProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        Msg.ToggleQueue => { s.queues += 1 }
+        Msg.ToggleLyrics => { s.lyrics += 1 }
+        Msg.PlayPause => { s.plays += 1 }
+        Msg.Prev => { s.prevs += 1 }
+        Msg.Next => { s.nexts += 1 }
+        Msg.Navigate(p) => {
+            assert p == Page.Lyrics
+            s.opens += 1
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+fn player_draw_identity(s: PlayerProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bw_now_playing_identity(mut v, st, "id", "Gelombang Tenang", "Laut Dalam", s.width, s.compact)
+    }
+}
+
+fn player_draw_status(s: PlayerProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bw_play_status(mut v, st, "status", s.playing)
+    }
+}
+
+fn player_draw_queue(s: PlayerProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bw_queue_toggle(mut v, st, "queue", s.open, Msg.ToggleQueue)
+    }
+}
+
+fn player_draw_lyrics(s: PlayerProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bw_lyrics_chip(mut v, st, "lyric", s.active, Msg.ToggleLyrics)
+    }
+}
+
+fn player_draw_nav(_s: PlayerProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bw_music_nav_button(mut v, st, "navbtn", "ic", BwIcon.Lyrics, "Lirik", Msg.Navigate(Page.Lyrics))
+    }
+}
+
+fn player_draw_progress(s: PlayerProbe, mut v: ui.View<Msg>) {
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bw_progress_bar(mut v, "bar", 340.0, s.progress, 2.5)
+    }
+}
+
+fn player_draw_mini(s: PlayerProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bw_mini_player(mut v, st, "mini", s.width, "Gelombang Tenang", "Laut Dalam", s.progress, s.playing, Msg.Navigate(Page.Lyrics), Msg.Prev, Msg.PlayPause, Msg.Next)
+    }
+}
+
+test "player helpers take one grapheme and clamp progress" {
+    assert player_initial("") == "?"
+    assert player_initial("Cahaya") == "C"
+    assert player_initial("星空") == "星"
+    assert player_initial("🎵 Music") == "🎵"
+    assert player_clamp01(-1.0) == 0.0
+    assert player_clamp01(0.0) == 0.0
+    assert player_clamp01(0.5) == 0.5
+    assert player_clamp01(1.0) == 1.0
+    assert player_clamp01(2.0) == 1.0
+}
+
+test "player components build nodes at every FigCraft variant" {
+    let id_widths: Vec<f32> = [310.0, 226.0]
+    for i in 0..id_widths.len() {
+        let v = ui.View.new<Msg>(256, id_widths[i], 100.0)
+        let st = bw_styles(mut v)
+        let before = v.node_count()
+        bw_now_playing_identity(mut v, st, "id", "Gelombang Tenang", "Laut Dalam", id_widths[i], i == 1)
+        assert v.node_count() > before
+    }
+    for i in 0..2u64 {
+        let v = ui.View.new<Msg>(256, 120.0, 40.0)
+        let st = bw_styles(mut v)
+        let before = v.node_count()
+        bw_play_status(mut v, st, "status", i == 0)
+        assert v.node_count() > before
+    }
+    for i in 0..2u64 {
+        let open = i == 0
+        let v = ui.View.new<Msg>(256, 140.0, 60.0)
+        let st = bw_styles(mut v)
+        let before = v.node_count()
+        bw_queue_toggle(mut v, st, "queue", open, Msg.ToggleQueue)
+        assert v.node_count() > before
+
+        let v2 = ui.View.new<Msg>(256, 100.0, 60.0)
+        let st2 = bw_styles(mut v2)
+        let before2 = v2.node_count()
+        bw_lyrics_chip(mut v2, st2, "lyric", !open, Msg.ToggleLyrics)
+        assert v2.node_count() > before2
+    }
+    let vnav = ui.View.new<Msg>(256, 60.0, 60.0)
+    let stn = bw_styles(mut vnav)
+    let beforen = vnav.node_count()
+    bw_music_nav_button(mut vnav, stn, "navbtn", "ic", BwIcon.Queue, "Antrean", Msg.ToggleQueue)
+    assert vnav.node_count() > beforen
+
+    let values: Vec<f32> = [0.0, 0.5, 1.0]
+    for i in 0..values.len() {
+        let v = ui.View.new<Msg>(256, 360.0, 20.0)
+        let before = v.node_count()
+        bw_progress_bar(mut v, "bar", 340.0, values[i], 2.5)
+        assert v.node_count() > before
+    }
+
+    let widths: Vec<f32> = [380.0, 428.0, 296.0]
+    for i in 0..widths.len() {
+        for p in 0..2u64 {
+            let v = ui.View.new<Msg>(256, widths[i], 80.0)
+            let st = bw_styles(mut v)
+            let before = v.node_count()
+            bw_mini_player(mut v, st, "mini", widths[i], "Gelombang Tenang", "Laut Dalam", 0.3, p == 0, Msg.Navigate(Page.Lyrics), Msg.Prev, Msg.PlayPause, Msg.Next)
+            assert v.node_count() > before
+        }
+    }
+}
+
+test "identity keeps title at y5 and detail at y35 for wide and compact" {
+    let widths: Vec<f32> = [310.0, 226.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let compact = i == 1
+        let s = PlayerProbe { width: w, compact: compact }
+        let scene = ui.Scene.open<Msg>(128, w, 100.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_identity)
+        let id = ui.key("stage").child("id")
+        let .Some(root) = scene.rect_of(id) else { assert false; return }
+        assert player_test_near(root.w, w) && player_test_near(root.h, 60.0)
+        let .Some(t) = scene.rect_of(id.child("title")) else { assert false; return }
+        assert player_test_near(t.x, 0.0) && player_test_near(t.y, 5.0)
+        assert player_test_near(t.w, w) && player_test_near(t.h, if compact { 20.0 } else { 24.0 })
+        let .Some(d) = scene.rect_of(id.child("detail")) else { assert false; return }
+        assert player_test_near(d.x, 0.0) && player_test_near(d.y, 35.0)
+        assert player_test_near(d.w, w) && player_test_near(d.h, 17.0)
+    }
+}
+
+test "play status keeps the 91x24 frame and x26 label for both audio states" {
+    for i in 0..2u64 {
+        let s = PlayerProbe { playing: i == 0 }
+        let scene = ui.Scene.open<Msg>(128, 120.0, 40.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_status)
+        let status = ui.key("stage").child("status")
+        let .Some(root) = scene.rect_of(status) else { assert false; return }
+        assert player_test_near(root.w, 91.0) && player_test_near(root.h, 24.0)
+        assert scene.rect_of(status.child("bars")) is .Some
+        let .Some(lbl) = scene.rect_of(status.child("textwrap").child("label")) else { assert false; return }
+        assert player_test_near(lbl.x, 26.0) && player_test_near(lbl.y, 3.0)
+        assert player_test_near(lbl.w, 65.0) && player_test_near(lbl.h, 17.0)
+    }
+}
+
+test "progress bar clamps fill width to 0..1" {
+    let values: Vec<f32> = [-0.5, 0.0, 0.5, 1.0, 1.5]
+    let fills: Vec<f32> = [0.0, 0.0, 170.0, 340.0, 340.0]
+    for i in 0..values.len() {
+        let s = PlayerProbe { progress: values[i] }
+        let scene = ui.Scene.open<Msg>(128, 340.0, 20.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_progress)
+        let bar = ui.key("stage").child("bar")
+        let .Some(track) = scene.rect_of(bar.child("track")) else { assert false; return }
+        assert player_test_near(track.w, 340.0) && player_test_near(track.h, 2.5)
+        let .Some(fill) = scene.rect_of(bar.child("fill")) else { assert false; return }
+        assert player_test_near(fill.w, fills[i]) && player_test_near(fill.h, 2.5)
+    }
+}
+
+test "mini player follows layout geometry at 380 428 and 296" {
+    let widths: Vec<f32> = [380.0, 428.0, 296.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let compact = w <= 320.0
+        let s = PlayerProbe { width: w, progress: 0.5, playing: true }
+        let scene = ui.Scene.open<Msg>(512, w, 64.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_mini)
+        let mini = ui.key("stage").child("mini")
+        let .Some(root) = scene.rect_of(mini) else { assert false; return }
+        assert player_test_near(root.w, w) && player_test_near(root.h, 64.0)
+
+        let hit = mini.child("hit")
+        let .Some(h) = scene.rect_of(hit) else { assert false; return }
+        assert player_test_near(h.x, 0.0) && player_test_near(h.y, 0.0)
+        assert player_test_near(h.w, w - 150.0) && player_test_near(h.h, 64.0)
+
+        let .Some(c) = scene.rect_of(hit.child("coverpos").child("cover")) else { assert false; return }
+        assert player_test_near(c.x, 8.0) && player_test_near(c.y, 8.0)
+        assert player_test_near(c.w, 48.0) && player_test_near(c.h, 48.0)
+
+        let .Some(t) = scene.rect_of(hit.child("titlepos").child("title")) else { assert false; return }
+        assert player_test_near(t.x, 66.0) && player_test_near(t.y, 11.0)
+        assert player_test_near(t.h, if compact { 18.0 } else { 20.0 })
+        assert player_test_near(t.w, if compact { 78.0 } else { w - 218.0 })
+
+        let .Some(a) = scene.rect_of(hit.child("artistpos").child("artist")) else { assert false; return }
+        assert player_test_near(a.x, 66.0) && player_test_near(a.y, 34.0)
+        assert player_test_near(a.w, w - 218.0) && player_test_near(a.h, 17.0)
+
+        let bar = mini.child("progpos").child("bar")
+        let .Some(tr) = scene.rect_of(bar.child("track")) else { assert false; return }
+        assert player_test_near(tr.x, 20.0) && player_test_near(tr.y, 60.0)
+        assert player_test_near(tr.w, w - 40.0) && player_test_near(tr.h, 2.5)
+        let .Some(fl) = scene.rect_of(bar.child("fill")) else { assert false; return }
+        assert player_test_near(fl.x, 20.0) && player_test_near(fl.y, 60.0)
+        assert player_test_near(fl.w, (w - 40.0) * 0.5) && player_test_near(fl.h, 2.5)
+
+        let .Some(vb) = scene.rect_of(mini.child("prevwrap").child("prev")) else { assert false; return }
+        assert player_test_near(vb.x, w - 150.0) && player_test_near(vb.y, 8.0)
+        assert player_test_near(vb.w, 48.0) && player_test_near(vb.h, 48.0)
+
+        let .Some(pb) = scene.rect_of(mini.child("playwrap").child("play")) else { assert false; return }
+        assert player_test_near(pb.x, w - 102.0) && player_test_near(pb.y, 8.0)
+        assert player_test_near(pb.w, 48.0) && player_test_near(pb.h, 48.0)
+
+        let .Some(nb) = scene.rect_of(mini.child("nextwrap").child("next")) else { assert false; return }
+        assert player_test_near(nb.x, w - 54.0) && player_test_near(nb.y, 8.0)
+        assert player_test_near(nb.w, 48.0) && player_test_near(nb.h, 48.0)
+    }
+}
+
+test "queue lyrics and navigation controls emit their messages in every state" {
+    for i in 0..2u64 {
+        let open = i == 0
+        let s = PlayerProbe { open: open }
+        let scene = ui.Scene.open<Msg>(128, 140.0, 60.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_queue)
+        let q = ui.key("stage").child("queue")
+        let .Some(qr) = scene.rect_of(q) else { assert false; return }
+        assert player_test_near(qr.w, 140.0) && player_test_near(qr.h, 48.0)
+        scene.input_with(mut s, .Activate { id: q }, player_draw_queue, player_probe_on)
+        assert s.queues == 1 && s.lyrics == 0 && s.plays == 0 && s.nexts == 0 && s.opens == 0
+    }
+    for i in 0..2u64 {
+        let active = i == 0
+        let s = PlayerProbe { active: active }
+        let scene = ui.Scene.open<Msg>(128, 110.0, 60.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_lyrics)
+        let l = ui.key("stage").child("lyric")
+        let .Some(lr) = scene.rect_of(l) else { assert false; return }
+        assert player_test_near(lr.w, 96.0) && player_test_near(lr.h, 48.0)
+        scene.input_with(mut s, .Activate { id: l }, player_draw_lyrics, player_probe_on)
+        assert s.lyrics == 1 && s.queues == 0 && s.plays == 0 && s.nexts == 0 && s.opens == 0
+    }
+    let s = PlayerProbe {}
+    let scene = ui.Scene.open<Msg>(128, 60.0, 60.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_nav)
+    let b = ui.key("stage").child("navbtn")
+    let .Some(br) = scene.rect_of(b) else { assert false; return }
+    assert player_test_near(br.w, 48.0) && player_test_near(br.h, 48.0)
+    let .Some(cr) = scene.rect_of(b.child("bg")) else { assert false; return }
+    assert player_test_near(cr.x, 1.0) && player_test_near(cr.y, 1.0)
+    assert player_test_near(cr.w, 46.0) && player_test_near(cr.h, 46.0)
+    assert scene.rect_of(b.child("bg").child("ic")) is .Some
+    scene.input_with(mut s, .Activate { id: b }, player_draw_nav, player_probe_on)
+    assert s.opens == 1 && s.queues == 0 && s.lyrics == 0 && s.plays == 0 && s.nexts == 0
+}
+
+test "mini player play and next never emit open" {
+    let widths: Vec<f32> = [380.0, 428.0, 296.0]
+    for wi in 0..widths.len() {
+        for pi in 0..2u64 {
+            let w = widths[wi]
+            let playing = pi == 0
+            let s = PlayerProbe { width: w, progress: 0.5, playing: playing }
+            let scene = ui.Scene.open<Msg>(256, w, 80.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, player_draw_mini)
+            let mini = ui.key("stage").child("mini")
+            let prev = mini.child("prevwrap").child("prev")
+            let play = mini.child("playwrap").child("play")
+            let next = mini.child("nextwrap").child("next")
+            let hit = mini.child("hit")
+
+            scene.input_with(mut s, .Activate { id: prev }, player_draw_mini, player_probe_on)
+            assert s.plays == 0 && s.opens == 0 && s.prevs == 1 && s.nexts == 0
+            scene.input_with(mut s, .Activate { id: play }, player_draw_mini, player_probe_on)
+            assert s.plays == 1 && s.opens == 0 && s.prevs == 1 && s.nexts == 0
+            scene.input_with(mut s, .Activate { id: next }, player_draw_mini, player_probe_on)
+            assert s.plays == 1 && s.opens == 0 && s.prevs == 1 && s.nexts == 1
+            scene.input_with(mut s, .Activate { id: hit }, player_draw_mini, player_probe_on)
+            assert s.plays == 1 && s.opens == 1 && s.prevs == 1 && s.nexts == 1
+        }
+    }
+}

@@ -1,0 +1,382 @@
+namespace bloodwave.session
+
+pub const SNAPSHOT_VERSION: u64 = 2
+pub const MAX_SNAPSHOT_BYTES: u64 = 4194304
+const MAX_QUEUE_ENTRIES: u64 = 10000
+
+@derive(Eq, std.Json)
+pub struct SessionSnapshot {
+    pub version: u64 = 1,
+    pub profile: str = "guest",
+    pub queue: Vec<bloodwave.media.QueueEntry> = [],
+    pub index: u64 = 0,
+    pub repeat: str = "off",
+    pub shuffle: bool = false,
+    pub original: Vec<u64> = [],
+    pub seed: u64 = 22222,
+    pub position_ms: u64 = 0,
+    pub volume: u64 = 100,
+    pub muted: bool = false,
+}
+
+@derive(Eq, std.Json)
+struct SessionSnapshotV1 {
+    pub version: u64 = 1,
+    pub profile: str = "guest",
+    pub queue: Vec<bloodwave.media.QueueEntry> = [],
+    pub index: u64 = 0,
+    pub repeat: str = "off",
+    pub shuffle: bool = false,
+    pub original: Vec<u64> = [],
+    pub seed: u64 = 22222,
+    pub position_ms: u64 = 0,
+}
+
+fn json_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Number { value } => try { .Some(std.num.parse_u64(value.text)?) } catch { e => .None },
+        _ => .None,
+    }
+}
+
+fn json_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+fn json_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+fn json_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == key {
+                    break .Some(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn is_object(v: std.json.Value) -> bool {
+    match v {
+        .Object { .. } => true,
+        _ => false,
+    }
+}
+
+fn req_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match json_field(v.clone(), key) {
+        .Some(x) => json_u64(x),
+        .None => .None,
+    }
+}
+
+fn req_text(v: std.json.Value, key: str) -> Option<str> {
+    match json_field(v.clone(), key) {
+        .Some(x) => json_text(x),
+        .None => .None,
+    }
+}
+
+fn req_bool(v: std.json.Value, key: str) -> Option<bool> {
+    match json_field(v.clone(), key) {
+        .Some(x) => json_bool(x),
+        .None => .None,
+    }
+}
+
+fn req_list(v: std.json.Value, key: str) -> Option<buf<std.json.Value>> {
+    match json_field(v, key) {
+        .Some(.List { items }) => .Some(items),
+        _ => .None,
+    }
+}
+
+fn profile_valid(profile: str) -> bool {
+    if profile.is_empty() || profile.len() > 64 {
+        return false
+    }
+    for i in 0..profile.len() {
+        let b = profile.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn media_valid(media: bloodwave.media.MediaRef) -> bool {
+    !media.source.is_empty() && media.source.len() <= 64 && !media.kind.is_empty() && media.kind.len() <= 64 && !media.id.is_empty() && media.id.len() <= 8192
+}
+
+fn track_valid(track: bloodwave.track.Track) -> bool {
+    track.video_id.len() <= 4096 && track.title.len() <= 16384 && track.artist.len() <= 16384 && track.album.len() <= 16384
+}
+
+fn u64_list_has(ids: Vec<u64>, wanted: u64) -> bool {
+    for i in 0..ids.len() {
+        match ids.get_cloned(i) {
+            .Some(id) => if id == wanted { return true },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn unique_u64_list(ids: Vec<u64>) -> bool {
+    for i in 0..ids.len() {
+        let id = match ids.get_cloned(i) {
+            .Some(x) => x,
+            .None => return false,
+        }
+        for j in 0..i {
+            match ids.get_cloned(j) {
+                .Some(other) => if other == id { return false },
+                .None => {}
+            }
+        }
+    }
+    true
+}
+
+pub fn validate_snapshot(snap: SessionSnapshot) -> bool {
+    if snap.version != SNAPSHOT_VERSION {
+        return false
+    }
+    if !profile_valid(snap.profile.clone()) {
+        return false
+    }
+    if snap.queue.len() > MAX_QUEUE_ENTRIES {
+        return false
+    }
+    let ids: Vec<u64> = []
+    for i in 0..snap.queue.len() {
+        let entry = match snap.queue.get_cloned(i) {
+            .Some(e) => e,
+            .None => return false,
+        }
+        if entry.entry_id == 0 || u64_list_has(ids.clone(), entry.entry_id) {
+            return false
+        }
+        if !media_valid(entry.media) || !track_valid(entry.track) {
+            return false
+        }
+        if entry.origin.len() > 256 {
+            return false
+        }
+        if entry.media.source == "local" && entry.media.kind != "file" {
+            return false
+        }
+        ids.push(entry.entry_id)
+    }
+    if snap.queue.is_empty() {
+        if snap.index != 0 || !snap.original.is_empty() {
+            return false
+        }
+    } else {
+        if snap.index >= snap.queue.len() {
+            return false
+        }
+        if snap.original.len() != snap.queue.len() || !unique_u64_list(snap.original.clone()) {
+            return false
+        }
+        for i in 0..snap.original.len() {
+            let id = match snap.original.get_cloned(i) {
+                .Some(x) => x,
+                .None => return false,
+            }
+            if !u64_list_has(ids.clone(), id) {
+                return false
+            }
+        }
+    }
+    snap.volume <= 100 && (snap.repeat == "off" || snap.repeat == "all" || snap.repeat == "one")
+}
+
+fn parse_queue_entry(v: std.json.Value) -> Option<()> {
+    if !is_object(v.clone()) {
+        return .None
+    }
+    let entry_id = req_u64(v.clone(), "entry_id")?
+    if entry_id == 0 {
+        return .None
+    }
+    let origin = req_text(v.clone(), "origin")?
+    if origin.len() > 256 {
+        return .None
+    }
+    let media = match json_field(v.clone(), "media") {
+        .Some(m) => m,
+        .None => return .None,
+    }
+    if !is_object(media.clone()) {
+        return .None
+    }
+    let source = req_text(media.clone(), "source")?
+    let kind = req_text(media.clone(), "kind")?
+    let id = req_text(media, "id")?
+    if source.is_empty() || source.len() > 64 || kind.is_empty() || kind.len() > 64 || id.is_empty() || id.len() > 8192 {
+        return .None
+    }
+    if source == "local" && kind != "file" {
+        return .None
+    }
+    let track = match json_field(v, "track") {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    if !is_object(track.clone()) {
+        return .None
+    }
+    let video_id = req_text(track.clone(), "video_id")?
+    let title = req_text(track.clone(), "title")?
+    let artist = req_text(track.clone(), "artist")?
+    let album = req_text(track.clone(), "album")?
+    let _duration = req_u64(track, "duration_ms")?
+    if video_id.len() > 4096 || title.len() > 16384 || artist.len() > 16384 || album.len() > 16384 {
+        return .None
+    }
+    .Some(())
+}
+
+pub fn decode_snapshot(text: str) -> Option<SessionSnapshot> {
+    if text.is_empty() || text.len() > MAX_SNAPSHOT_BYTES {
+        return .None
+    }
+    let root = try { std.json.Value.parse(text)? } catch { e => return .None }
+    if !is_object(root.clone()) {
+        return .None
+    }
+    let version = req_u64(root.clone(), "version")?
+    if version != SNAPSHOT_VERSION && version != 1 {
+        return .None
+    }
+    let _profile = req_text(root.clone(), "profile")?
+    let _index = req_u64(root.clone(), "index")?
+    let _repeat = req_text(root.clone(), "repeat")?
+    let _shuffle = req_bool(root.clone(), "shuffle")?
+    let _seed = req_u64(root.clone(), "seed")?
+    let _position = req_u64(root.clone(), "position_ms")?
+    let queue = req_list(root.clone(), "queue")?
+    if queue.len() > MAX_QUEUE_ENTRIES {
+        return .None
+    }
+    for i in 0..queue.len() {
+        parse_queue_entry(queue.get(i).clone())?
+    }
+    let original = req_list(root, "original")?
+    for i in 0..original.len() {
+        if json_u64(original.get(i).clone()).is_none() {
+            return .None
+        }
+    }
+    if version == 1 {
+        let old = try { std.json.decode<SessionSnapshotV1>(text)? } catch { e => return .None }
+        let migrated = SessionSnapshot {
+            version: SNAPSHOT_VERSION,
+            profile: old.profile,
+            queue: old.queue,
+            index: old.index,
+            repeat: old.repeat,
+            shuffle: old.shuffle,
+            original: old.original,
+            seed: old.seed,
+            position_ms: old.position_ms,
+            volume: 100,
+            muted: false,
+        }
+        if !validate_snapshot(migrated.clone()) {
+            return .None
+        }
+        return .Some(migrated)
+    }
+    let _volume = req_u64(root.clone(), "volume")?
+    let _muted = req_bool(root, "muted")?
+    let snap = try { std.json.decode<SessionSnapshot>(text)? } catch { e => return .None }
+    if !validate_snapshot(snap.clone()) {
+        return .None
+    }
+    .Some(snap)
+}
+
+pub fn encode_snapshot(snap: SessionSnapshot) -> str {
+    std.json.encode<SessionSnapshot>(snap)
+}
+
+pub fn snapshot_from_player(profile: str, player: bloodwave.queue.Player) -> SessionSnapshot {
+    SessionSnapshot {
+        version: SNAPSHOT_VERSION,
+        profile: profile.clone(),
+        queue: player.entries.clone(),
+        index: player.index,
+        repeat: bloodwave.queue.repeat_label(player.repeat),
+        shuffle: player.shuffle,
+        original: player.original.clone(),
+        seed: player.seed,
+        position_ms: player.position_ms,
+        volume: player.volume,
+        muted: player.muted,
+    }
+}
+
+fn max_entry_id(entries: Vec<bloodwave.media.QueueEntry>) -> u64 {
+    let best = 0u64
+    for i in 0..entries.len() {
+        match entries.get_cloned(i) {
+            .Some(e) => if e.entry_id > best { best = e.entry_id },
+            .None => {}
+        }
+    }
+    best
+}
+
+pub fn apply_snapshot(snap: SessionSnapshot) -> Option<bloodwave.queue.Player> {
+    if !validate_snapshot(snap.clone()) {
+        return .None
+    }
+    let player = bloodwave.queue.Player.from_entries(snap.queue.clone())
+    player.index = snap.index
+    player.playing = false
+    player.shuffle = snap.shuffle
+    player.repeat = bloodwave.queue.repeat_from_label(snap.repeat.clone())
+    player.position_ms = snap.position_ms
+    player.volume = snap.volume
+    player.muted = snap.muted
+    player.original = snap.original.clone()
+    player.seed = snap.seed
+    player.next_entry_id = max_entry_id(snap.queue.clone()) + 1
+    player.revision = 0
+    player.undo_entries = []
+    player.undo_index = 0
+    player.undo_original = []
+    player.undo_shuffle = false
+    player.undo_valid = false
+    .Some(player)
+}
+
+pub fn encode_player(profile: str, player: bloodwave.queue.Player) -> str {
+    encode_snapshot(snapshot_from_player(profile, player))
+}
+
+pub fn decode_player(profile: str, text: str) -> Option<bloodwave.queue.Player> {
+    let snap = decode_snapshot(text)?
+    if snap.profile != profile {
+        return .None
+    }
+    apply_snapshot(snap)
+}

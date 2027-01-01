@@ -1,0 +1,42 @@
+namespace bloodwave
+
+// Event 265: playing (bit 0), shuffle (1), repeat off/all/one (2..3), single track (4).
+@derive(Copy)
+struct WavePlayer {
+    controls: BwTransport = BwTransport {}
+    action: u32 = 0u32
+}
+
+fn wave_sync(mut s: WavePlayer, flags: i32) {
+    if flags < 0i32 || flags > 31i32 || (flags & 12i32) == 12i32 { return }
+    s.controls = BwTransport {
+        playing: (flags & 1i32) != 0i32,
+        shuffle: (flags & 2i32) != 0i32,
+        repeat: match flags & 12i32 {
+            4i32 => .All,
+            8i32 => .One,
+            _ => .Off,
+        },
+        single: (flags & 16i32) != 0i32,
+    }
+}
+
+fn wave_draw(s: WavePlayer, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let width = if s.controls.single { 210.0 } else if v.width() >= 340.0 { 340.0 } else { v.width() }
+    v.col("transport", ui.Box { h: .Fill, style: st.canvas_bg, align: .Center, justify: .Center }) { mut v =>
+        bw_player_controls(mut v, st, s.controls, width, true)
+    }
+}
+
+fn wave_on(mut s: WavePlayer, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.action = match msg {
+        .Prev => 1u32,
+        .ToggleShuffle => 2u32,
+        .PlayPause => 3u32,
+        .CycleRepeat => 4u32,
+        .Next => 5u32,
+        _ => 0u32,
+    }
+    move cmds
+}

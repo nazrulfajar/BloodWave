@@ -1,0 +1,263 @@
+namespace bloodwave
+
+fn lhost_track(id: str, title: str, artist: str, album: str, duration: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track { video_id: id.clone(), title: title.clone(), artist: artist.clone(), album: album.clone(), duration_ms: duration }
+}
+
+fn lhost_local(path: str) -> bloodwave.track.Track {
+    bloodwave.track.Track { video_id: "", title: path.clone(), artist: "Local file", album: "", duration_ms: 4200 }
+}
+
+fn lhost_playlist_titles(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..s.library.playlists.len() {
+        out.push(s.library.playlists[i].title.clone())
+    }
+    out
+}
+
+fn lhost_playlist_items_count(s: State, id: str) -> u64 {
+    match host_find_playlist(s, id) {
+        .Some(pl) => pl.items.len(),
+        .None => 0u64,
+    }
+}
+
+test "desktop library likes follows dislikes downloads and persistence per profile" {
+    let s = initial_state()
+    assert library_file_name("guest") == "guest.library.json"
+    assert library_file_name("a b") == "a_b.library.json"
+    let a = lhost_track("la", "Lagu A", "Artis A", "Album A", 1000)
+    let b = lhost_track("lb", "Lagu B", "Artis B", "Album B", 2000)
+    assert host_like_only(mut s, a.clone())
+    assert s.library.is_liked(bloodwave.media.media_for_track(a.clone()))
+    assert s.library.likes.len() == 1
+    assert host_like_only(mut s, a.clone())
+    assert s.library.likes.is_empty()
+    assert host_like_only(mut s, a.clone())
+    assert host_dislike_only(mut s, a.clone())
+    assert !s.library.is_liked(bloodwave.media.media_for_track(a.clone()))
+    assert s.library.is_disliked(bloodwave.media.media_for_track(a.clone()))
+    assert host_dislike_only(mut s, a.clone())
+    assert !s.library.is_disliked(bloodwave.media.media_for_track(a.clone()))
+    assert host_like_only(mut s, b.clone())
+    assert host_follow_artist_only(mut s, "artist-1", "Artis A")
+    assert s.library.is_following_artist("artist-1")
+    assert host_follow_artist_only(mut s, "artist-1", "Artis A")
+    assert !s.library.is_following_artist("artist-1")
+    assert host_follow_artist_only(mut s, "artist-1", "Artis A")
+    assert host_save_album_only(mut s, "album-1", "Album A", "Artis A")
+    assert s.library.is_album_saved("album-1")
+    assert host_add_download_only(mut s, b.clone())
+    assert s.library.downloads.len() == 1
+    let encoded = encode_library_text(s.library.clone())
+    let decoded = decode_library_text("guest", encoded.clone())
+    assert decoded.profile == "guest"
+    assert decoded.likes.len() == 1 && decoded.likes[0].track.title == "Lagu B"
+    assert decoded.is_following_artist("artist-1")
+    assert decoded.is_album_saved("album-1")
+    assert decoded.downloads.len() == 1
+    let wrong = decode_library_text("alice", encoded.clone())
+    assert wrong.profile == "alice" && wrong.likes.is_empty() && wrong.playlists.is_empty()
+    let corrupt = decode_library_bytes("guest", text_to_bytes("{broken"))
+    assert corrupt.likes.is_empty()
+    let empty = decode_library_bytes("guest", [])
+    assert empty.likes.is_empty() && empty.profile == "guest"
+}
+
+test "desktop library device index rescan dedupe separation and lists" {
+    let s = initial_state()
+    let local_track = lhost_local("C:\\Audio\\satu.wav")
+    let file = host_device_file_for_local("C:\\Audio\\satu.wav", local_track.clone())
+    assert file.file_id == host_device_file_id("C:\\Audio\\satu.wav")
+    assert file.folder == "C:\\Audio"
+    assert host_add_device_only(mut s, "C:\\Audio\\satu.wav", local_track.clone())
+    let dup = host_device_file_for_local("C:\\Audio\\satu.wav", local_track.clone())
+    let stats = host_rescan_device_only(mut s, [file.clone(), dup.clone()])
+    assert stats.duplicates == 1 && stats.total == 1 && stats.unchanged == 1
+    assert s.library.device_files.len() == 1
+    assert s.library.catalog.is_empty() && s.library.uploaded.is_empty()
+    assert library_page_items(s).len() == 0
+    s.page = Page.LocalSongs
+    assert library_page_items(s).len() == 1
+    let row = library_row_target(s, 0, bloodwave.media.local_media("C:\\Audio\\satu.wav".clone()))
+    assert validate_row_target(s, row)
+    assert pick_library_row(mut s, row)
+    assert s.player.entries.len() == 1 && s.player.entries[0].media.source == "local"
+    s.lib_tab = "Lagu"
+    s.page = Page.Library
+    let online = lhost_track("net1", "Online", "Band", "Album", 3000)
+    let _added = s.library.add_catalog_track(online.clone())
+    assert library_page_items(s).len() == 1
+    assert library_page_items(s)[0].track.title == "Online"
+    s.lib_query = "zzz"
+    assert library_page_items(s).is_empty()
+    s.lib_query = "onl"
+    assert library_page_items(s).len() == 1
+    s.lib_query = ""
+    let removed = host_dedupe_device_only(mut s)
+    assert removed == 0
+    assert host_remove_device_at_only(mut s, 0)
+    assert s.library.device_files.is_empty()
+    s.page = Page.Liked
+    assert library_page_items(s).is_empty()
+}
+
+test "desktop history pause remove clear syncs library and survives empty queue restart" {
+    let s = initial_state()
+    let a = lhost_track("ha", "A", "Artist", "Album", 1000)
+    let b = lhost_track("hb", "B", "Artist", "Album", 1000)
+    s.player = bloodwave.queue.Player.new([a.clone(), b.clone()])
+    s.player.playing = true
+    assert record_current_play(mut s)
+    let second = match s.player.entries.get_cloned(1) { .Some(e) => e.entry_id, .None => 0 }
+    assert s.player.select(second)
+    assert record_current_play(mut s)
+    assert s.play_history.len() == 2
+    assert s.library.history.len() == 2
+    assert host_set_history_paused_only(mut s, true)
+    assert s.play_history.paused && s.library.history_paused() && !s.set_save_history
+    s.player = bloodwave.queue.Player.new([lhost_track("hc", "C", "Artist", "Album", 1000)])
+    s.player.playing = true
+    assert !record_current_play(mut s)
+    assert s.library.history.len() == 2
+    assert host_set_history_paused_only(mut s, false)
+    let newest = s.play_history.entries[0].entry_id
+    assert host_remove_history_entry_only(mut s, newest)
+    assert s.play_history.len() == 1 && s.library.history.len() == 1
+    assert host_clear_history_only(mut s)
+    assert s.play_history.is_empty() && s.library.history.is_empty()
+    let entry = bloodwave.media.entry_from_track(1, "history", a.clone())
+    assert s.library.record_history(entry)
+    s.player = bloodwave.queue.Player.new([])
+    let encoded = encode_library_text(s.library.clone())
+    let restarted = initial_state()
+    restarted.player = bloodwave.queue.Player.new([])
+    restarted.library = decode_library_text("guest", encoded)
+    assert restarted.player.entries.is_empty()
+    assert restarted.library.history.len() == 1
+    assert restarted.library.history.entries[0].track.title == "A"
+}
+
+test "desktop playlists create edit copy save other delete confirm cancel and visibility" {
+    let s = initial_state()
+    let id = match host_create_playlist_only(mut s, "Latihan", "Deskripsi", "cover.jpg") {
+        .Some(x) => x,
+        .None => "",
+    }
+    assert !id.is_empty()
+    assert host_find_playlist(s, id.clone()).is_some()
+    assert host_rename_playlist_only(mut s, id.clone(), "Latihan Baru")
+    assert host_set_playlist_description_only(mut s, id.clone(), "Deskripsi baru")
+    assert host_set_playlist_cover_only(mut s, id.clone(), "cover.png")
+    let pl = match host_find_playlist(s, id.clone()) { .Some(p) => p, .None => bloodwave.playlist.Playlist.new("", "", "") }
+    assert pl.title == "Latihan Baru" && pl.description == "Deskripsi baru" && pl.cover == "cover.png"
+    assert host_set_playlist_visibility_only(mut s, id.clone(), "unlisted")
+    assert host_set_playlist_visibility_only(mut s, id.clone(), "public")
+    assert host_set_playlist_visibility_only(mut s, id.clone(), "private")
+    assert !host_set_playlist_visibility_only(mut s, id.clone(), "invalid")
+    let copy_id = match host_duplicate_playlist_only(mut s, id.clone()) { .Some(x) => x, .None => "" }
+    assert !copy_id.is_empty() && copy_id != id
+    assert lhost_playlist_titles(s).len() == 2
+    let other_id = "pl_other"
+    assert s.library.create_playlist(other_id, "Dari Teman", "", "", "bob")
+    assert !host_duplicate_playlist_only(mut s, other_id.clone()).is_some()
+    assert !host_save_other_playlist_only(mut s, other_id.clone()).is_some()
+    assert s.library.set_playlist_visibility("bob", other_id, "public")
+    let saved_id = match host_save_other_playlist_only(mut s, other_id.clone()) { .Some(x) => x, .None => "" }
+    assert !saved_id.is_empty() && saved_id != other_id
+    assert host_request_delete_playlist_only(mut s, copy_id.clone())
+    assert s.library.pending_delete_id() == copy_id
+    assert host_cancel_delete_playlist_only(mut s)
+    assert s.library.pending_delete_id().is_empty()
+    assert host_find_playlist(s, copy_id.clone()).is_some()
+    assert host_request_delete_playlist_only(mut s, copy_id.clone())
+    assert host_confirm_delete_playlist_only(mut s)
+    assert host_find_playlist(s, copy_id.clone()).is_none()
+    assert s.library.pending_delete_id().is_empty()
+}
+
+test "desktop playlist add results album queue multi select reorder sort dedupe duplicates" {
+    let s = initial_state()
+    let id = match host_create_playlist_only(mut s, "Daftar", "", "") { .Some(x) => x, .None => "" }
+    let a = lhost_track("pa", "Alpha", "Artis B", "Album 1", 3000)
+    let b = lhost_track("pb", "Beta", "Artis A", "Album 2", 1000)
+    let c = lhost_track("pc", "Gamma", "Artis C", "Album 1", 2000)
+    apply_search_results(mut s, [a.clone(), b.clone()])
+    assert host_add_results_to_playlist_only(mut s, id.clone(), true) == 2
+    assert host_add_results_to_playlist_only(mut s, id.clone(), true) == 0
+    assert lhost_playlist_items_count(s, id.clone()) == 2
+    s.player = bloodwave.queue.Player.new([c.clone()])
+    assert host_add_queue_to_playlist_only(mut s, id.clone(), true) == 1
+    let album_tracks = host_current_album_tracks(s)
+    let _alb = album_tracks
+    let pl = match host_find_playlist(s, id.clone()) { .Some(p) => p, .None => bloodwave.playlist.Playlist.new("", "", "") }
+    let occ0 = pl.items[0].occurrence_id
+    let occ1 = pl.items[1].occurrence_id
+    let occ2 = pl.items[2].occurrence_id
+    assert occ0 != occ1 && occ1 != occ2
+    let d = lhost_track("pd", "Delta", "Artis D", "Album 3", 2500)
+    assert host_add_track_to_playlist_only(mut s, id.clone(), d.clone())
+    assert lhost_playlist_items_count(s, id.clone()) == 4
+    assert !host_add_track_to_playlist_only(mut s, id.clone(), a.clone())
+    assert host_sort_playlist_only(mut s, id.clone(), "title")
+    let sorted = match host_find_playlist(s, id.clone()) { .Some(p) => p, .None => bloodwave.playlist.Playlist.new("", "", "") }
+    assert sorted.items[0].track.title == "Alpha" && sorted.items[1].track.title == "Beta"
+    assert host_move_playlist_occurrence_only(mut s, id.clone(), occ0, 3)
+    assert host_remove_playlist_occurrence_only(mut s, id.clone(), occ1)
+    assert lhost_playlist_items_count(s, id.clone()) == 3
+    let removed = host_remove_playlist_occurrences_only(mut s, id.clone(), [occ2])
+    assert removed == 1
+    let deduped = host_dedupe_playlist_only(mut s, id.clone())
+    assert deduped >= 0
+    assert !host_sort_playlist_only(mut s, id.clone(), "manual")
+    let read_only_id = "pl_readonly"
+    assert s.library.create_playlist(read_only_id, "Hanya Baca", "", "", "bob")
+    assert s.library.add_playlist_reader("bob", read_only_id, "guest")
+    assert !host_rename_playlist_only(mut s, read_only_id, "Gagal")
+}
+
+test "desktop playlist export import local refs and safe share text" {
+    let s = initial_state()
+    let id = match host_create_playlist_only(mut s, "Lokal", "Token abc", "") { .Some(x) => x, .None => "" }
+    let path = "C:\\Users\\Rahasia\\lagu rahasia.wav"
+    let local = lhost_local(path)
+    assert host_add_track_to_playlist_only(mut s, id.clone(), local.clone())
+    let online = lhost_track("share1", "Online", "Band", "Album", 1000)
+    assert host_add_track_to_playlist_only(mut s, id.clone(), online.clone())
+    let exported = match host_export_playlist_only(s, id.clone()) { .Some(x) => x, .None => "" }
+    assert !exported.is_empty() && exported.contains("lagu rahasia.wav")
+    let imported_id = match host_create_playlist_only(mut s, "Impor", "", "") { .Some(x) => x, .None => "" }
+    assert host_import_playlist_text_only(mut s, imported_id.clone(), exported.clone()) == 2
+    let imported = match host_find_playlist(s, imported_id) { .Some(p) => p, .None => bloodwave.playlist.Playlist.new("", "", "") }
+    assert imported.items.len() == 2
+    assert imported.items[0].media.source == "local" && imported.items[0].media.id == path
+    assert imported.items[1].media.id == "share1"
+    let new_id = match host_import_playlist_new_only(mut s, exported) { .Some(x) => x, .None => "" }
+    assert !new_id.is_empty()
+    let share = host_playlist_share_text(s, id.clone())
+    assert !share.is_empty()
+    assert !share.contains("Rahasia") && !share.contains("C:\\")
+    assert !share.contains("token") && !share.contains("abc")
+    let dirty = match host_create_playlist_only(mut s, "Judul Token", "Deskripsi https://temp.example/x?token=secret", "") { .Some(x) => x, .None => "" }
+    let dirty_share = host_playlist_share_text(s, dirty)
+    assert !dirty_share.contains("https://") && !dirty_share.contains("token") && !dirty_share.contains("secret")
+}
+
+test "desktop detail save and share handlers keep session queue and safe text" {
+    let s = initial_state()
+    let a = lhost_track("da", "A", "Artist", "Album", 1000)
+    s.player = bloodwave.queue.Player.new([a.clone()])
+    let key = bloodwave.home.DetailKey.playlist("session-queue")
+    assert open_detail(mut s, key.clone())
+    let save = handle_detail_ui_command(mut s, "__detail:save")
+    assert save.is_some() && s.status.contains("Simpan")
+    let share = handle_detail_ui_command(mut s, "__detail:share")
+    assert share.is_some() && s.status.contains("Bagikan")
+    assert !s.lib_share_text.is_empty()
+    let created = handle_detail_ui_command(mut s, "__detail:none")
+    assert created.is_some()
+    let pl_id = match s.library.playlists.get_cloned(0) { .Some(p) => p.id.clone(), .None => "" }
+    assert !pl_id.is_empty()
+    assert open_detail(mut s, bloodwave.home.DetailKey.playlist(pl_id))
+}

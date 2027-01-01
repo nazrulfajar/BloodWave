@@ -1,6 +1,6 @@
 namespace bloodwave.stream
 
-extern service BwAac {
+shareable extern service BwAac {
     fn create(mut handle: u64) -> i64 = "bw_aac_create"
     fn decode_frame(handle: u64, frame: [u8]) -> i64 = "bw_aac_decode_frame"
     fn channels(handle: u64) -> i64 = "bw_aac_channels"
@@ -9,7 +9,7 @@ extern service BwAac {
     fn free(handle: u64) -> i64 = "bw_aac_free"
 }
 
-extern service BwOpus {
+shareable extern service BwOpus {
     fn create(channels: u64, preskip: u64, mut handle: u64) -> i64 = "bw_opus_create"
     fn decode_packet(handle: u64, packet: [u8]) -> i64 = "bw_opus_decode_packet"
     fn read_word(handle: u64, byte_offset: u64) -> u64 = "bw_opus_read_word"

@@ -1,0 +1,111 @@
+namespace bloodwave.capabilities
+
+@derive(Copy, Eq, std.Json)
+pub enum OperationStatus {
+    Ok,
+    Empty,
+    Offline,
+    Timeout,
+    Quota,
+    AuthRequired,
+    Forbidden,
+    Unavailable,
+    Unsupported,
+    InvalidData,
+    Cancelled,
+}
+
+@derive(Copy, Eq)
+pub struct Capabilities {
+    pub read: bool = false,
+    pub write: bool = false,
+    pub play_in_app: bool = false,
+    pub seek: bool = false,
+    pub video: bool = false,
+    pub background: bool = false,
+    pub offline: bool = false,
+    pub lyrics: bool = false,
+    pub share: bool = false,
+    pub cast: bool = false,
+}
+
+pub fn Capabilities.none() -> Capabilities {
+    Capabilities {}
+}
+
+pub fn Capabilities.local_file() -> Capabilities {
+    Capabilities {
+        read: true,
+        play_in_app: true,
+        seek: true,
+        offline: true,
+        lyrics: true,
+    }
+}
+
+pub fn Capabilities.public_catalog() -> Capabilities {
+    Capabilities {
+        read: true,
+        play_in_app: true,
+        seek: true,
+        share: true,
+    }
+}
+
+pub fn Capabilities.signed_in_read() -> Capabilities {
+    Capabilities {
+        read: true,
+        play_in_app: true,
+        seek: true,
+        lyrics: true,
+        share: true,
+    }
+}
+
+pub fn Capabilities.with_write(c: Capabilities) -> Capabilities {
+    Capabilities {
+        read: c.read,
+        write: true,
+        play_in_app: c.play_in_app,
+        seek: c.seek,
+        video: c.video,
+        background: c.background,
+        offline: c.offline,
+        lyrics: c.lyrics,
+        share: c.share,
+        cast: c.cast,
+    }
+}
+
+pub fn Capabilities.can_play(c: Capabilities, available: bool) -> bool {
+    c.play_in_app && available
+}
+
+pub fn operation_retryable_safe_read(status: OperationStatus) -> bool {
+    match status {
+        .Offline => true,
+        .Timeout => true,
+        .Quota => true,
+        _ => false,
+    }
+}
+
+pub fn operation_message(status: OperationStatus) -> str {
+    match status {
+        .Ok => "",
+        .Empty => "Tidak ada item.",
+        .Offline => "Offline. Periksa koneksi lalu coba lagi.",
+        .Timeout => "Waktu permintaan habis. Coba lagi.",
+        .Quota => "Kuota layanan habis. Coba lagi nanti.",
+        .AuthRequired => "Perlu masuk akun.",
+        .Forbidden => "Akses ditolak untuk akun atau wilayah ini.",
+        .Unavailable => "Item tidak tersedia.",
+        .Unsupported => "Operasi ini tidak didukung di perangkat ini.",
+        .InvalidData => "Data layanan tidak valid.",
+        .Cancelled => "Permintaan dibatalkan.",
+    }
+}
+
+pub fn voice_search_capability(microphone_granted: bool) -> bool {
+    false && microphone_granted
+}

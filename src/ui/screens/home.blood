@@ -1,0 +1,80 @@
+namespace bloodwave
+
+fn bw_quick_grid(width: f32) -> bloodwave.layout.Grid {
+    bloodwave.layout.grid(width, 300.0, if width >= 954.0 { 27.0 } else { 24.0 }, 3)
+}
+
+fn bw_card_grid(width: f32) -> bloodwave.layout.Grid {
+    let minimum = if width < 480.0 { 136.0 } else { 182.0 }
+    bloodwave.layout.grid(width, minimum, if width >= 1000.0 { 22.0 } else { 16.0 }, 5)
+}
+
+// Wrap complete chips so that every option stays reachable on hosts without horizontal scroll.
+fn bw_moods(mut v: ui.View<Msg>, st: DesignStyles, mood: str, width: f32) {
+    let moods: Vec<str> = ["Semua", "Senja akustik", "Fokus", "Jazz malam", "Indie lokal"]
+    let widths: Vec<f32> = [86.0, 152.0, 102.0, 136.0, 132.0]
+    let icons: Vec<Option<BwIcon>> = [.None, .Some(BwIcon.Sunset), .Some(BwIcon.Headphones), .Some(BwIcon.Moon), .Some(BwIcon.Mic)]
+    v.col("moods", ui.Box { gap: 8.0 }) { mut v =>
+        let start = 0u64
+        while start < moods.len() {
+            let stop = bloodwave.layout.row_end(widths, start, width, 10.0)
+            v.row_ix(start, ui.Box { h: .Fixed(48.0), gap: 10.0, align: .Center }) { mut v =>
+                for j in start..stop {
+                    let label = moods[j].clone()
+                    bw_filter_chip(mut v, "mood${j}", label, widths[j], mood == label, icons[j], st, Msg.MoodPicked(label.clone()))
+                }
+            }
+            start = stop
+        }
+    }
+}
+
+// The host owns navigation, safe areas and playback. Pass the remaining logical width.
+fn bw_home(mut v: ui.View<Msg>, st: DesignStyles, entries: Vec<bloodwave.media.QueueEntry>, current: u64, mood: str, width: f32, list_id: u64, revision: u64) {
+    let cards = bw_card_grid(width)
+    let quick = bw_quick_grid(width)
+    let section = if width < 480.0 { st.txt_section_mobile } else { st.txt_section }
+    let action_w = if width < 480.0 { 98.0 } else { 122.0 }
+    v.col("home", ui.Box { gap: 0.0 }) { mut v =>
+        bw_moods(mut v, st, mood, width)
+        v.spacer("gap1", .Fill, .Fixed(18.0))
+        if entries.is_empty() {
+            bw_empty(mut v, st, "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.")
+        } else {
+            v.row("listenhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
+                v.text_box("lt", "Dengarkan lagi", .Fill, .Fixed(30.0), section)
+                v.describe_heading()
+                bw_link_action(mut v, "lqueue", "Antrean", action_w, st, Msg.ToggleQueue)
+            }
+            v.spacer("gap2", .Fill, .Fixed(5.0))
+            v.row("cards:${list_id}:${revision}", ui.Box { gap: cards.gap }) { mut v =>
+                for i in 0..std.num.min(cards.columns, entries.len()) {
+                    let entry = entries[i].clone()
+                    let row = RowTarget { list_id: list_id, revision: revision, entry_id: entry.entry_id, index: i }
+                    bw_track_card(mut v, st, row, entry.track.clone(), entry.track.artist.clone(), cards.item_width, i == current)
+                }
+            }
+            v.spacer("gap3", .Fill, .Fixed(21.0))
+            v.row("quickhead", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
+                v.text_box("qt", "Pilihan cepat", .Fill, .Fixed(30.0), section)
+                v.describe_heading()
+                bw_link_action(mut v, "qsearch", "Cari lagu", action_w, st, Msg.Navigate(Page.SearchPage))
+            }
+            v.spacer("gap4", .Fill, .Fixed(4.0))
+            v.row("quickgrid:${list_id}:${revision}", ui.Box { gap: quick.gap }) { mut v =>
+                for c in 0..quick.columns {
+                    v.col_ix(c, ui.Box { w: .Fixed(quick.item_width), gap: 4.0 }) { mut v =>
+                        for k in 0..3u64 {
+                            let ix = c * 3 + k
+                            if ix < entries.len() {
+                                let entry = entries[ix].clone()
+                                let row = RowTarget { list_id: list_id, revision: revision, entry_id: entry.entry_id, index: ix }
+                                bw_quick_row(mut v, st, row, entry.track.clone(), ix == current)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

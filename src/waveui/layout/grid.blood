@@ -1,0 +1,31 @@
+namespace bloodwave.layout
+
+// Width is the usable content area in logical units, after host insets.
+@derive(Copy)
+pub struct Grid {
+    pub columns: u64,
+    pub item_width: f32,
+    pub gap: f32,
+}
+
+pub fn grid(width: f32, minimum: f32, gap: f32, limit: u64) -> Grid {
+    let usable = if width > 0.0 { width } else { 0.0 }
+    let count = 1u64
+    while count < limit && minimum + count.to_f32() * (minimum + gap) <= usable {
+        count += 1
+    }
+    let item_width = (usable - (count - 1).to_f32() * gap) / count.to_f32()
+    Grid { columns: count, item_width, gap }
+}
+
+// Exclusive end of a row. Consume at least one item even during a resize.
+pub fn row_end(widths: Vec<f32>, start: u64, width: f32, gap: f32) -> u64 {
+    if start >= widths.len() { return widths.len() }
+    let used = widths[start]
+    let end = start + 1
+    while end < widths.len() && used + gap + widths[end] <= width {
+        used += gap + widths[end]
+        end += 1
+    }
+    end
+}

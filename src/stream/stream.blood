@@ -1,18 +1,87 @@
 namespace bloodwave.stream
 
+pub struct StreamChunk {
+    pub url: str = ""
+    pub data: Vec<u8> = []
+}
+
+fn refresh_stream_url(video_id: str, total: u64) -> Option<str> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let info_opt = resolve_audio(video_id)?
+    match info_opt {
+        .Some(info) => if info.kind == 0 && info.size == total && !info.url.is_empty() {
+            .Some(info.url)
+        } else {
+            .None
+        },
+        .None => .None,
+    }
+}
+
+pub fn fetch_stream_chunk(video_id: str, url: str, start: u64, total: u64) -> Option<StreamChunk> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let current = url.clone()
+    let picked: Option<StreamChunk> = loop (attempt: u64 = 0) {
+        let chunk_opt = try { download_chunk(current.clone(), start, total)? } catch { e => .None }
+        let chunk: Option<Vec<u8>> = match chunk_opt {
+            .Some(bytes) => if bytes.is_empty() { .None } else { .Some(bytes) },
+            .None => .None,
+        }
+        match chunk {
+            .Some(bytes) => break .Some(StreamChunk { url: current.clone(), data: bytes }),
+            .None => if attempt >= 3 {
+                break .None
+            } else {
+                let fresh_opt = try { refresh_stream_url(video_id.clone(), total)? } catch { e => .None }
+                match fresh_opt {
+                    .Some(fresh) => {
+                        current = fresh
+                        continue(attempt + 1)
+                    }
+                    .None => {
+                        continue(attempt + 1)
+                    }
+                }
+            },
+        }
+    }
+    picked
+}
+
 /// Full chain: resolve -> download -> demux -> decode to PCM.
 pub fn load_stream_pcm(video_id: str) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwOpus, BwAac } fails { http.ClientError, http.InvalidHeader } {
-    let info_opt = resolve_audio(video_id)?
+    let info_opt = resolve_audio(video_id.clone())?
     let info = match info_opt {
         .Some(i) => i,
         .None => return .None,
     }
-    load_resolved(info)?
+    load_resolved(video_id, info)?
 }
 
-fn load_resolved(info: StreamInfo) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwOpus, BwAac } fails { http.ClientError, http.InvalidHeader } {
+fn load_resolved(video_id: str, info: StreamInfo) -> Option<bloodwave.audiofile.PcmSource> needs { http.Client, BwOpus, BwAac } fails { http.ClientError, http.InvalidHeader } {
     if info.kind == 1 {
         return load_hls_pcm(info.manifest_url)?
+    }
+    if info.size > 0 && info.size <= MAX_STREAM_BYTES {
+        let buf: Vec<u8> = []
+        let start = 0u64
+        let url = info.url.clone()
+        let total = info.size
+        while start < total {
+            let fetched_opt = fetch_stream_chunk(video_id.clone(), url.clone(), start, total)?
+            let fetched = match fetched_opt {
+                .Some(c) => c,
+                .None => return .None,
+            }
+            url = fetched.url
+            let n = fetched.data.len()
+            for b in fetched.data {
+                buf.push(b)
+            }
+            start += n
+        }
+        if buf.len() != total {
+            return .None
+        }
+        return decode_webm(buf)
     }
     let bytes_opt = download(info.url, MAX_STREAM_BYTES)?
     let bytes = match bytes_opt {
@@ -83,12 +152,12 @@ pub fn play_live(video_id: str) -> i64 needs { http.Client, BwOpus, BwAac, blood
         .None => return -2,
     }
     if info.kind == 0 {
-        let src = match try { load_resolved(info)? } catch { e => return -3 } {
+        let src = match try { load_resolved(video_id.clone(), info)? } catch { e => return -3 } {
             .Some(s) => s,
             .None => return -4,
         }
         let eng = bloodwave.audioengine.Engine.new(src)
-        let r = eng.play_device()
+        let r = eng.play_device(false)
         return r.code
     }
     let manifest_url = info.manifest_url.clone()
@@ -130,7 +199,7 @@ fn play_segments(manifest_url: str, mut device: u64) -> i64 needs { http.Client,
                         if device == 0 {
                             rate = src.sample_rate
                             channels = src.channels
-                            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, 0, mut device)
+                            let rc = bloodwave.audioengine.BwAudio.open(src.sample_rate, src.channels, src.bits, 0, 0, mut device)
                             if rc != 0 {
                                 return -8
                             }

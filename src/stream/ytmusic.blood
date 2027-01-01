@@ -15,6 +15,10 @@ pub fn search_body(query: str) -> str {
     "{\"context\":{\"client\":{\"clientName\":\"ANDROID_MUSIC\",\"clientVersion\":\"9.50.51\",\"hl\":\"en\",\"gl\":\"US\"}},\"query\":\"${json_escape(query)}\"}"
 }
 
+pub fn search_continuation_body(token: str) -> str {
+    "{\"context\":{\"client\":{\"clientName\":\"ANDROID_MUSIC\",\"clientVersion\":\"9.50.51\",\"hl\":\"en\",\"gl\":\"US\"}},\"continuation\":\"${json_escape(token)}\"}"
+}
+
 fn as_str(v: std.json.Value) -> Option<str> {
     match v {
         .Str { value } => .Some(value.clone()),
@@ -178,17 +182,137 @@ fn find_video_id(v: std.json.Value) -> Option<str> {
     }
 }
 
+fn flex_browse_ids(item: std.json.Value) -> (str, str) {
+    let ids: Vec<str> = []
+    match dig(item.clone(), ["flexColumns"]) {
+        .Some(cols) => match at(cols, 1) {
+            .Some(c1) => match dig(c1.clone(), ["musicResponsiveListItemFlexColumnRenderer", "text", "runs"]) {
+                .Some(runs) => {
+                    for i in 0..runs.len() {
+                        match at(runs.clone(), i) {
+                            .Some(run) => match dig(run, ["navigationEndpoint", "browseEndpoint", "browseId"]) {
+                                .Some(v) => match as_str(v) {
+                                    .Some(id) => if !id.is_empty() && !ids.contains(id.clone()) {
+                                        ids.push(id)
+                                    },
+                                    .None => {}
+                                },
+                                .None => {}
+                            },
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+    let first = match ids.get_cloned(0) { .Some(x) => x, .None => "" }
+    let second = match ids.get_cloned(1) { .Some(x) => x, .None => "" }
+    (first, second)
+}
+
 fn track_from_item(item: std.json.Value) -> Option<bloodwave.track.Track> {
     match find_video_id(item.clone()) {
-        .Some(id) => .Some(bloodwave.track.Track {
-            video_id: id,
-            title: flex_run_text(item.clone(), 0, 0),
-            artist: flex_run_text(item.clone(), 1, 0),
-            album: flex_runs_join(item.clone(), 1),
-            duration_ms: bloodwave.track.parse_duration_ms(flex_run_text(item, 2, 0)),
-        }),
+        .Some(id) => {
+            let (artist_id, album_id) = flex_browse_ids(item.clone())
+            .Some(bloodwave.track.Track {
+                video_id: id,
+                title: flex_run_text(item.clone(), 0, 0),
+                artist: flex_run_text(item.clone(), 1, 0),
+                album: flex_runs_join(item.clone(), 1),
+                duration_ms: bloodwave.track.parse_duration_ms(flex_run_text(item, 2, 0)),
+                artist_id: artist_id,
+                album_id: album_id,
+            })
+        }
         .None => .None,
     }
+}
+
+fn subtitle_label(s: str, index: u64) -> str {
+    let parts = s.split("•")
+    match parts.get_cloned(index) {
+        .Some(part) => part.trim().clone(),
+        .None => "",
+    }
+}
+
+fn subtitle_kind(s: str) -> str {
+    let label = subtitle_label(s, 0)
+    if label == "Song" || label == "song" || label == "Single" || label == "single" || label == "EP" || label == "ep" {
+        "song"
+    } else if label == "Video" || label == "video" {
+        "video"
+    } else if label == "Episode" || label == "episode" {
+        "episode"
+    } else if label == "Podcast" || label == "podcast" {
+        "podcast"
+    } else {
+        ""
+    }
+}
+
+fn subtitle_artist(s: str) -> str {
+    let parts = s.split("•")
+    let joined = ""
+    for i in 1..parts.len() {
+        match parts.get_cloned(i) {
+            .Some(part) => {
+                let clean = part.trim().clone()
+                if !clean.is_empty() {
+                    if joined.is_empty() {
+                        joined = clean
+                    } else {
+                        joined = "${joined} · ${clean}"
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    joined
+}
+
+fn track_from_list_model(wrapper: std.json.Value) -> Option<bloodwave.track.Track> {
+    let data = match child(wrapper, "musicListItemData") {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let id = match dig(data.clone(), ["onTap", "innertubeCommand", "watchEndpoint", "videoId"]) {
+        .Some(value) => match as_str(value) {
+            .Some(text) => text,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let title = match child(data.clone(), "title") {
+        .Some(value) => match as_str(value) {
+            .Some(text) => text,
+            .None => "",
+        },
+        .None => "",
+    }
+    let subtitle = match child(data, "subtitle") {
+        .Some(value) => match as_str(value) {
+            .Some(text) => text,
+            .None => "",
+        },
+        .None => "",
+    }
+    if id.is_empty() {
+        return .None
+    }
+    .Some(bloodwave.track.Track {
+        video_id: id,
+        title: title,
+        artist: subtitle_artist(subtitle.clone()),
+        album: "",
+        duration_ms: 0,
+        kind: subtitle_kind(subtitle),
+    })
 }
 
 fn walk(v: std.json.Value, mut out: Vec<bloodwave.track.Track>) {
@@ -206,6 +330,11 @@ fn walk(v: std.json.Value, mut out: Vec<bloodwave.track.Track>) {
                         .Some(t) => out.push(t),
                         .None => {}
                     }
+                } else if keys.get(i) == "musicListItemWrapperModel" {
+                    match track_from_list_model(values.get(i).clone()) {
+                        .Some(t) => out.push(t),
+                        .None => {}
+                    }
                 }
             }
             for i in 0..n {
@@ -216,13 +345,71 @@ fn walk(v: std.json.Value, mut out: Vec<bloodwave.track.Track>) {
     }
 }
 
+pub struct SearchPage {
+    pub tracks: Vec<bloodwave.track.Track> = [],
+    pub cursor: str = "",
+}
+
+fn find_continuation(v: std.json.Value) -> Option<str> {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                match find_continuation(items.get(i).clone()) {
+                    .Some(t) => return .Some(t),
+                    .None => {}
+                }
+            }
+            .None
+        }
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            for i in 0..n {
+                let key = keys.get(i)
+                if key == "continuationCommand" {
+                    match child(values.get(i).clone(), "token") {
+                        .Some(tok) => match as_str(tok) {
+                            .Some(text) => if !text.is_empty() { return .Some(text) },
+                            .None => {}
+                        },
+                        .None => {}
+                    }
+                } else if key == "nextContinuationData" {
+                    match child(values.get(i).clone(), "continuation") {
+                        .Some(tok) => match as_str(tok) {
+                            .Some(text) => if !text.is_empty() { return .Some(text) },
+                            .None => {}
+                        },
+                        .None => {}
+                    }
+                }
+            }
+            for i in 0..n {
+                match find_continuation(values.get(i).clone()) {
+                    .Some(t) => return .Some(t),
+                    .None => {}
+                }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
 /// Collects every musicResponsiveListItemRenderer under `root` that
 /// carries a watch videoId. Shape-tolerant on purpose: Innertube
 /// nests results differently per surface and over time.
-pub fn parse_search(root: std.json.Value) -> Vec<bloodwave.track.Track> {
+pub fn parse_search_page(root: std.json.Value) -> SearchPage {
     let out: Vec<bloodwave.track.Track> = []
-    walk(root, mut out)
-    out
+    walk(root.clone(), mut out)
+    let cursor = match find_continuation(root) {
+        .Some(t) => t,
+        .None => "",
+    }
+    SearchPage { tracks: out, cursor: cursor }
+}
+
+pub fn parse_search(root: std.json.Value) -> Vec<bloodwave.track.Track> {
+    parse_search_page(root).tracks
 }
 
 pub fn empty_tracks() -> Vec<bloodwave.track.Track> {

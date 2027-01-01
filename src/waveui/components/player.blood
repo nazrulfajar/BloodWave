@@ -1,0 +1,337 @@
+namespace bloodwave
+
+// Player building blocks from FigCraft page 03: song identity, playback status,
+// queue toggle, lyrics chip, music navigation button, progress bar and the
+// adaptive mini player. All pieces are generic over the host message type.
+
+fn player_nonneg(v: f32) -> f32 {
+    if v > 0.0 && std.f32.is_finite(v) { v } else { 0.0 }
+}
+
+fn player_clamp01(v: f32) -> f32 {
+    if v > 1.0 { 1.0 } else if v > 0.0 { v } else { 0.0 }
+}
+
+fn player_initial(title: str) -> str {
+    if title.is_empty() { "?" } else { title[0..std.text.next_grapheme(title, 0)].clone() }
+}
+
+fn player_fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let d = ui.canvas.Pt.new(x + w, y + h)
+    let e = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(a, b, d, ink, 0u32)
+    c.tri_solid(a, d, e, ink, 0u32)
+}
+
+fn player_fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let center = ui.canvas.Pt.new(cx, cy)
+    let n = 24u64
+    let prev = ui.canvas.Pt.new(cx + r, cy)
+    for i in 1..n + 1 {
+        let a = i.to_f32() * 6.2831853 / n.to_f32()
+        let cur = ui.canvas.Pt.new(cx + std.f32.cos(a) * r, cy + std.f32.sin(a) * r)
+        c.tri_solid(center, prev, cur, ink, 0u32)
+        prev = cur
+    }
+}
+
+fn player_fill_round_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, ink: ui.Color) {
+    let rr = if r > w * 0.5 { w * 0.5 } else { r }
+    let ry = if r > h * 0.5 { h * 0.5 } else { r }
+    player_fill_rect(mut c, x, y + ry, w, h - 2.0 * ry, ink)
+    player_fill_rect(mut c, x + rr, y, w - 2.0 * rr, h, ink)
+    if rr > 0.0 && ry > 0.0 {
+        player_fill_circle(mut c, x + rr, y + ry, rr, ink)
+        player_fill_circle(mut c, x + w - rr, y + ry, rr, ink)
+        player_fill_circle(mut c, x + rr, y + h - ry, rr, ink)
+        player_fill_circle(mut c, x + w - rr, y + h - ry, rr, ink)
+    }
+}
+
+fn bw_mode_button<M>(mut v: ui.View<M>, key: str, icon: BwIcon, active: bool, one: bool, label: str, move msg: M) {
+    let ink = if active { bw_icon_red() } else { bw_muted() }
+    v.stack(key, ui.Box { w: .Fixed(BW_TOUCH), h: .Fixed(BW_TOUCH) }) { mut v =>
+        bw_icon_center(mut v, "icon", icon, BW_TOUCH, BW_TOUCH, ink)
+        if active && (icon == .Shuffle || icon == .Repeat) {
+            v.canvas_static("indicator", ui.Size { w: BW_TOUCH, h: BW_TOUCH }, |mut c| {
+                ic_circle_fill(mut c, 24.0, 41.5, 2.5, ink)
+                if one {
+                    let pen = ic_st(ink, 1.5)
+                    c.line(ui.canvas.Pt.new(22.5, 22.5), ui.canvas.Pt.new(24.5, 21.0), pen)
+                    c.line(ui.canvas.Pt.new(24.5, 21.0), ui.canvas.Pt.new(24.5, 27.0), pen)
+                }
+            })
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+// FigCraft "Identitas lagu": 60 high. Wide (310): title 20/600 at y5 (h24),
+// detail 14/400 muted at y35 (h17). Compact (226): title 16/600 at y5 (h20),
+// detail at y35. Non-interactive.
+fn bw_now_playing_identity<M>(mut v: ui.View<M>, st: DesignStyles, key: str, title: str, detail: str, width: f32, compact: bool) {
+    let w = player_nonneg(width)
+    let title_h = if compact { 20.0 } else { 24.0 }
+    let title_st = if compact { st.txt_card } else { st.txt_bar_title }
+    let gap = 35.0 - 5.0 - title_h
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(60.0), gap: 0.0 }) { mut v =>
+        v.spacer("top", .Fill, .Fixed(5.0))
+        v.text_box("title", title, .Fill, .Fixed(title_h), title_st)
+        v.spacer("gap", .Fill, .Fixed(gap))
+        v.text_box("detail", detail, .Fill, .Fixed(17.0), st.txt_muted14)
+    }
+}
+
+// FigCraft "Status lagu": 91 x 24. Playing shows five red waveform bars
+// (2.5 wide, heights 10/18/7/14/9, pitch 4, radius 1.25) and "Diputar"
+// 14/500 accent at x26; paused shows two white 4x14 pause bars at x2/x10 and
+// "Dijeda" 14/500 white at x26.
+fn bw_play_status<M>(mut v: ui.View<M>, st: DesignStyles, key: str, playing: bool) {
+    let _ = st
+    let txt_st = v.style(ui.Style {
+        color: .Some(if playing { bw_accent() } else { bw_text() }),
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+    })
+    v.stack(key, ui.Box { w: .Fixed(91.0), h: .Fixed(24.0) }) { mut v =>
+        v.canvas_static("bars", ui.Size { w: 91.0, h: 24.0 }, |mut c| {
+            if playing {
+                let hs: Vec<f32> = [10.0, 18.0, 7.0, 14.0, 9.0]
+                for i in 0..hs.len() {
+                    let bh = hs[i]
+                    let top = (24.0 - bh) * 0.5
+                    player_fill_round_rect(mut c, i.to_f32() * 4.0, top, 2.5, bh, 1.25, bw_icon_red())
+                }
+            } else {
+                player_fill_round_rect(mut c, 2.0, 5.0, 4.0, 14.0, 1.0, bw_text())
+                player_fill_round_rect(mut c, 10.0, 5.0, 4.0, 14.0, 1.0, bw_text())
+            }
+        })
+        v.col("textwrap", ui.Box {
+            w: .Fixed(91.0),
+            h: .Fixed(24.0),
+            pad: ui.Insets { left: 26.0, top: 3.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.text_box("label", if playing { "Diputar" } else { "Dijeda" }, .Fill, .Fixed(17.0), txt_st)
+        }
+    }
+}
+
+// FigCraft "Panel antrean": 140 x 48 row. Queue glyph 19.5x14 at (12.5, 17)
+// (white when open, accent when closed), "Antrean" 16/500 white at x44 and a
+// 14x7 muted chevron (up when open, down when closed) at x120.
+fn bw_queue_toggle<M>(mut v: ui.View<M>, st: DesignStyles, key: str, open: bool, move msg: M) {
+    let icon_ink = if open { bw_text() } else { bw_icon_red() }
+    let chev = if open { BwIcon.ChevronUp } else { BwIcon.ChevronDown }
+    let chev_top = if open { 20.0 } else { 21.0 }
+    v.stack(key, ui.Box { w: .Fixed(140.0), h: .Fixed(48.0) }) { mut v =>
+        v.col("icpos", ui.Box {
+            w: .Fixed(140.0),
+            h: .Fixed(48.0),
+            pad: ui.Insets { left: 12.5, top: 17.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            bw_icon_sized(mut v, "ic", BwIcon.Queue, 19.5, 14.0, icon_ink)
+        }
+        v.col("labelpos", ui.Box {
+            w: .Fixed(140.0),
+            h: .Fixed(48.0),
+            pad: ui.Insets { left: 44.0, top: 14.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.text_box("label", "Antrean", .Fixed(59.0), .Fixed(20.0), st.txt_nav)
+        }
+        v.col("chevpos", ui.Box {
+            w: .Fixed(140.0),
+            h: .Fixed(48.0),
+            pad: ui.Insets { left: 120.0, top: chev_top, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            bw_icon_sized(mut v, "chev", chev, 14.0, 7.0, bw_muted())
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label("Antrean")
+}
+
+// FigCraft "Lirik di bilah": 96 x 48 pill radius 24. Inactive is transparent
+// with white icon (20x19 at 14,15) and "Lirik" 16/500 at x45; active uses a 5%
+// white fill with accent icon and label.
+fn bw_lyrics_chip<M>(mut v: ui.View<M>, st: DesignStyles, key: str, active: bool, move msg: M) {
+    let bg: Option<ui.Color> = if active { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.05)) } else { .None }
+    let chip_st = v.style(ui.Style { bg: bg, radius: BW_R_PILL })
+    let ink = if active { bw_icon_red() } else { bw_text() }
+    let label_st = if active { st.txt_white_accent16 } else { st.txt_nav }
+    v.stack(key, ui.Box { w: .Fixed(96.0), h: .Fixed(48.0), style: chip_st }) { mut v =>
+        v.col("icpos", ui.Box {
+            w: .Fixed(96.0),
+            h: .Fixed(48.0),
+            pad: ui.Insets { left: 14.0, top: 15.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            bw_icon_sized(mut v, "ic", BwIcon.Lyrics, 20.0, 19.0, ink)
+        }
+        v.col("labelpos", ui.Box {
+            w: .Fixed(96.0),
+            h: .Fixed(48.0),
+            pad: ui.Insets { left: 45.0, top: 14.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.text_box("label", "Lirik", .Fixed(32.0), .Fixed(20.0), label_st)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label("Lirik")
+}
+
+// FigCraft "Navigasi musik": 48 x 48 hit area with a 46 x 46 circle at (1, 1)
+// in control grey, 1 px border and a centred white icon.
+fn bw_music_nav_button<M>(mut v: ui.View<M>, st: DesignStyles, key: str, icon_key: str, icon: BwIcon, label: str, move msg: M) {
+    let _ = st
+    let disc_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(48u8, 45u8, 49u8, 0.96)),
+        radius: 23.0,
+        border_w: 1.0,
+        border: .Some(bw_border()),
+    })
+    v.col(key, ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+        v.col("bg", ui.Box { w: .Fixed(46.0), h: .Fixed(46.0), style: disc_st, align: .Center, justify: .Center }) { mut v =>
+            bw_icon(mut v, icon_key, icon, bw_text())
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+// Non-interactive progress bar: white 14.5% track, bw_red fill, pill ends,
+// progress clamped to 0..1. Width and height are fixed.
+fn bw_progress_bar<M>(mut v: ui.View<M>, key: str, width: f32, progress: f32, height: f32) {
+    let w = player_nonneg(width)
+    let h = player_nonneg(height)
+    let p = player_clamp01(progress)
+    let radius = if h < 4.0 { 2.0 } else { h * 0.5 }
+    let track_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.145)),
+        radius: radius,
+    })
+    let fill_st = v.style(ui.Style { bg: .Some(bw_red()), radius: radius })
+    let fill_w = w * p
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.rect("track", ui.Box { w: .Fixed(w), h: .Fixed(h), style: track_st })
+        v.rect("fill", ui.Box { w: .Fixed(fill_w), h: .Fixed(h), style: fill_st })
+    }
+}
+
+// FigCraft "Pemutar mini": 380 (412 screen), 428 (460) or 296 (320) wide,
+// 64 high, radius 20, bw_mini_bg fill and 1 px border. Cover placeholder is
+// 48x48 at (8, 8); title/artist at x66 (y11/y34); progress bar at (20, 60);
+// three 48x48 controls right aligned at y8: previous at width-150, play/pause
+// at width-102 and next at width-54. The left region is the separate "hit"
+// target that opens the full player, so transport buttons never emit open_msg.
+fn bw_mini_player<M>(mut v: ui.View<M>, st: DesignStyles, key: str, width: f32, title: str, artist: str, progress: f32, playing: bool, move open_msg: M, move prev_msg: M, move play_msg: M, move next_msg: M) {
+    let w = player_nonneg(width)
+    let compact = w <= 320.0
+    let hit_w = if w > 150.0 { w - 150.0 } else { 0.0 }
+    let avail_title = if hit_w > 68.0 { hit_w - 68.0 } else { 0.0 }
+    let title_w = if compact && avail_title > 78.0 { 78.0 } else { avail_title }
+    let artist_w = avail_title
+    let title_h = if compact { 18.0 } else { 20.0 }
+    let title_st = if compact { st.txt_card14 } else { st.txt_card }
+    let prev_x = if w > 150.0 { w - 150.0 } else { 0.0 }
+    let play_x = if w > 102.0 { w - 102.0 } else { 0.0 }
+    let next_x = if w > 54.0 { w - 54.0 } else { 0.0 }
+    let bar_w = if w > 40.0 { w - 40.0 } else { 0.0 }
+    let play_icon = if playing { BwIcon.Pause } else { BwIcon.Play }
+    let play_iw = if playing { 14.0 } else { 15.0 }
+    let play_ih = if playing { 18.0 } else { 19.0 }
+    let play_label = if playing { "Jeda" } else { "Putar" }
+    let initial = player_initial(title)
+    let box_st = v.style(ui.Style {
+        bg: .Some(bw_mini_bg()),
+        radius: BW_R_MINI,
+        border_w: 1.0,
+        border: .Some(bw_border()),
+    })
+    let cover_st = v.style(ui.Style { bg: .Some(bw_control()), radius: BW_R_TILE })
+    let letter_st = v.style(ui.Style {
+        color: .Some(bw_text()),
+        font: ui.Font.sized(18.0, ui.FACE_BOLD),
+        text_align: .Some(.Center),
+    })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BW_MINI_PLAYER_H), style: box_st }) { mut v =>
+        v.stack("hit", ui.Box { w: .Fixed(hit_w), h: .Fixed(BW_MINI_PLAYER_H) }) { mut v =>
+            v.col("coverpos", ui.Box {
+                w: .Fixed(hit_w),
+                h: .Fixed(BW_MINI_PLAYER_H),
+                pad: ui.Insets { left: 8.0, top: 8.0, right: 0.0, bottom: 0.0 },
+            }) { mut v =>
+                v.col("cover", ui.Box {
+                    w: .Fixed(48.0),
+                    h: .Fixed(48.0),
+                    style: cover_st,
+                    align: .Center,
+                    justify: .Center,
+                }) { mut v =>
+                    v.text_box("initial", initial, .Fixed(48.0), .Fixed(24.0), letter_st)
+                }
+            }
+            v.col("titlepos", ui.Box {
+                w: .Fixed(hit_w),
+                h: .Fixed(BW_MINI_PLAYER_H),
+                pad: ui.Insets { left: 66.0, top: 11.0, right: 0.0, bottom: 0.0 },
+            }) { mut v =>
+                v.text_box("title", title, .Fixed(title_w), .Fixed(title_h), title_st)
+            }
+            v.col("artistpos", ui.Box {
+                w: .Fixed(hit_w),
+                h: .Fixed(BW_MINI_PLAYER_H),
+                pad: ui.Insets { left: 66.0, top: 34.0, right: 0.0, bottom: 0.0 },
+            }) { mut v =>
+                v.text_box("artist", artist, .Fixed(artist_w), .Fixed(17.0), st.txt_muted14)
+            }
+        }
+        v.on_click(move open_msg)
+        v.describe_click_label("Buka pemutar")
+
+        v.col("progpos", ui.Box {
+            w: .Fixed(w),
+            h: .Fixed(BW_MINI_PLAYER_H),
+            pad: ui.Insets { left: 20.0, top: 60.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            bw_progress_bar(mut v, "bar", bar_w, progress, 2.5)
+        }
+
+        v.col("prevwrap", ui.Box {
+            w: .Fixed(w),
+            h: .Fixed(BW_MINI_PLAYER_H),
+            pad: ui.Insets { left: prev_x, top: 8.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.col("prev", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                bw_icon_sized(mut v, "vicon", BwIcon.Prev, 16.0, 16.0, bw_text())
+            }
+            v.on_click(move prev_msg)
+            v.describe_click_label("Lagu sebelumnya")
+        }
+
+        v.col("playwrap", ui.Box {
+            w: .Fixed(w),
+            h: .Fixed(BW_MINI_PLAYER_H),
+            pad: ui.Insets { left: play_x, top: 8.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.col("play", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                bw_icon_sized(mut v, "picon", play_icon, play_iw, play_ih, bw_text())
+            }
+            v.on_click(move play_msg)
+            v.describe_click_label(play_label)
+        }
+
+        v.col("nextwrap", ui.Box {
+            w: .Fixed(w),
+            h: .Fixed(BW_MINI_PLAYER_H),
+            pad: ui.Insets { left: next_x, top: 8.0, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.col("next", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                bw_icon_sized(mut v, "nicon", BwIcon.Next, 16.0, 16.0, bw_text())
+            }
+            v.on_click(move next_msg)
+            v.describe_click_label("Lagu berikutnya")
+        }
+    }
+}

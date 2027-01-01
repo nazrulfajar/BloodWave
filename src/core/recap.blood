@@ -1,0 +1,252 @@
+namespace bloodwave.recap
+
+@derive(Eq, std.Json)
+pub struct ListenEvent {
+    pub at_ms: u64 = 0,
+    pub listened_ms: u64 = 0,
+    pub kind: str = "music",
+    pub video_id: str = "",
+    pub title: str = "",
+    pub artist: str = "",
+    pub album: str = "",
+}
+
+@derive(Eq, std.Json)
+pub struct RecapStat {
+    pub name: str = "",
+    pub ms: u64 = 0,
+}
+
+@derive(Eq, std.Json)
+pub struct RecapSummary {
+    pub period: str = "",
+    pub key: str = "",
+    pub music_ms: u64 = 0,
+    pub podcast_ms: u64 = 0,
+    pub total_ms: u64 = 0,
+    pub event_count: u64 = 0,
+    pub top_tracks: Vec<RecapStat> = [],
+    pub top_artists: Vec<RecapStat> = [],
+    pub top_albums: Vec<RecapStat> = [],
+    pub badges: Vec<str> = [],
+}
+
+fn is_leap(year: u64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: u64, month: u64) -> u64 {
+    if month == 2 {
+        if is_leap(year) { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+fn civil_ymd(at_ms: u64) -> (u64, u64, u64) {
+    let days = at_ms / 86400000
+    let year = 1970u64
+    let guard = 0u64
+    loop {
+        if guard >= 600 {
+            break
+        }
+        let dy = if is_leap(year) { 366 } else { 365 }
+        if days < dy {
+            break
+        }
+        days -= dy
+        year += 1
+        guard += 1
+    }
+    let month = 1u64
+    loop {
+        let dm = days_in_month(year, month)
+        if days < dm || month >= 12 {
+            break
+        }
+        days -= dm
+        month += 1
+    }
+    (year, month, days + 1)
+}
+
+pub fn period_key(at_ms: u64, period: str) -> str {
+    let (year, month, _day) = civil_ymd(at_ms)
+    if period == "month" {
+        if month < 10 { "${year}-0${month}" } else { "${year}-${month}" }
+    } else if period == "season" {
+        let q = (month - 1) / 3 + 1
+        "${year}-Q${q}"
+    } else {
+        "${year}"
+    }
+}
+
+fn add_stat(mut stats: Vec<RecapStat>, name: str, ms: u64) {
+    let clean = name.trim().clone()
+    if clean.is_empty() {
+        return
+    }
+    for i in 0..stats.len() {
+        match stats.get_view(i) {
+            .Some(existing) => if existing.name == clean {
+                let cur = existing.ms
+                stats[i] = RecapStat { name: clean.clone(), ms: cur + ms }
+                return
+            },
+            .None => {}
+        }
+    }
+    stats.push(RecapStat { name: clean, ms: ms })
+}
+
+fn sort_stats(mut stats: Vec<RecapStat>) {
+    for i in 0..stats.len() {
+        for j in 0..stats.len() {
+            if j + 1 < stats.len() {
+                let a = match stats.get_cloned(j) { .Some(x) => x, .None => RecapStat {} }
+                let b = match stats.get_cloned(j + 1) { .Some(x) => x, .None => RecapStat {} }
+                let swap = b.ms > a.ms || (b.ms == a.ms && b.name < a.name)
+                if swap {
+                    stats[j] = b
+                    stats[j + 1] = a
+                }
+            }
+        }
+    }
+}
+
+fn trim_stats(stats: Vec<RecapStat>, limit: u64) -> Vec<RecapStat> {
+    let out: Vec<RecapStat> = []
+    for i in 0..stats.len() {
+        if i >= limit {
+            break
+        }
+        match stats.get_cloned(i) {
+            .Some(x) => out.push(x),
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn summarize(events: Vec<ListenEvent>, period: str, key_filter: str) -> RecapSummary {
+    let music_ms = 0u64
+    let podcast_ms = 0u64
+    let event_count = 0u64
+    let tracks: Vec<RecapStat> = []
+    let artists: Vec<RecapStat> = []
+    let albums: Vec<RecapStat> = []
+    for i in 0..events.len() {
+        match events.get_cloned(i) {
+            .Some(ev) => {
+                let ms = ev.listened_ms
+                if ms > 0 {
+                    let event_key = if period.is_empty() { "Semua" } else { period_key(ev.at_ms, period.clone()) }
+                    if key_filter.is_empty() || event_key == key_filter {
+                        event_count += 1
+                        if ev.kind == "podcast" || ev.kind == "episode" {
+                            podcast_ms += ms
+                        } else {
+                            music_ms += ms
+                        }
+                        add_stat(mut tracks, ev.title.clone(), ms)
+                        add_stat(mut artists, ev.artist.clone(), ms)
+                        add_stat(mut albums, ev.album.clone(), ms)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    sort_stats(mut tracks)
+    sort_stats(mut artists)
+    sort_stats(mut albums)
+    let total = music_ms + podcast_ms
+    let badges: Vec<str> = []
+    if total >= 3600000 {
+        badges.push("Pendengar Setia")
+    }
+    if podcast_ms > 0 {
+        badges.push("Penjelajah Podcast")
+    }
+    if artists.len() >= 5 {
+        badges.push("Kolektor Artis")
+    }
+    let key_label = if key_filter.is_empty() { if period.is_empty() { "Semua".clone() } else { period.clone() } } else { key_filter.clone() }
+    RecapSummary {
+        period: period.clone(),
+        key: key_label,
+        music_ms: music_ms,
+        podcast_ms: podcast_ms,
+        total_ms: total,
+        event_count: event_count,
+        top_tracks: trim_stats(tracks, 5),
+        top_artists: trim_stats(artists, 5),
+        top_albums: trim_stats(albums, 5),
+        badges: badges,
+    }
+}
+
+pub fn summarize_years(events: Vec<ListenEvent>) -> Vec<RecapSummary> {
+    let years: Vec<str> = []
+    for i in 0..events.len() {
+        match events.get_cloned(i) {
+            .Some(ev) => if ev.listened_ms > 0 {
+                let y = period_key(ev.at_ms, "year")
+                if !years.contains(y.clone()) {
+                    years.push(y)
+                }
+            },
+            .None => {}
+        }
+    }
+    let out: Vec<RecapSummary> = []
+    for y in years {
+        out.push(summarize(events.clone(), "year", y))
+    }
+    out
+}
+
+pub fn share_preview(summary: RecapSummary) -> str {
+    let minutes = summary.total_ms / 60000
+    let head = "Recap BloodWave ${summary.key}: ${minutes} menit (${summary.event_count} sesi)"
+    if summary.top_tracks.is_empty() {
+        return head
+    }
+    let top = ""
+    let n = std.num.min(3u64, summary.top_tracks.len())
+    for i in 0..n {
+        match summary.top_tracks.get_cloned(i) {
+            .Some(stat) => {
+                if top.is_empty() {
+                    top = stat.name.clone()
+                } else {
+                    top = "${top}, ${stat.name}"
+                }
+            }
+            .None => {}
+        }
+    }
+    "${head}. Teratas: ${top}. Ringkasan lokal tanpa identitas akun atau riwayat mentah."
+}
+
+pub fn validate_events(events: Vec<ListenEvent>) -> bool {
+    if events.len() > 5000 {
+        return false
+    }
+    for i in 0..events.len() {
+        match events.get_cloned(i) {
+            .Some(ev) => {
+                if ev.listened_ms > 86400000 || ev.title.len() > 16384 || ev.artist.len() > 16384 || ev.album.len() > 16384 || ev.video_id.len() > 4096 {
+                    return false
+                }
+            }
+            .None => return false,
+        }
+    }
+    true
+}

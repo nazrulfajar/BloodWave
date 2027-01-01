@@ -1,0 +1,277 @@
+namespace bloodwave
+
+const SNAPSHOT_MAX_BYTES: u64 = 4194304
+
+fn safe_profile(profile: str) -> str {
+    if profile.is_empty() || profile.len() > 64 {
+        return "guest"
+    }
+    let out = ""
+    for i in 0..profile.len() {
+        let b = profile.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if ok {
+            out = "$out${profile[i..i + 1]}"
+        } else {
+            out = "${out}_"
+        }
+    }
+    if out.is_empty() { "guest" } else { out }
+}
+
+fn join_path_style(base: str, child: str, windows: bool) -> str {
+    if base.is_empty() {
+        return child.clone()
+    }
+    let last = base.byte(base.len() - 1)
+    let has_sep = last == 47 || last == 92
+    if has_sep {
+        "$base$child"
+    } else if windows {
+        "$base\\$child"
+    } else {
+        "$base/$child"
+    }
+}
+
+fn resolve_data_dir(override_dir: Option<str>, localappdata: Option<str>, xdg: Option<str>, home: Option<str>, windows: bool) -> str {
+    match override_dir {
+        .Some(dir) => return dir.clone(),
+        .None => {}
+    }
+    if windows {
+        match localappdata {
+            .Some(base) => return join_path_style(base.clone(), "BloodWave", true),
+            .None => {}
+        }
+    } else {
+        match xdg {
+            .Some(base) => return join_path_style(base.clone(), "bloodwave", false),
+            .None => {}
+        }
+    }
+    match home {
+        .Some(base) => return join_path_style(join_path_style(base.clone(), ".local", windows), "share/bloodwave", windows),
+        .None => {}
+    }
+    "."
+}
+
+fn data_dir() -> str needs { std.sys.Env } {
+    let override_dir = std.sys.Env.var_non_empty("BLOODWAVE_DATA_DIR")
+    let localappdata = std.sys.Env.var_non_empty("LOCALAPPDATA")
+    let xdg = std.sys.Env.var_non_empty("XDG_DATA_HOME")
+    let home = std.sys.Env.var_non_empty("HOME")
+    resolve_data_dir(override_dir, localappdata, xdg, home, std.os.windows())
+}
+
+fn snapshot_path(profile: str) -> str needs { std.sys.Env } {
+    let name = "${safe_profile(profile)}.json"
+    join_path_style(data_dir(), name, std.os.windows())
+}
+
+fn text_to_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        out.push(text.byte(i))
+    }
+    out
+}
+
+fn state_snapshot_text(s: State) -> str {
+    let snap = bloodwave.session.snapshot_from_player(s.profile.clone(), s.player)
+    bloodwave.session.encode_snapshot(snap)
+}
+
+fn restore_state_from_text(mut s: State, text: str) -> bool {
+    let player = match bloodwave.session.decode_player(s.profile.clone(), text) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    s.player = player
+    s.phase = .Idle
+    s.menu_target = .None
+    s.status = "Paused - press Play"
+    true
+}
+
+fn save_state_snapshot(s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = snapshot_path(s.profile.clone())
+    let dir = data_dir()
+    let bytes = text_to_bytes(state_snapshot_text(s))
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn load_state_snapshot(profile: str) -> Option<bloodwave.queue.Player> needs { std.sys.Env, std.sys.Fs } {
+    let path = snapshot_path(profile.clone())
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return .None }
+    if raw.is_empty() || raw.len() > SNAPSHOT_MAX_BYTES {
+        return .None
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return .None }
+    bloodwave.session.decode_player(profile, text)
+}
+
+fn try_restore_snapshot(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let path = snapshot_path(s.profile.clone())
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return }
+    if raw.is_empty() || raw.len() > SNAPSHOT_MAX_BYTES {
+        return
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return }
+    let _ok = restore_state_from_text(mut s, text)
+}
+
+fn play_history_file_name(profile: str) -> str {
+    "${safe_profile(profile)}.plays.json"
+}
+
+fn play_history_file_path(profile: str) -> str needs { std.sys.Env } {
+    join_path_style(data_dir(), play_history_file_name(profile), std.os.windows())
+}
+
+fn save_play_history(h: bloodwave.home.PlayHistory, profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = play_history_file_path(profile)
+    let dir = data_dir()
+    let bytes = text_to_bytes(bloodwave.home.PlayHistory.encode(h))
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn decode_play_history_text(profile: str, raw: Vec<u8>) -> bloodwave.home.PlayHistory {
+    if raw.is_empty() || raw.len() > bloodwave.home.PLAY_HISTORY_MAX_BYTES {
+        return bloodwave.home.PlayHistory.new(profile)
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return bloodwave.home.PlayHistory.new(profile) }
+    match bloodwave.home.PlayHistory.decode_for_profile(profile, text) {
+        .Some(h) => h,
+        .None => bloodwave.home.PlayHistory.new(profile),
+    }
+}
+
+fn load_play_history(profile: str) -> bloodwave.home.PlayHistory needs { std.sys.Env, std.sys.Fs } {
+    let path = play_history_file_path(profile)
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return bloodwave.home.PlayHistory.new(profile) }
+    decode_play_history_text(profile, raw)
+}
+
+fn settings_path(profile: str) -> str needs { std.sys.Env } {
+    let name = "${safe_profile(profile)}.settings.json"
+    join_path_style(data_dir(), name, std.os.windows())
+}
+
+fn parse_bool_key(text: str, key: str) -> Option<bool> {
+    let needle_t = "\"${key}\":true"
+    if text.contains(needle_t) {
+        return .Some(true)
+    }
+    let needle_f = "\"${key}\":false"
+    if text.contains(needle_f) {
+        return .Some(false)
+    }
+    .None
+}
+
+fn load_settings_into_state(mut s: State, profile: str) needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_path(profile)
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return }
+    if raw.is_empty() || raw.len() > 8192 {
+        return
+    }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return }
+    match parse_bool_key(text.clone(), "autoplay") { .Some(v) => s.set_autoplay = v, .None => {} }
+    match parse_bool_key(text.clone(), "normalize_volume") { .Some(v) => s.set_volume = v, .None => {} }
+    match parse_bool_key(text.clone(), "transition") { .Some(v) => s.set_transition = v, .None => {} }
+    match parse_bool_key(text.clone(), "big_lyrics") { .Some(v) => s.set_big_lyrics = v, .None => {} }
+    match parse_bool_key(text.clone(), "save_history") { .Some(v) => s.set_save_history = v, .None => {} }
+    match parse_bool_key(text.clone(), "yearly_recap") { .Some(v) => s.set_yearly_recap = v, .None => {} }
+    match parse_bool_key(text, "bit_perfect") { .Some(v) => s.set_bitperfect = v, .None => {} }
+}
+
+fn save_settings(s: State, profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_path(profile)
+    let dir = data_dir()
+    let f1 = if s.set_autoplay { "true" } else { "false" }
+    let f2 = if s.set_volume { "true" } else { "false" }
+    let f3 = if s.set_transition { "true" } else { "false" }
+    let f4 = if s.set_big_lyrics { "true" } else { "false" }
+    let f5 = if s.set_save_history { "true" } else { "false" }
+    let f6 = if s.set_yearly_recap { "true" } else { "false" }
+    let f7 = if s.set_bitperfect { "true" } else { "false" }
+    let body = "{\"version\":2,\"profile\":\"${safe_profile(profile)}\",\"autoplay\":${f1},\"normalize_volume\":${f2},\"transition\":${f3},\"big_lyrics\":${f4},\"save_history\":${f5},\"yearly_recap\":${f6},\"bit_perfect\":${f7}}"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, text_to_bytes(body))?
+        true
+    } catch {
+        e => false,
+    }
+}
+
+fn parse_bit_perfect(text: str) -> bool {
+    text.contains("\"bit_perfect\":true")
+}
+
+fn load_bit_perfect(profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_path(profile)
+    let raw = try { std.sys.Fs.read(path)? } catch { e => return false }
+    if raw.is_empty() || raw.len() > 8192 { return false }
+    let text = try { std.text.from_utf8(raw)? } catch { e => return false }
+    parse_bit_perfect(text)
+}
+
+fn save_bit_perfect(profile: str, enabled: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_path(profile)
+    let dir = data_dir()
+    let flag = if enabled { "true" } else { "false" }
+    let body = "{\"version\":1,\"profile\":\"${safe_profile(profile)}\",\"bit_perfect\":${flag}}"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, text_to_bytes(body))?
+        true
+    } catch {
+        e => false,
+    }
+}
+fn initial_persistent_state() -> State needs { std.sys.Env, std.sys.Fs } {
+    let s = initial_state()
+    load_settings_into_state(mut s, s.profile.clone())
+    try_restore_snapshot(mut s)
+    let history = load_search_history(s.profile.clone())
+    s.search_history = history.entries.clone()
+    let plays = load_play_history(s.profile.clone())
+    let library = load_library(s.profile.clone())
+    s.library = library
+    if plays.is_empty() {
+        s.play_history = s.library.history.clone()
+    } else {
+        s.play_history = plays.clone()
+        s.library.history = plays.clone()
+    }
+    s.set_save_history = !s.play_history.paused
+    s.recap_events = load_recap_events(s.profile.clone())
+    refresh_search_suggestions(mut s)
+    refresh_missing_local(mut s)
+    s
+}
+
+fn clear_profile_data(profile: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let snapshot_gone = try { std.sys.Fs.remove(snapshot_path(profile.clone()))?; true } catch { e => false }
+    let history_gone = try { std.sys.Fs.remove(history_file_path(profile.clone()))?; true } catch { e => false }
+    let plays_gone = try { std.sys.Fs.remove(play_history_file_path(profile.clone()))?; true } catch { e => false }
+    let library_gone = try { std.sys.Fs.remove(library_file_path(profile.clone()))?; true } catch { e => false }
+    let settings_gone = try { std.sys.Fs.remove(settings_path(profile.clone()))?; true } catch { e => false }
+    let recap_gone = clear_recap_events(profile.clone())
+    snapshot_gone || history_gone || plays_gone || library_gone || settings_gone || recap_gone
+}

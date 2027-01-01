@@ -1,0 +1,51 @@
+namespace bloodwave
+
+// Page and section headers plus message states used by the adaptive screens
+// in FigCraft page 02 (empty results, disconnected, first run).
+
+fn bw_page_heading<M>(mut v: ui.View<M>, st: DesignStyles, title: str) {
+    v.col("pagetitle", ui.Box { h: .Fixed(38.0) }) { mut v =>
+        v.text_box("title", title, .Fill, .Fixed(38.0), st.txt_page)
+    }
+}
+
+fn bw_section_header<M>(mut v: ui.View<M>, st: DesignStyles, key: str, title: str, mobile: bool, action_label: str, show_action: bool, action_width: f32, move msg: M) {
+    let title_st = if mobile { st.txt_section_mobile } else { st.txt_section }
+    v.row(key, ui.Box { h: .Fixed(48.0), align: .Center, gap: 0.0 }) { mut v =>
+        v.text_box("title", title, .Fill, .Fixed(30.0), title_st)
+        if show_action && !action_label.is_empty() {
+            bw_link_action(mut v, "action", action_label, action_width, st, move msg)
+        }
+    }
+}
+
+fn bw_section_divider<M>(mut v: ui.View<M>, key: str, st: DesignStyles) {
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: st.divider }, |mut _v| {})
+}
+
+// Empty, offline, and error state from FigCraft page 02: heading 24/600,
+// supporting copy 16/400, and one optional secondary action (min 48 high).
+fn bw_message_state<M>(mut v: ui.View<M>, st: DesignStyles, key: str, title: str, detail: str, action_label: str, show_action: bool, width: f32, move msg: M) {
+    let w = if width < 48.0 { 48.0 } else { width }
+    v.col(key, ui.Box { w: .Fixed(w), gap: 0.0 }) { mut v =>
+        v.text_box("title", title, .Fill, .Fixed(27.0), st.txt_queue_title)
+        v.spacer("gap1", .Fill, .Fixed(6.0))
+        v.text_box("detail", detail, .Fill, .Fixed(22.0), st.txt_white16)
+        if show_action && !action_label.is_empty() {
+            v.spacer("gap2", .Fill, .Fixed(16.0))
+            let btn = v.style(ui.Style {
+                bg: .Some(bw_control()),
+                radius: BW_R_PILL,
+                border_w: 1.0,
+                border: .Some(bw_border()),
+                color: .Some(bw_text()),
+                font: ui.Font.sized(16.0, ui.FACE_MEDIUM),
+                text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
+            })
+            let bw = if w < 130.0 { w } else { 130.0 }
+            v.button_box("action", action_label, .Fixed(bw), .Fixed(BW_BUTTON_H), btn, msg)
+            v.describe_click_label(action_label)
+        }
+    }
+}

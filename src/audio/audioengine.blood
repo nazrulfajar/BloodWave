@@ -11,8 +11,8 @@ namespace bloodwave.audioengine
 // bitperfect=false because the OS mixer may resample.
 // The C backends live in native/bwaudio.c (one file, per-OS ifdefs).
 
-extern service BwAudio {
-    fn open(rate: u64, channels: u64, bits: u64, is_float: u64, mut handle: u64) -> i64 = "bw_audio_open"
+shareable extern service BwAudio {
+    fn open(rate: u64, channels: u64, bits: u64, is_float: u64, bit_perfect: u64, mut handle: u64) -> i64 = "bw_audio_open"
     fn write(handle: u64, data: [u8]) -> i64 = "bw_audio_write"
     fn close(handle: u64) -> i64 = "bw_audio_close"
     fn backend(handle: u64) -> i64 = "bw_audio_backend"
@@ -81,10 +81,11 @@ pub struct PlayResult {
 /// Plays the whole source to the native device at its exact format.
 /// Returns a negative code when the device cannot be opened in
 /// exclusive/direct mode at that format (no silent conversion).
-pub fn Engine.play_device(mut e: Engine) -> PlayResult needs { BwAudio } {
+pub fn Engine.play_device(mut e: Engine, bit_perfect: bool) -> PlayResult needs { BwAudio } {
     let is_float_u = if e.source.is_float { 1u64 } else { 0u64 }
+    let bp_u = if bit_perfect { 1u64 } else { 0u64 }
     let handle = 0u64
-    let open_rc = BwAudio.open(e.source.sample_rate, e.source.channels, e.source.bits, is_float_u, mut handle)
+    let open_rc = BwAudio.open(e.source.sample_rate, e.source.channels, e.source.bits, is_float_u, bp_u, mut handle)
     if open_rc != 0 {
         return PlayResult { code: open_rc, backend: 0, bitperfect: false, bytes_written: 0 }
     }
@@ -142,7 +143,7 @@ pub fn play_file(path: str) -> PlayResult needs { std.sys.Fs, BwAudio } {
     match src {
         .Some(s) => {
             let e = Engine.new(s)
-            e.play_device()
+            e.play_device(false)
         },
         .None => PlayResult { code: -11, backend: 0, bitperfect: false, bytes_written: 0 },
     }

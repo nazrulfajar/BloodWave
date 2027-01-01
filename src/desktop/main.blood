@@ -6,7 +6,19 @@ fn self_test_ok() -> bool {
         demo_track("b", "B", "Artist", 1000),
     ])
     let lines = bloodwave.lrc.parse_lrc("[00:01.00]hello world\n[00:03.50]next\n", 10000)
-    p.advance() && bloodwave.lrc.active_index(lines, 3500) == .Some(1) && bloodwave.track.parse_duration_ms("3:45") == 225000
+    let a = demo_track("a", "A", "Artist", 1000)
+    let lib = bloodwave.library.Library.new("guest")
+    let liked = lib.like(a.clone())
+    let pl_id = match lib.create_owned_playlist("guest", "Smoke", "", "") {
+        .Some(id) => id,
+        .None => "",
+    }
+    let added = if pl_id.is_empty() { 0u64 } else { lib.add_playlist_album_tracks("guest", pl_id.clone(), [a.clone()], true) }
+    let shared = match lib.share_playlist("guest", pl_id.clone(), false) {
+        .Some(text) => text,
+        .None => "",
+    }
+    p.advance() && bloodwave.lrc.active_index(lines, 3500) == .Some(1) && bloodwave.track.parse_duration_ms("3:45") == 225000 && bloodwave.track.artwork_url_for("o7XXapNwvl0") == "https://i.ytimg.com/vi/o7XXapNwvl0/mqdefault.jpg" && !bloodwave.track.artwork_video_id_ok("../x") && liked && added == 1u64 && shared.contains("Smoke")
 }
 
 fn join_from(args: Vec<str>, start: u64) -> str {
@@ -69,7 +81,73 @@ fn arg_pair(args: Vec<str>, flag: str) -> (str, str) {
     (first, second)
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+fn on_with_art(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client, BwWork, bloodwave.audioengine.BwAudio, ui.WindowHost } {
+    let out = on(mut s, move msg, move cmds)
+    let uploads = std.mem.replace<Vec<ArtUpload>>(mut s.art_uploads, [])
+    let releases = std.mem.replace<Vec<ui.ImageId>>(mut s.art_releases, [])
+    let done: Vec<ArtDone> = []
+    match move s.art_window {
+        .Some(w) => {
+            for r in releases {
+                w.release_image(r)
+            }
+            for up in uploads {
+                let vid = up.video_id.clone()
+                let id = w.upload_image(up.pixels.view_of(), up.width, up.height)
+                done.push(ArtDone { video_id: vid, image: if id.is_none() { .None } else { .Some(id) } })
+            }
+            s.art_window = .Some(w)
+        }
+        .None => {
+            s.art_window = .None
+        }
+    }
+    for d in done {
+        match d.image {
+            .Some(id) => {
+                if !art_mark_ready(mut s, d.video_id.clone(), id) {
+                    s.art_releases.push(id)
+                }
+            }
+            .None => art_mark(mut s, d.video_id, 2u64, .None),
+        }
+    }
+    out
+}
+
+fn run_desktop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, ui.WindowHost, http.Client, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, BwWork, std.tasks.Tasks } {
+    let sh = ui.Window.open(1440.0, 832.0, "BloodWave", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() {
+        return 2u8
+    }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(1440.0, 832.0)
+    let state = initial_persistent_state()
+    let host = sh.host_handle()
+    state.art_window = .Some(ui.Window.adopt(host, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}))
+    let _kdown = ui.WindowHost.post_event(host, 4u64, 0u64, 251i64 * 16i64, 2i64 * 16i64)
+    let _kup = ui.WindowHost.post_event(host, 5u64, 0u64, 251i64 * 16i64, 2i64 * 16i64)
+    let _reset = BwWork.reset()
+    scope {
+        let media_task = fork { media_worker_loop() }
+        let audio_task = fork { audio_worker_loop() }
+        let search_task = fork { search_worker_loop() }
+        let art_task = fork { art_worker_loop() }
+        ui.Window.run_with(mut sh, mut scene, mut state, 16u64, draw, on_with_art)
+        let _stop = BwWork.request_stop()
+        let _media_joined = std.tasks.Task.join_ok(move media_task)
+        let _audio_joined = std.tasks.Task.join_ok(move audio_task)
+        let _search_joined = std.tasks.Task.join_ok(move search_task)
+        let _art_joined = std.tasks.Task.join_ok(move art_task)
+    }
+    flush_listen_event(mut state)
+    let _saved = save_state_snapshot(state)
+    let _plays_saved = save_play_history(state.play_history.clone(), state.profile.clone())
+    let _library_saved = save_library(state.library.clone(), state.profile.clone())
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     try {
         let args = std.os.args()
         if args.contains("--self-test") {
@@ -79,6 +157,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             } else {
                 std.sys.Stdio.write_out("bloodwave self-test FAILED\n")?
                 1
+            }
+        } else if args.contains("--artwork-check") {
+            let vid = arg_after(args, "--artwork-check")
+            let pixels = provide { http.Client.Host } { art_fetch_pixels(vid.clone()) }
+            match pixels {
+                .Some(px) => {
+                    std.sys.Stdio.write_out("artwork ok: video=${vid} size=${ART_THUMB_PX} bytes=${px.len()}\n")?
+                    0
+                }
+                .None => {
+                    std.sys.Stdio.write_out("artwork unavailable for $vid\n")?
+                    1
+                }
             }
         } else if args.contains("--search") {
             let q = arg_after(args, "--search")
@@ -106,7 +197,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 match try { bloodwave.stream.load_stream_pcm(vid.clone())? } catch { e => .None } {
                     .Some(src) => {
                         let eng = bloodwave.audioengine.Engine.new(src)
-                        eng.play_device()
+                        eng.play_device(false)
                     }
                     .None => bloodwave.audioengine.PlayResult { code: -11, backend: 0, bitperfect: false, bytes_written: 0 },
                 }
@@ -144,8 +235,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             std.sys.Stdio.write_out("played $path: backend=${bloodwave.audioengine.backend_name(r.backend)} bitperfect=$bp bytes=${r.bytes_written} code=${r.code}\n")?
             if r.code == 0 { 0 } else { 1 }
         } else {
-            provide { ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
-                ui.run("BloodWave", 900.0, 640.0, initial_state(), draw, on)
+            provide { ui.WindowHost, http.Client.Host, bloodwave.audioengine.BwAudio, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, BwWork } {
+                run_desktop()
             }
         }
     } catch {

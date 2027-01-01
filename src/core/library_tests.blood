@@ -1,0 +1,613 @@
+namespace bloodwave.library
+
+fn lt_track(id: str, title: str, artist: str, album: str, duration_ms: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_ms: duration_ms,
+        disc_no: 0,
+        track_no: 0,
+        kind: "",
+    }
+}
+
+fn lt_item(track: bloodwave.track.Track) -> bloodwave.media.CatalogItem {
+    bloodwave.media.CatalogItem { media: bloodwave.media.media_for_track(track.clone()), track: track.clone() }
+}
+
+fn lt_local(path: str, title: str) -> bloodwave.media.CatalogItem {
+    let track = bloodwave.track.Track {
+        video_id: "",
+        title: title.clone(),
+        artist: "Local file",
+        album: "",
+        duration_ms: 0,
+        disc_no: 0,
+        track_no: 0,
+        kind: "",
+    }
+    bloodwave.media.CatalogItem { media: bloodwave.media.local_media(path), track: track }
+}
+
+fn lt_entry(entry_id: u64, track: bloodwave.track.Track) -> bloodwave.media.QueueEntry {
+    bloodwave.media.entry_from_track(entry_id, "queue", track)
+}
+
+fn lt_like_keys(l: Library) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..l.likes.len() {
+        match l.likes.get_cloned(i) {
+            .Some(item) => out.push(bloodwave.media.media_key(item.media)),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn lt_playlist_keys(p: bloodwave.playlist.Playlist) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..p.items.len() {
+        match p.items.get_cloned(i) {
+            .Some(item) => out.push(bloodwave.media.media_key(item.media)),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn lt_playlist_ids(p: bloodwave.playlist.Playlist) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..p.items.len() {
+        match p.items.get_cloned(i) {
+            .Some(item) => out.push(item.occurrence_id),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn lt_rich_library() -> Library {
+    let l = Library.new("alice")
+    let a = lt_track("a", "Alpha", "Artist A", "Album A", 1000)
+    let b = lt_track("b", "Beta", "Artist B", "Album B", 2000)
+    let _ = l.add_catalog_track(a.clone())
+    let _ = l.add_uploaded_track(lt_track("up1", "Upload", "Me", "", 3000))
+    let _ = l.add_device_file(DeviceFile.new("fid1", "C:\\Musik\\A.flac", "A", "Art", "Alb", 1000))
+    let _ = l.like(a.clone())
+    let _ = l.dislike(b.clone())
+    let _ = l.follow_artist("art1", "Artis")
+    let _ = l.save_album("alb1", "Album", "Artis")
+    let _ = l.follow_podcast(Podcast { podcast_id: "pod1", title: "Pod", publisher: "Pub", episodes: [lt_track("ep1", "Ep", "Host", "", 500)] })
+    let _ = l.add_download(lt_item(lt_track("dl1", "Download", "Art", "", 1000)), "done", 1234)
+    let _ = l.create_owned_playlist("alice", "Mix", "desc", "cover")
+    let _ = l.add_playlist_catalog_items("alice", "pl_1", [lt_item(a.clone()), lt_local("C:\\Musik\\Sore.flac", "Sore")], false)
+    let _ = l.record_history(lt_entry(1, a.clone()))
+    l
+}
+
+test "library new starts empty with safe profile and history" {
+    let l = Library.new("alice")
+    assert validate_library(l.clone())
+    assert l.profile == "alice" && l.history.profile == "alice"
+    assert l.catalog.is_empty() && l.uploaded.is_empty() && l.device_files.is_empty()
+    assert l.likes.is_empty() && l.dislikes.is_empty() && l.followed_artists.is_empty() && l.saved_albums.is_empty()
+    assert l.playlists.is_empty() && l.podcasts.is_empty() && l.downloads.is_empty()
+    assert !l.history_paused() && l.history_len() == 0 && l.pending_delete_id().is_empty()
+    let bad = Library.new("../bad")
+    assert bad.profile == "guest" && bad.history.profile == "guest"
+    assert validate_library(bad)
+}
+
+test "library like unlike dislike rules stay exclusive and deduped" {
+    let l = Library.new("alice")
+    let a = lt_track("a", "Alpha", "Artis A", "Album", 1000)
+    let b = lt_track("b", "Beta", "Artis B", "Album", 2000)
+    let a_media = bloodwave.media.media_for_track(a.clone())
+    let b_media = bloodwave.media.media_for_track(b.clone())
+    assert l.like(a.clone())
+    assert l.like(b.clone())
+    assert l.likes.len() == 2 && lt_like_keys(l.clone()) == [bloodwave.media.media_key(b_media.clone()), bloodwave.media.media_key(a_media.clone())]
+    assert l.like(a.clone()) && l.likes.len() == 2
+    assert lt_like_keys(l.clone()) == [bloodwave.media.media_key(a_media.clone()), bloodwave.media.media_key(b_media.clone())]
+    assert l.is_liked(a_media.clone()) && !l.is_disliked(a_media.clone())
+    assert l.dislike(a.clone())
+    assert !l.is_liked(a_media.clone()) && l.is_disliked(a_media.clone())
+    assert l.likes.len() == 1 && lt_like_keys(l.clone()) == [bloodwave.media.media_key(b_media.clone())]
+    assert l.dislike(a.clone()) && l.dislikes.len() == 1
+    assert l.like(a.clone())
+    assert l.is_liked(a_media.clone()) && !l.is_disliked(a_media.clone())
+    assert l.dislikes.is_empty() && l.likes.len() == 2
+    assert l.unlike(a_media.clone()) && !l.is_liked(a_media.clone())
+    assert !l.unlike(a_media.clone())
+    assert l.dislike(b.clone()) && l.dislike_media(a_media.clone())
+    assert l.dislikes.len() == 2 && lt_like_keys(l.clone()).len() == 0
+    assert l.undislike(a_media.clone()) && !l.is_disliked(a_media.clone())
+    assert l.undislike_track(b.clone()) && l.dislikes.is_empty()
+    assert l.toggle_like(a.clone()) && l.is_liked(a_media.clone())
+    assert !l.toggle_like(a.clone()) && !l.is_liked(a_media.clone())
+    assert !l.like(lt_track("", "", "", "", 0))
+    assert validate_library(l.clone())
+    let local = lt_local("C:\\Musik\\Lokal.flac", "Lokal")
+    assert l.like_item(local.clone())
+    assert l.is_liked(local.media.clone()) && l.catalog.is_empty() && l.uploaded.is_empty()
+    assert validate_library(l)
+}
+
+test "library follows artists albums podcasts and downloads" {
+    let l = Library.new("alice")
+    assert l.follow_artist("artist_1", "Artis Satu")
+    assert l.is_following_artist("artist_1") && l.followed_artists.len() == 1
+    assert l.follow_artist("artist_1", "Artis Baru") && l.followed_artists.len() == 1
+    match l.followed_artists.get_cloned(0) {
+        .Some(x) => assert x.name == "Artis Baru",
+        .None => assert false,
+    }
+    assert !l.follow_artist("", "X") && !l.follow_artist("artist_2", "") && !l.follow_artist("bad\nid", "X")
+    assert !l.toggle_follow_artist("artist_1", "Artis Baru")
+    assert !l.is_following_artist("artist_1")
+    assert l.toggle_follow_artist("artist_1", "Artis Baru")
+    assert l.is_following_artist("artist_1")
+    assert l.unfollow_artist("artist_1") && !l.unfollow_artist("artist_1")
+    assert l.save_album("alb_1", "Album Satu", "Artis")
+    assert l.is_album_saved("alb_1") && l.saved_albums.len() == 1
+    assert l.save_album("alb_1", "Album Baru", "Artis") && l.saved_albums.len() == 1
+    match l.saved_albums.get_cloned(0) {
+        .Some(x) => assert x.title == "Album Baru",
+        .None => assert false,
+    }
+    assert l.remove_saved_album("alb_1") && !l.remove_saved_album("alb_1")
+    let pod = Podcast { podcast_id: "pod_1", title: "Podcast", publisher: "Pub", episodes: [lt_track("ep1", "Episode", "Host", "", 1000)] }
+    assert l.follow_podcast(pod.clone())
+    let pod2 = Podcast { podcast_id: "pod_1", title: "Podcast 2", publisher: "Pub", episodes: [] }
+    assert l.follow_podcast(pod2) && l.podcasts.len() == 1
+    match l.podcasts.get_cloned(0) {
+        .Some(x) => assert x.title == "Podcast 2" && x.episodes.is_empty(),
+        .None => assert false,
+    }
+    assert l.is_following_podcast("pod_1")
+    assert !l.follow_podcast(Podcast { podcast_id: "", title: "X", publisher: "", episodes: [] })
+    assert l.unfollow_podcast("pod_1") && !l.unfollow_podcast("pod_1")
+    let dl = lt_item(lt_track("dl1", "Download", "Art", "", 1000))
+    assert l.add_download(dl.clone(), "queued", 0)
+    assert l.downloads.len() == 1
+    assert l.set_download_state(dl.media.clone(), "done", 4096)
+    match l.downloads.get_cloned(0) {
+        .Some(x) => assert x.state == "done" && x.bytes == 4096 && x.item.track.title == "Download",
+        .None => assert false,
+    }
+    assert l.add_download(dl.clone(), "failed", 12) && l.downloads.len() == 1
+    match l.downloads.get_cloned(0) {
+        .Some(x) => assert x.state == "failed" && x.bytes == 12,
+        .None => assert false,
+    }
+    assert !l.set_download_state(dl.media.clone(), "weird", 0)
+    assert !l.set_download_state(bloodwave.media.media_for_track(lt_track("missing", "M", "A", "", 1)), "done", 0)
+    assert l.remove_download(dl.media.clone()) && !l.remove_download(dl.media.clone())
+    assert !l.add_download(lt_local("C:\\Musik\\x.flac", "X"), "done", 0)
+    assert validate_library(l)
+}
+
+test "library playlists enforce roles copy save delete confirm cancel and persistence" {
+    let l = Library.new("alice")
+    let id = match l.create_owned_playlist("alice", "Mix", "desc", "cover") {
+        .Some(x) => x,
+        .None => "",
+    }
+    assert id == "pl_1"
+    assert l.create_owned_playlist("bad user", "X", "", "").is_none()
+    assert l.next_playlist_id() == "pl_2"
+    assert !l.create_playlist("pl_1", "Dup", "", "", "alice")
+    assert !l.create_playlist("bad id", "X", "", "", "alice")
+    let a = lt_track("a", "A", "Art", "Alb", 1000)
+    let b = lt_track("b", "B", "Art", "Alb", 1000)
+    let c = lt_track("c", "C", "Art", "Alb", 1000)
+    let z = lt_track("z", "Z", "Z", "Z", 1000)
+    assert l.add_playlist_catalog_items("alice", id.clone(), [lt_item(a.clone()), lt_item(b.clone()), lt_item(a.clone())], false) == 3
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert lt_playlist_ids(p) == [1, 2, 3],
+        .None => assert false,
+    }
+    assert !l.rename_playlist("bob", id.clone(), "Nope")
+    assert l.rename_playlist("alice", id.clone(), " Sore Pagi ")
+    assert l.set_playlist_description("alice", id.clone(), "desc2")
+    assert l.set_playlist_cover("alice", id.clone(), " cover2 ")
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert p.title == "Sore Pagi" && p.description == "desc2" && p.cover == "cover2",
+        .None => assert false,
+    }
+    assert !l.set_playlist_description("bob", id.clone(), "x")
+    assert l.add_playlist_collaborator("alice", id.clone(), "bob")
+    assert l.add_playlist_reader("alice", id.clone(), "carol")
+    assert !l.add_playlist_collaborator("bob", id.clone(), "dave")
+    assert l.rename_playlist("bob", id.clone(), "Diubah Bob")
+    assert !l.set_playlist_visibility("bob", id.clone(), "public")
+    assert l.add_playlist_catalog_items("bob", id.clone(), [lt_item(c.clone())], true) == 1
+    assert l.add_playlist_catalog_items("bob", id.clone(), [lt_item(c.clone())], true) == 0
+    assert !l.rename_playlist("carol", id.clone(), "Nope")
+    assert l.add_playlist_catalog_items("carol", id.clone(), [lt_item(c.clone())], true) == 0
+    assert l.set_playlist_visibility("alice", id.clone(), "unlisted")
+    assert l.share_playlist("carol", id.clone(), false).is_some()
+    assert l.share_playlist("dave", id.clone(), false).is_none()
+    assert l.share_playlist("dave", id.clone(), true).is_some()
+    assert !l.rename_playlist("dave", id.clone(), "Nope")
+    assert !l.save_playlist("dave", id.clone(), "pl_dave", "Salinan", false)
+    assert l.save_playlist("dave", id.clone(), "pl_dave", "Salinan", true)
+    let saved = match l.find_playlist("pl_dave") {
+        .Some(p) => p,
+        .None => bloodwave.playlist.Playlist.new("pl_dave", "", "guest"),
+    }
+    assert saved.owner == "dave" && saved.visibility == "private" && saved.title == "Salinan"
+    assert saved.items.len() == 4
+    match l.find_playlist(id.clone()) {
+        .Some(orig) => assert lt_playlist_keys(saved.clone()) == lt_playlist_keys(orig.clone()) && orig.items.len() == 4,
+        .None => assert false,
+    }
+    assert l.add_playlist_catalog_items("dave", "pl_dave", [lt_item(a.clone())], true) == 0
+    assert l.add_playlist_catalog_items("dave", "pl_dave", [lt_item(z.clone())], true) == 1
+    match l.find_playlist(id.clone()) {
+        .Some(orig) => assert orig.items.len() == 4,
+        .None => assert false,
+    }
+    match l.find_playlist("pl_dave") {
+        .Some(p) => assert p.items.len() == 5,
+        .None => assert false,
+    }
+    assert !l.rename_playlist("bob", "pl_dave", "Nope")
+    assert !l.request_delete_playlist("bob", id.clone())
+    assert !l.request_delete_playlist("carol", id.clone())
+    assert l.request_delete_playlist("alice", id.clone())
+    assert l.pending_delete_id() == id
+    let pending_text = l.encode()
+    let pending_loaded = match Library.decode_for_profile("alice", pending_text) {
+        .Some(x) => x,
+        .None => Library.new("guest"),
+    }
+    assert pending_loaded.pending_delete_id() == id
+    assert pending_loaded.cancel_delete_playlist()
+    assert pending_loaded.pending_delete_id().is_empty() && pending_loaded.find_playlist(id.clone()).is_some()
+    assert !pending_loaded.cancel_delete_playlist()
+    assert !pending_loaded.delete_playlist("bob", id.clone())
+    assert pending_loaded.request_delete_playlist("alice", id.clone())
+    assert pending_loaded.confirm_delete_playlist()
+    assert pending_loaded.find_playlist(id.clone()).is_none() && pending_loaded.pending_delete_id().is_empty()
+    assert !pending_loaded.confirm_delete_playlist()
+    assert !pending_loaded.delete_playlist("alice", id)
+    assert validate_library(pending_loaded)
+}
+
+test "library playlist item operations export import and share integrate with permissions" {
+    let l = Library.new("alice")
+    let id = match l.create_owned_playlist("alice", "Mix", "desc", "") {
+        .Some(x) => x,
+        .None => "",
+    }
+    let a = lt_track("a", "Alpha", "Art", "", 3000)
+    let b = lt_track("b", "Beta", "Art", "", 1000)
+    let c = lt_track("c", "Gamma", "Art", "", 2000)
+    let d = lt_track("d", "Delta", "Art", "", 4000)
+    let local = lt_local("C:\\Musik\\Sore.flac", "Sore")
+    assert l.add_playlist_catalog_items("alice", id.clone(), [lt_item(a.clone()), lt_item(b.clone()), lt_item(a.clone())], false) == 3
+    let entry_c = lt_entry(7, c.clone())
+    assert l.add_playlist_queue_entries("alice", id.clone(), [entry_c.clone(), entry_c], true) == 1
+    assert l.add_playlist_album_tracks("alice", id.clone(), [c.clone(), d.clone()], true) == 1
+    assert l.add_playlist_catalog_items("alice", id.clone(), [local.clone()], true) == 1
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert lt_playlist_ids(p) == [1, 2, 3, 4, 5, 6],
+        .None => assert false,
+    }
+    assert l.dedupe_playlist("alice", id.clone()) == 1
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert lt_playlist_ids(p) == [1, 2, 4, 5, 6],
+        .None => assert false,
+    }
+    assert l.move_playlist_occurrence("alice", id.clone(), 5, 0)
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert lt_playlist_ids(p) == [5, 1, 2, 4, 6],
+        .None => assert false,
+    }
+    assert l.sort_playlist("alice", id.clone(), .Title)
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert lt_playlist_ids(p) == [1, 2, 5, 4, 6] && p.items.get_cloned(0).is_some(),
+        .None => assert false,
+    }
+    assert !l.sort_playlist("alice", id.clone(), .Manual)
+    assert l.reorder_playlist("alice", id.clone(), [6, 1, 2, 4, 5])
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert lt_playlist_ids(p) == [6, 1, 2, 4, 5],
+        .None => assert false,
+    }
+    assert l.remove_playlist_occurrence("alice", id.clone(), 2)
+    match l.find_playlist(id.clone()) {
+        .Some(p) => assert lt_playlist_ids(p) == [6, 1, 4, 5],
+        .None => assert false,
+    }
+    assert l.add_playlist_reader("alice", id.clone(), "carol")
+    assert !l.remove_playlist_occurrence("carol", id.clone(), 1)
+    assert l.remove_playlist_occurrences("carol", id.clone(), [1]) == 0
+    let text = match l.export_playlist_text(id.clone()) {
+        .Some(t) => t,
+        .None => "",
+    }
+    assert l.import_playlist_as_new("alice", "pl_2", "Salinan", text.clone())
+    let imported = match l.find_playlist("pl_2") {
+        .Some(p) => p,
+        .None => bloodwave.playlist.Playlist.new("pl_2", "", "guest"),
+    }
+    match l.find_playlist(id.clone()) {
+        .Some(orig) => assert lt_playlist_keys(imported.clone()) == lt_playlist_keys(orig),
+        .None => assert false,
+    }
+    match imported.items.get_cloned(0) {
+        .Some(item) => assert item.media.source == "local" && item.media.kind == "file" && item.media.id == "C:\\Musik\\Sore.flac" && item.track.title == "Sore",
+        .None => assert false,
+    }
+    assert !l.import_playlist_as_new("alice", "pl_2", "Dup", text.clone())
+    assert !l.import_playlist_as_new("bob", "pl_3", "Bad", "not json")
+    let target = match l.create_owned_playlist("alice", "Target", "", "") {
+        .Some(x) => x,
+        .None => "",
+    }
+    assert target == "pl_3"
+    assert l.add_playlist_catalog_items("alice", target.clone(), [lt_item(lt_track("z", "Zed", "Z", "", 1000))], false) == 1
+    assert l.import_playlist("carol", id.clone(), text.clone()) == 0
+    assert l.import_playlist("alice", target.clone(), text.clone()) == 4
+    match l.find_playlist(target) {
+        .Some(p) => assert p.items.len() == 5,
+        .None => assert false,
+    }
+    let share = match l.share_playlist("alice", id.clone(), false) {
+        .Some(t) => t,
+        .None => "",
+    }
+    assert share.contains("BloodWave playlist: Mix")
+    assert !share.contains("C:")
+    assert l.playlist_role_for(id.clone(), "carol", false) == .Some(.Reader)
+    assert l.playlist_role_for("pl_2", "alice", false) == .Some(.Owner)
+    assert validate_library(l)
+}
+
+test "library device rescan dedupes by stable file id and separates device uploaded catalog" {
+    let l = Library.new("alice")
+    let online = lt_track("vid1", "Online", "Artist", "Album", 1000)
+    assert l.add_catalog_track(online.clone())
+    assert !l.add_catalog_track(online.clone())
+    let local_item = lt_local("C:\\Musik\\Lokal.flac", "Lokal")
+    assert !l.add_catalog_item(local_item.clone())
+    assert l.add_uploaded_track(lt_track("", "Upload", "Me", "", 2000))
+    assert !l.add_uploaded_track(lt_track("", "", "Me", "", 2000))
+    assert !l.add_uploaded_item(local_item.clone())
+    assert l.catalog.len() == 1 && l.uploaded.len() == 1 && l.device_files.is_empty()
+    let f1 = DeviceFile.new("fid1", "C:\\Musik\\A.flac", "A", "Artis", "Album", 1000)
+    let f1_dup = DeviceFile.new("fid1", "C:\\Musik\\A-copy.flac", "A copy", "Artis", "Album", 1000)
+    let f2 = DeviceFile.new("fid2", "C:\\Musik\\B.flac", "B", "Artis", "Album", 2000)
+    assert l.add_device_file(f1.clone())
+    assert !l.add_device_file(f1.clone())
+    assert l.add_device_file(f2.clone())
+    assert l.device_files.len() == 2 && l.catalog.len() == 1 && l.uploaded.len() == 1
+    let dt = l.device_tracks()
+    assert dt.len() == 2
+    match dt.get_cloned(0) {
+        .Some(t) => assert t.title == "A" && t.video_id.is_empty(),
+        .None => assert false,
+    }
+    assert l.upsert_device_file(f1_dup.clone()) && l.device_files.len() == 2
+    match l.device_files.get_cloned(0) {
+        .Some(f) => assert f.title == "A copy" && f.path == "C:\\Musik\\A-copy.flac",
+        .None => assert false,
+    }
+    let f2_new = DeviceFile.new("fid2", "C:\\Musik\\B2.flac", "B2", "Artis", "Album", 2000)
+    let f3 = DeviceFile.new("fid3", "C:\\Musik\\C.flac", "C", "Artis", "Album", 3000)
+    let f3_dup = DeviceFile.new("fid3", "C:\\Musik\\C-copy.flac", "C2", "Artis", "Album", 3000)
+    let invalid = DeviceFile.new("", "C:\\Musik\\X.flac", "X", "A", "", 0)
+    let stats = l.rescan_device([f2_new.clone(), f3.clone(), f3_dup, f2.clone(), invalid])
+    assert stats.added == 1 && stats.updated == 1 && stats.unchanged == 0
+    assert stats.duplicates == 2 && stats.removed == 1 && stats.total == 2
+    assert l.device_files.len() == 2
+    match l.device_files.get_cloned(0) {
+        .Some(f) => assert f.file_id == "fid2" && f.path == "C:\\Musik\\B2.flac" && f.title == "B2",
+        .None => assert false,
+    }
+    match l.device_files.get_cloned(1) {
+        .Some(f) => assert f.file_id == "fid3" && f.path == "C:\\Musik\\C.flac",
+        .None => assert false,
+    }
+    let stats2 = l.rescan_device([f2_new.clone(), f3.clone()])
+    assert stats2.added == 0 && stats2.updated == 0 && stats2.unchanged == 2
+    assert stats2.duplicates == 0 && stats2.removed == 0 && stats2.total == 2
+    assert l.catalog.len() == 1 && l.uploaded.len() == 1 && l.device_files.len() == 2
+    assert l.remove_device_file("fid2") && !l.remove_device_file("fid2")
+    assert validate_library(l)
+
+    let dup = Library.new("alice")
+    assert dup.add_device_file(f1.clone())
+    dup.device_files.push(f1.clone())
+    assert dup.dedupe_device() == 1 && dup.device_files.len() == 1
+    assert dup.dedupe_device() == 0
+    assert validate_library(dup)
+}
+
+test "library history pause remove clear updates home and stays per profile" {
+    let l = Library.new("alice")
+    let a = lt_track("a", "Alpha", "Art", "", 1000)
+    let b = lt_track("b", "Beta", "Art", "", 2000)
+    let c = lt_track("c", "Gamma", "Art", "", 3000)
+    let e1 = lt_entry(1, a.clone())
+    let e2 = lt_entry(2, b.clone())
+    let e3 = lt_entry(3, c.clone())
+    assert l.record_history(e1.clone())
+    assert l.record_history(e2.clone())
+    assert l.history_len() == 2
+    assert l.home_listen_again().items.len() == 2
+    l.pause_history()
+    assert l.history_paused()
+    assert !l.record_history(e3.clone())
+    assert l.history_len() == 2 && l.home_listen_again().items.len() == 2
+    l.resume_history()
+    assert !l.history_paused()
+    assert l.record_history(e3.clone())
+    assert l.history_len() == 3 && l.home_listen_again().items.len() == 3
+    let recent = l.recently_played()
+    assert recent.len() == 3
+    match recent.get_cloned(0) {
+        .Some(item) => assert item.track.title == "Gamma",
+        .None => assert false,
+    }
+    assert l.remove_history_entry(2)
+    assert l.history_len() == 2
+    assert l.remove_history_at(0)
+    assert l.history_len() == 1
+    match l.history.entries.get_cloned(0) {
+        .Some(entry) => assert entry.entry_id == 1,
+        .None => assert false,
+    }
+    assert l.remove_history_media(bloodwave.media.media_for_track(a.clone()))
+    assert l.history_len() == 0 && l.home_listen_again().items.is_empty()
+    assert !l.remove_history_at(0) && !l.remove_history_entry(99)
+    assert l.record_history(e1.clone()) && l.record_history(e2.clone())
+    assert l.toggle_history_pause() && l.history_paused()
+    assert !l.toggle_history_pause() && !l.history_paused()
+    l.clear_history()
+    assert l.history_len() == 0 && l.home_listen_again().items.is_empty()
+    assert validate_library(l)
+}
+
+test "library json roundtrip persists all lists history playlists local refs and survives empty queue restart" {
+    let l = lt_rich_library()
+    assert validate_library(l.clone())
+    let text = l.encode()
+    let restored = match Library.decode_for_profile("alice", text.clone()) {
+        .Some(x) => x,
+        .None => Library.new("guest"),
+    }
+    assert restored == l
+    assert restored.profile == "alice" && restored.history.profile == "alice"
+    assert restored.catalog.len() == 1 && restored.uploaded.len() == 1 && restored.device_files.len() == 1
+    assert restored.likes.len() == 1 && restored.dislikes.len() == 1
+    assert restored.followed_artists.len() == 1 && restored.saved_albums.len() == 1
+    assert restored.podcasts.len() == 1 && restored.downloads.len() == 1 && restored.history_len() == 1
+    assert restored.playlists.len() == 1
+    match restored.playlists.get_cloned(0) {
+        .Some(p) => {
+            assert p.id == "pl_1" && p.owner == "alice" && p.items.len() == 2
+            match p.items.get_cloned(1) {
+                .Some(item) => assert item.media.source == "local" && item.media.kind == "file" && item.media.id == "C:\\Musik\\Sore.flac",
+                .None => assert false,
+            }
+        }
+        .None => assert false,
+    }
+    match restored.device_files.get_cloned(0) {
+        .Some(f) => assert f.file_id == "fid1" && f.path == "C:\\Musik\\A.flac",
+        .None => assert false,
+    }
+    assert Library.decode_for_profile("bob", text.clone()).is_none()
+    assert Library.decode_for_profile("../bad", text.clone()).is_none()
+    assert Library.decode(text.clone()).is_some()
+    let player = bloodwave.queue.Player.new([])
+    player.clear_queue()
+    assert player.entries.is_empty()
+    let again = match Library.decode_for_profile("alice", text.clone()) {
+        .Some(x) => x,
+        .None => Library.new("guest"),
+    }
+    assert again == l && again.catalog.len() == 1 && again.likes.len() == 1 && again.playlists.len() == 1 && again.history_len() == 1
+    let bob = Library.new("bob")
+    let b = lt_track("b", "Beta", "Art", "", 2000)
+    assert bob.like(b.clone()) && bob.follow_artist("art2", "Artis Dua")
+    let bob_text = bob.encode()
+    assert Library.decode_for_profile("bob", bob_text.clone()).is_some()
+    assert Library.decode_for_profile("alice", bob_text).is_none()
+    assert Library.decode_for_profile("bob", text).is_none()
+}
+
+test "library json decode rejects malformed missing wrong typed and semantically invalid data" {
+    let rich = lt_rich_library()
+    let valid = encode_library(rich)
+    assert decode_library(valid.clone()).is_some()
+    assert decode_library("").is_none()
+    assert decode_library("{").is_none()
+    assert decode_library("[]").is_none()
+    assert decode_library("{}").is_none()
+    assert decode_library("not json").is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"version\":1", "\"version\":2")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"profile\":\"alice\"", "\"profile\":\"../bad\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"catalog\":", "\"catalogX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"uploaded\":", "\"uploadedX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"likes\":", "\"likesX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"likes\":[", "\"likes\":123,\"z\":[")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"dislikes\":", "\"dislikesX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"device_files\":", "\"device_filesX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"file_id\":\"fid1\"", "\"file_idX\":\"fid1\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"folder\":", "\"folderX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"followed_artists\":", "\"followed_artistsX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"saved_albums\":", "\"saved_albumsX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"playlists\":", "\"playlistsX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"occurrence_id\":1", "\"occurrence_id\":0")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"next_occurrence_id\":3", "\"next_occurrence_id\":2")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"visibility\":\"private\"", "\"visibility\":\"friends\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"podcasts\":", "\"podcastsX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"podcast_id\":\"pod1\"", "\"podcast_idX\":\"pod1\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"downloads\":", "\"downloadsX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"state\":\"done\"", "\"state\":\"weird\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"bytes\":1234", "\"bytes\":-1")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"history\":", "\"historyX\":")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"paused\":false", "\"paused\":\"no\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"origin\":\"queue\"", "\"originX\":\"queue\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"pending_delete\":\"\"", "\"pending_delete\":\"pl_missing\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"pending_actor\":\"\"", "\"pending_actor\":\"alice\"")).is_none()
+    assert decode_library(std.text.replace(valid.clone(), "\"kind\":\"file\"", "\"kind\":\"track\"")).is_none()
+    assert decode_library("${valid} trailing").is_none()
+
+    let overlap = lt_rich_library()
+    let a = lt_track("a", "Alpha", "Artist A", "Album A", 1000)
+    overlap.dislikes = [bloodwave.media.media_key(bloodwave.media.media_for_track(a.clone()))]
+    assert !validate_library(overlap.clone())
+    assert decode_library(encode_library(overlap)).is_none()
+
+    let dup_like = lt_rich_library()
+    dup_like.likes.push(lt_item(a.clone()))
+    assert !validate_library(dup_like.clone())
+    assert decode_library(encode_library(dup_like)).is_none()
+
+    let local_catalog = lt_rich_library()
+    local_catalog.catalog = [lt_local("C:\\Musik\\Lokal.flac", "Lokal")]
+    assert !validate_library(local_catalog.clone())
+    assert decode_library(encode_library(local_catalog)).is_none()
+
+    let dup_device = lt_rich_library()
+    let f = DeviceFile.new("fid1", "C:\\Musik\\A.flac", "A", "Art", "Alb", 1000)
+    dup_device.device_files.push(f)
+    assert !validate_library(dup_device.clone())
+    assert decode_library(encode_library(dup_device)).is_none()
+
+    let dup_playlist = lt_rich_library()
+    match dup_playlist.playlists.get_cloned(0) {
+        .Some(p) => dup_playlist.playlists.push(p),
+        .None => assert false,
+    }
+    assert !validate_library(dup_playlist.clone())
+    assert decode_library(encode_library(dup_playlist)).is_none()
+
+    let bad_history = lt_rich_library()
+    bad_history.history = bloodwave.home.PlayHistory.new("bob")
+    assert !validate_library(bad_history.clone())
+    assert decode_library(encode_library(bad_history)).is_none()
+
+    let bad_pending = lt_rich_library()
+    bad_pending.pending_delete = "pl_1"
+    bad_pending.pending_actor = "bob"
+    assert !validate_library(bad_pending.clone())
+    assert decode_library(encode_library(bad_pending)).is_none()
+
+    let bad_next = lt_rich_library()
+    let p0 = match bad_next.playlists.get_cloned(0) {
+        .Some(x) => x,
+        .None => bloodwave.playlist.Playlist.new("pl_1", "Mix", "alice"),
+    }
+    p0.next_occurrence_id = 1
+    bad_next.playlists = [p0]
+    assert !validate_library(bad_next.clone())
+    assert decode_library(encode_library(bad_next)).is_none()
+}

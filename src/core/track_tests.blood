@@ -14,7 +14,57 @@ test "fmt_ms renders clock text" {
     assert fmt_ms(3723000) == "1:02:03"
 }
 
+test "unknown duration stays blank and valid milliseconds format as clock text" {
+    assert fmt_duration_ms(0) == ""
+    assert fmt_duration_ms(185000) == "3:05"
+    assert fmt_duration_ms(3723000) == "1:02:03"
+    assert duration_known(0) == false
+    assert duration_known(185000)
+}
+
 test "oversized durations cannot overflow the playback clock" {
     assert parse_duration_ms("18446744073709551615") == 0
     assert parse_duration_ms("18446744073709551:59") == 0
+}
+
+test "track disc and kind defaults keep older json readable" {
+    let old = "{\"video_id\":\"v1\",\"title\":\"Lagu ✓\",\"artist\":\"A\",\"album\":\"B\",\"duration_ms\":185000}"
+    let decoded = std.json.decode<Track>(old)?
+    assert decoded.video_id == "v1" && decoded.title == "Lagu ✓" && decoded.duration_ms == 185000
+    assert decoded.disc_no == 0 && decoded.track_no == 0 && decoded.kind == ""
+    let newer = Track { video_id: "v2", title: "Dua", artist: "A", album: "B", duration_ms: 1000, disc_no: 2, track_no: 7, kind: "video" }
+    let encoded = std.json.encode<Track>(newer.clone())
+    let roundtrip = std.json.decode<Track>(encoded)?
+    assert roundtrip == newer && roundtrip.disc_no == 2 && roundtrip.track_no == 7 && roundtrip.kind == "video"
+    let bare = Track { title: "Tanpa field baru" }
+    assert bare.disc_no == 0 && bare.track_no == 0 && bare.kind == ""
+}
+
+test "artwork URLs accept only safe video ids and stay on the thumbnail CDN" {
+    assert artwork_video_id_ok("o7XXapNwvl0") && artwork_video_id_ok("a_b-C09")
+    assert !artwork_video_id_ok("")
+    assert !artwork_video_id_ok("../etc/passwd")
+    assert !artwork_video_id_ok("id?x=1")
+    assert !artwork_video_id_ok("id with space")
+    assert !artwork_video_id_ok("12345678901234567890123456789012345678901234567890123456789012345")
+    assert artwork_url_for("o7XXapNwvl0") == "https://i.ytimg.com/vi/o7XXapNwvl0/mqdefault.jpg"
+    assert artwork_url_highres("o7XXapNwvl0") == "https://i.ytimg.com/vi/o7XXapNwvl0/maxresdefault.jpg"
+    assert artwork_url_for("") == "" && artwork_url_for("bad/id") == ""
+    assert artwork_url_highres("../x") == ""
+}
+
+test "older session snapshots without new track fields still decode" {
+    let old_snapshot = "{\"version\":1,\"profile\":\"guest\",\"queue\":[{\"entry_id\":1,\"media\":{\"source\":\"youtube_music\",\"kind\":\"track\",\"id\":\"v1\"},\"origin\":\"test\",\"track\":{\"video_id\":\"v1\",\"title\":\"Satu\",\"artist\":\"A\",\"album\":\"B\",\"duration_ms\":185000}}],\"index\":0,\"repeat\":\"off\",\"shuffle\":false,\"original\":[1],\"seed\":22222,\"position_ms\":0}"
+    let decoded = bloodwave.session.decode_snapshot(old_snapshot)
+    assert decoded.is_some()
+    match decoded {
+        .Some(snap) => {
+            assert snap.queue.len() == 1
+            match snap.queue.get_cloned(0) {
+                .Some(entry) => assert entry.track.disc_no == 0 && entry.track.track_no == 0 && entry.track.kind == "",
+                .None => assert false,
+            }
+        }
+        .None => {}
+    }
 }

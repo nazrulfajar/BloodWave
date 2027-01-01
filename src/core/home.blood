@@ -1,0 +1,940 @@
+namespace bloodwave.home
+
+pub const PLAY_HISTORY_VERSION: u64 = 1
+pub const PLAY_HISTORY_LIMIT: u64 = 100
+pub const PLAY_HISTORY_MAX_BYTES: u64 = 1048576
+
+@derive(Eq, std.Json)
+pub struct PlayHistory {
+    pub version: u64 = 1,
+    pub profile: str = "guest",
+    pub paused: bool = false,
+    pub entries: Vec<bloodwave.media.QueueEntry> = [],
+}
+
+@derive(Eq, std.Json)
+pub struct HomeSection {
+    pub id: str = ""
+    pub title: str = ""
+    pub source: str = ""
+    pub filter: str = ""
+    pub items: Vec<bloodwave.media.CatalogItem> = []
+    pub cursor: str = ""
+    pub has_more: bool = false,
+}
+
+@derive(Eq, std.Json)
+pub struct DetailKey {
+    pub kind: str = ""
+    pub media: bloodwave.media.MediaRef,
+}
+
+fn empty_detail() -> DetailKey {
+    DetailKey { kind: "", media: bloodwave.media.MediaRef { source: "", kind: "", id: "" } }
+}
+
+@derive(Eq, std.Json)
+pub struct NavEntry {
+    pub page: str = ""
+    pub filter: str = ""
+    pub scroll: u64 = 0
+    pub detail: DetailKey = empty_detail(),
+}
+
+@derive(Eq, std.Json)
+pub struct BackStack {
+    pub entries: Vec<NavEntry> = [],
+}
+
+fn ph_json_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Number { value } => try { .Some(std.num.parse_u64(value.text)?) } catch { e => .None },
+        _ => .None,
+    }
+}
+
+fn ph_json_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+fn ph_json_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+fn ph_json_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == key {
+                    break .Some(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn ph_is_object(v: std.json.Value) -> bool {
+    match v {
+        .Object { .. } => true,
+        _ => false,
+    }
+}
+
+fn ph_req_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match ph_json_field(v, key) {
+        .Some(x) => ph_json_u64(x),
+        .None => .None,
+    }
+}
+
+fn ph_req_text(v: std.json.Value, key: str) -> Option<str> {
+    match ph_json_field(v, key) {
+        .Some(x) => ph_json_text(x),
+        .None => .None,
+    }
+}
+
+fn ph_str_contains(items: Vec<str>, wanted: str) -> bool {
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => if item == wanted {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn ph_u64_contains(items: Vec<u64>, wanted: u64) -> bool {
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => if item == wanted {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn ph_profile_valid(profile: str) -> bool {
+    if profile.is_empty() || profile.len() > 64 {
+        return false
+    }
+    for i in 0..profile.len() {
+        let b = profile.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn ph_media_valid(media: bloodwave.media.MediaRef) -> bool {
+    if media.source.is_empty() || media.source.len() > 64 {
+        return false
+    }
+    if media.kind.is_empty() || media.kind.len() > 64 {
+        return false
+    }
+    if media.id.is_empty() || media.id.len() > 8192 {
+        return false
+    }
+    if media.source == "local" && media.kind != "file" {
+        return false
+    }
+    true
+}
+
+fn ph_track_valid(track: bloodwave.track.Track) -> bool {
+    track.video_id.len() <= 4096 && track.title.len() <= 16384 && track.artist.len() <= 16384 && track.album.len() <= 16384 && track.kind.len() <= 64
+}
+
+fn ph_entry_valid(entry: bloodwave.media.QueueEntry) -> bool {
+    if entry.entry_id == 0 || entry.origin.len() > 256 {
+        return false
+    }
+    ph_media_valid(entry.media) && ph_track_valid(entry.track)
+}
+
+fn ph_track_extra_valid(track: std.json.Value) -> bool {
+    match ph_json_field(track.clone(), "disc_no") {
+        .Some(x) => if ph_json_u64(x).is_none() {
+            return false
+        },
+        .None => {}
+    }
+    match ph_json_field(track.clone(), "track_no") {
+        .Some(x) => if ph_json_u64(x).is_none() {
+            return false
+        },
+        .None => {}
+    }
+    match ph_json_field(track, "kind") {
+        .Some(x) => match x {
+            .Str { value } => if value.len() > 64 {
+                return false
+            },
+            _ => return false,
+        },
+        .None => {}
+    }
+    true
+}
+
+fn ph_parse_entry(v: std.json.Value) -> Option<()> {
+    if !ph_is_object(v.clone()) {
+        return .None
+    }
+    let entry_id = ph_req_u64(v.clone(), "entry_id")?
+    if entry_id == 0 {
+        return .None
+    }
+    let origin = ph_req_text(v.clone(), "origin")?
+    if origin.len() > 256 {
+        return .None
+    }
+    let media = match ph_json_field(v.clone(), "media") {
+        .Some(m) => m,
+        .None => return .None,
+    }
+    if !ph_is_object(media.clone()) {
+        return .None
+    }
+    let source = ph_req_text(media.clone(), "source")?
+    let kind = ph_req_text(media.clone(), "kind")?
+    let id = ph_req_text(media, "id")?
+    if source.is_empty() || source.len() > 64 || kind.is_empty() || kind.len() > 64 || id.is_empty() || id.len() > 8192 {
+        return .None
+    }
+    if source == "local" && kind != "file" {
+        return .None
+    }
+    let track = match ph_json_field(v, "track") {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    if !ph_is_object(track.clone()) {
+        return .None
+    }
+    let video_id = ph_req_text(track.clone(), "video_id")?
+    let title = ph_req_text(track.clone(), "title")?
+    let artist = ph_req_text(track.clone(), "artist")?
+    let album = ph_req_text(track.clone(), "album")?
+    let _duration = ph_req_u64(track.clone(), "duration_ms")?
+    if video_id.len() > 4096 || title.len() > 16384 || artist.len() > 16384 || album.len() > 16384 {
+        return .None
+    }
+    if !ph_track_extra_valid(track) {
+        return .None
+    }
+    .Some(())
+}
+
+pub fn PlayHistory.new(profile: str) -> PlayHistory {
+    let name = if ph_profile_valid(profile) { profile.clone() } else { "guest" }
+    PlayHistory {
+        version: PLAY_HISTORY_VERSION,
+        profile: name,
+        paused: false,
+        entries: [],
+    }
+}
+
+pub fn PlayHistory.set_paused(mut h: PlayHistory, paused: bool) {
+    h.paused = paused
+}
+
+pub fn PlayHistory.pause(mut h: PlayHistory) {
+    h.paused = true
+}
+
+pub fn PlayHistory.resume(mut h: PlayHistory) {
+    h.paused = false
+}
+
+pub fn PlayHistory.toggle_pause(mut h: PlayHistory) -> bool {
+    h.paused = !h.paused
+    h.paused
+}
+
+pub fn PlayHistory.record(mut h: PlayHistory, entry: bloodwave.media.QueueEntry) -> bool {
+    if h.paused || !ph_entry_valid(entry.clone()) {
+        return false
+    }
+    let key = bloodwave.media.media_key(entry.media.clone())
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    out.push(entry.clone())
+    for i in 0..h.entries.len() {
+        if out.len() >= PLAY_HISTORY_LIMIT {
+            break
+        }
+        match h.entries.get_cloned(i) {
+            .Some(existing) => {
+                let same_entry = existing.entry_id == entry.entry_id
+                let same_media = bloodwave.media.media_key(existing.media.clone()) == key
+                if !same_entry && !same_media {
+                    out.push(existing)
+                }
+            }
+            .None => {}
+        }
+    }
+    h.entries = out
+    true
+}
+
+pub fn PlayHistory.record_playback(mut h: PlayHistory, playing: bool, entry: bloodwave.media.QueueEntry) -> bool {
+    if !playing {
+        return false
+    }
+    h.record(entry)
+}
+
+pub fn PlayHistory.remove_at(mut h: PlayHistory, index: u64) -> bool {
+    if index >= h.entries.len() {
+        return false
+    }
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    for i in 0..h.entries.len() {
+        if i != index {
+            match h.entries.get_cloned(i) {
+                .Some(existing) => out.push(existing),
+                .None => {}
+            }
+        }
+    }
+    h.entries = out
+    true
+}
+
+pub fn PlayHistory.remove_entry(mut h: PlayHistory, entry_id: u64) -> bool {
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    let removed = false
+    for i in 0..h.entries.len() {
+        match h.entries.get_cloned(i) {
+            .Some(existing) => if existing.entry_id == entry_id {
+                removed = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        h.entries = out
+    }
+    removed
+}
+
+pub fn PlayHistory.remove_media(mut h: PlayHistory, media: bloodwave.media.MediaRef) -> bool {
+    let wanted = bloodwave.media.media_key(media)
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    let removed = false
+    for i in 0..h.entries.len() {
+        match h.entries.get_cloned(i) {
+            .Some(existing) => {
+                let key = bloodwave.media.media_key(existing.media.clone())
+                if key == wanted {
+                    removed = true
+                } else {
+                    out.push(existing)
+                }
+            }
+            .None => {}
+        }
+    }
+    if removed {
+        h.entries = out
+    }
+    removed
+}
+
+pub fn PlayHistory.clear(mut h: PlayHistory) {
+    h.entries = []
+}
+
+pub fn PlayHistory.len(h: PlayHistory) -> u64 {
+    h.entries.len()
+}
+
+pub fn PlayHistory.is_empty(h: PlayHistory) -> bool {
+    h.entries.is_empty()
+}
+
+pub fn PlayHistory.encode(h: PlayHistory) -> str {
+    std.json.encode<PlayHistory>(h)
+}
+
+pub fn PlayHistory.decode(text: str) -> Option<PlayHistory> {
+    if text.is_empty() || text.len() > PLAY_HISTORY_MAX_BYTES {
+        return .None
+    }
+    let root = try { std.json.Value.parse(text)? } catch { e => return .None }
+    if !ph_is_object(root.clone()) {
+        return .None
+    }
+    let version = ph_req_u64(root.clone(), "version")?
+    if version != PLAY_HISTORY_VERSION {
+        return .None
+    }
+    let profile = ph_req_text(root.clone(), "profile")?
+    if !ph_profile_valid(profile.clone()) {
+        return .None
+    }
+    let _paused = match ph_json_field(root.clone(), "paused") {
+        .Some(x) => ph_json_bool(x)?,
+        .None => return .None,
+    }
+    let entries = match ph_json_field(root.clone(), "entries") {
+        .Some(.List { items }) => items,
+        _ => return .None,
+    }
+    if entries.len() > PLAY_HISTORY_LIMIT {
+        return .None
+    }
+    let ids: Vec<u64> = []
+    let media_keys: Vec<str> = []
+    for i in 0..entries.len() {
+        let entry_val = entries.get(i).clone()
+        ph_parse_entry(entry_val.clone())?
+        let entry_id = ph_req_u64(entry_val.clone(), "entry_id")?
+        if ph_u64_contains(ids.clone(), entry_id) {
+            return .None
+        }
+        let media_val = match ph_json_field(entry_val, "media") {
+            .Some(m) => m,
+            .None => return .None,
+        }
+        let source = ph_req_text(media_val.clone(), "source")?
+        let kind = ph_req_text(media_val.clone(), "kind")?
+        let id = ph_req_text(media_val, "id")?
+        let key = "${source}:${kind}:${id}"
+        if ph_str_contains(media_keys.clone(), key.clone()) {
+            return .None
+        }
+        ids.push(entry_id)
+        media_keys.push(key)
+    }
+    let decoded = try { std.json.decode<PlayHistory>(text)? } catch { e => return .None }
+    if decoded.version != version || decoded.profile != profile || decoded.entries.len() != entries.len() {
+        return .None
+    }
+    .Some(decoded)
+}
+
+pub fn PlayHistory.decode_for_profile(profile: str, text: str) -> Option<PlayHistory> {
+    if !ph_profile_valid(profile.clone()) {
+        return .None
+    }
+    match PlayHistory.decode(text) {
+        .Some(h) => if h.profile == profile { .Some(h) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn encode_play_history(h: PlayHistory) -> str {
+    PlayHistory.encode(h)
+}
+
+pub fn decode_play_history(text: str) -> Option<PlayHistory> {
+    PlayHistory.decode(text)
+}
+
+pub fn decode_play_history_for_profile(profile: str, text: str) -> Option<PlayHistory> {
+    PlayHistory.decode_for_profile(profile, text)
+}
+
+pub fn catalog_item_key(item: bloodwave.media.CatalogItem) -> str {
+    bloodwave.media.media_key(item.media)
+}
+
+pub fn catalog_item_from_entry(entry: bloodwave.media.QueueEntry) -> bloodwave.media.CatalogItem {
+    bloodwave.media.CatalogItem { media: entry.media.clone(), track: entry.track.clone() }
+}
+
+pub fn home_source_label(source: str) -> str {
+    if source == "play_history" {
+        "Riwayat putar BloodWave"
+    } else if source == "youtube_music" {
+        "YouTube Music"
+    } else if source == "local_library" {
+        "Pustaka lokal"
+    } else if source == "catalog" {
+        "Katalog"
+    } else if source.is_empty() {
+        "Sumber tidak diketahui"
+    } else {
+        source.clone()
+    }
+}
+
+pub fn home_filter_label(filter: str) -> str {
+    if filter.is_empty() || filter == "semua" || filter == "Semua" {
+        "Semua"
+    } else {
+        filter.clone()
+    }
+}
+
+pub fn home_empty_actions() -> Vec<str> {
+    let actions: Vec<str> = []
+    actions.push("Cari lagu")
+    actions.push("Buka file")
+    actions
+}
+
+pub fn HomeSection.new(id: str, title: str, source: str, filter: str) -> HomeSection {
+    HomeSection {
+        id: id.clone(),
+        title: title.clone(),
+        source: source.clone(),
+        filter: filter.clone(),
+        items: [],
+        cursor: "",
+        has_more: false,
+    }
+}
+
+pub fn HomeSection.is_empty(s: HomeSection) -> bool {
+    s.items.is_empty()
+}
+
+pub fn HomeSection.len(s: HomeSection) -> u64 {
+    s.items.len()
+}
+
+pub fn HomeSection.source_text(s: HomeSection) -> str {
+    home_source_label(s.source)
+}
+
+pub fn HomeSection.filter_text(s: HomeSection) -> str {
+    home_filter_label(s.filter)
+}
+
+pub fn HomeSection.from_history(h: PlayHistory) -> HomeSection {
+    let items: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..h.entries.len() {
+        match h.entries.get_cloned(i) {
+            .Some(entry) => items.push(catalog_item_from_entry(entry)),
+            .None => {}
+        }
+    }
+    HomeSection {
+        id: "listen_again",
+        title: "Dengarkan lagi",
+        source: "play_history",
+        filter: "",
+        items: items,
+        cursor: "",
+        has_more: false,
+    }
+}
+
+pub fn HomeSection.from_history_limit(h: PlayHistory, limit: u64) -> HomeSection {
+    let cap = std.num.min(limit, PLAY_HISTORY_LIMIT)
+    let all = HomeSection.from_history(h)
+    let items: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..all.items.len() {
+        if i >= cap {
+            break
+        }
+        match all.items.get_cloned(i) {
+            .Some(item) => items.push(item),
+            .None => {}
+        }
+    }
+    HomeSection {
+        id: all.id.clone(),
+        title: all.title.clone(),
+        source: all.source.clone(),
+        filter: all.filter.clone(),
+        items: items,
+        cursor: "",
+        has_more: cap > 0 && all.items.len() > cap,
+    }
+}
+
+pub fn HomeSection.quick_picks(source: str, filter: str, items: Vec<bloodwave.media.CatalogItem>, cursor: str) -> HomeSection {
+    HomeSection {
+        id: "quick_picks",
+        title: "Pilihan cepat",
+        source: source.clone(),
+        filter: filter.clone(),
+        items: items.clone(),
+        cursor: cursor.clone(),
+        has_more: !cursor.is_empty(),
+    }
+}
+
+pub fn HomeSection.with_filter(s: HomeSection, source: str, filter: str, items: Vec<bloodwave.media.CatalogItem>, cursor: str) -> HomeSection {
+    let next = s.clone()
+    next.source = if source.is_empty() { s.source.clone() } else { source.clone() }
+    next.filter = filter.clone()
+    next.items = items.clone()
+    next.cursor = cursor.clone()
+    next.has_more = !cursor.is_empty()
+    next
+}
+
+pub fn HomeSection.item_at(s: HomeSection, index: u64) -> Option<bloodwave.media.CatalogItem> {
+    s.items.get_cloned(index)
+}
+
+pub fn HomeSection.item_for_row(s: HomeSection, index: u64, media: bloodwave.media.MediaRef) -> Option<bloodwave.media.CatalogItem> {
+    match s.items.get_cloned(index) {
+        .Some(item) => if item.media == media { .Some(item) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn HomeSection.index_of(s: HomeSection, media: bloodwave.media.MediaRef) -> Option<u64> {
+    let wanted = bloodwave.media.media_key(media)
+    for i in 0..s.items.len() {
+        match s.items.get_cloned(i) {
+            .Some(item) => if bloodwave.media.media_key(item.media) == wanted {
+                return .Some(i)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+pub fn HomeSection.find(s: HomeSection, media: bloodwave.media.MediaRef) -> Option<bloodwave.media.CatalogItem> {
+    match s.index_of(media) {
+        .Some(index) => s.items.get_cloned(index),
+        .None => .None,
+    }
+}
+
+pub fn HomeSection.remove_media(mut s: HomeSection, media: bloodwave.media.MediaRef) -> bool {
+    let wanted = bloodwave.media.media_key(media)
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    let removed = false
+    for i in 0..s.items.len() {
+        match s.items.get_cloned(i) {
+            .Some(item) => if bloodwave.media.media_key(item.media) == wanted {
+                removed = true
+            } else {
+                out.push(item)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        s.items = out
+    }
+    removed
+}
+
+pub fn HomeSection.append_page(s: HomeSection, more: Vec<bloodwave.media.CatalogItem>, next_cursor: str) -> HomeSection {
+    let next = s.clone()
+    let keys: Vec<str> = []
+    for i in 0..s.items.len() {
+        match s.items.get_cloned(i) {
+            .Some(item) => keys.push(bloodwave.media.media_key(item.media)),
+            .None => {}
+        }
+    }
+    for i in 0..more.len() {
+        match more.get_cloned(i) {
+            .Some(item) => {
+                let key = bloodwave.media.media_key(item.media.clone())
+                if !ph_str_contains(keys.clone(), key.clone()) {
+                    keys.push(key)
+                    next.items.push(item)
+                }
+            }
+            .None => {}
+        }
+    }
+    next.cursor = next_cursor.clone()
+    next.has_more = !next_cursor.is_empty()
+    next
+}
+
+pub fn home_visible_sections(sections: Vec<HomeSection>) -> Vec<HomeSection> {
+    let out: Vec<HomeSection> = []
+    for i in 0..sections.len() {
+        match sections.get_cloned(i) {
+            .Some(section) => if !section.is_empty() {
+                out.push(section)
+            },
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn home_section_count(sections: Vec<HomeSection>) -> u64 {
+    home_visible_sections(sections).len()
+}
+
+pub fn home_has_content(sections: Vec<HomeSection>) -> bool {
+    home_section_count(sections) > 0
+}
+
+pub fn home_is_new_user(sections: Vec<HomeSection>) -> bool {
+    !home_has_content(sections)
+}
+
+pub fn home_section_by_id(sections: Vec<HomeSection>, id: str) -> Option<HomeSection> {
+    for i in 0..sections.len() {
+        match sections.get_cloned(i) {
+            .Some(section) => if section.id == id {
+                return .Some(section)
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+pub fn home_replace_section(sections: Vec<HomeSection>, replacement: HomeSection) -> Vec<HomeSection> {
+    let out: Vec<HomeSection> = []
+    let found = false
+    for i in 0..sections.len() {
+        match sections.get_cloned(i) {
+            .Some(section) => if section.id == replacement.id {
+                out.push(replacement.clone())
+                found = true
+            } else {
+                out.push(section)
+            },
+            .None => {}
+        }
+    }
+    if !found {
+        out.push(replacement.clone())
+    }
+    out
+}
+
+pub fn home_apply_filter(sections: Vec<HomeSection>, section_id: str, source: str, filter: str, items: Vec<bloodwave.media.CatalogItem>, cursor: str) -> Vec<HomeSection> {
+    let out: Vec<HomeSection> = []
+    for i in 0..sections.len() {
+        match sections.get_cloned(i) {
+            .Some(section) => if section.id == section_id {
+                out.push(section.with_filter(source.clone(), filter.clone(), items.clone(), cursor.clone()))
+            } else {
+                out.push(section)
+            },
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn home_row_target_key(section: HomeSection, index: u64, media: bloodwave.media.MediaRef) -> str {
+    match section.item_for_row(index, media) {
+        .Some(item) => "${section.id}:${index}:${catalog_item_key(item)}",
+        .None => "",
+    }
+}
+
+pub fn detail_media(kind: str, id: str) -> bloodwave.media.MediaRef {
+    bloodwave.media.MediaRef { source: "youtube_music", kind: kind.clone(), id: id.clone() }
+}
+
+pub fn DetailKey.new(kind: str, media: bloodwave.media.MediaRef) -> DetailKey {
+    DetailKey { kind: kind.clone(), media: media.clone() }
+}
+
+pub fn DetailKey.from_media(media: bloodwave.media.MediaRef) -> DetailKey {
+    DetailKey { kind: media.kind.clone(), media: media.clone() }
+}
+
+pub fn DetailKey.from_ref(kind: str, source: str, id: str) -> DetailKey {
+    DetailKey {
+        kind: kind.clone(),
+        media: bloodwave.media.MediaRef { source: source.clone(), kind: kind.clone(), id: id.clone() },
+    }
+}
+
+pub fn DetailKey.artist(id: str) -> DetailKey {
+    DetailKey { kind: "artist", media: detail_media("artist", id) }
+}
+
+pub fn DetailKey.album(id: str) -> DetailKey {
+    DetailKey { kind: "album", media: detail_media("album", id) }
+}
+
+pub fn DetailKey.track(id: str) -> DetailKey {
+    DetailKey { kind: "track", media: detail_media("track", id) }
+}
+
+pub fn DetailKey.video(id: str) -> DetailKey {
+    DetailKey { kind: "video", media: detail_media("video", id) }
+}
+
+pub fn DetailKey.playlist(id: str) -> DetailKey {
+    DetailKey { kind: "playlist", media: detail_media("playlist", id) }
+}
+
+pub fn DetailKey.episode(id: str) -> DetailKey {
+    DetailKey { kind: "episode", media: detail_media("episode", id) }
+}
+
+pub fn DetailKey.from_track(track: bloodwave.track.Track) -> DetailKey {
+    if track.kind == "video" && !track.video_id.is_empty() {
+        return DetailKey.video(track.video_id)
+    }
+    let media = bloodwave.media.media_for_track(track)
+    DetailKey { kind: "track", media: media }
+}
+
+pub fn DetailKey.is_valid(k: DetailKey) -> bool {
+    !k.kind.is_empty() && k.kind.len() <= 64 && ph_media_valid(k.media)
+}
+
+pub fn DetailKey.key(k: DetailKey) -> str {
+    "${k.kind}:${bloodwave.media.media_key(k.media)}"
+}
+
+pub fn DetailKey.same(a: DetailKey, b: DetailKey) -> bool {
+    a.key() == b.key()
+}
+
+pub fn NavEntry.new(page: str, filter: str, scroll: u64) -> NavEntry {
+    NavEntry { page: page.clone(), filter: filter.clone(), scroll: scroll, detail: empty_detail() }
+}
+
+pub fn NavEntry.with_detail(page: str, filter: str, scroll: u64, detail: DetailKey) -> NavEntry {
+    NavEntry { page: page.clone(), filter: filter.clone(), scroll: scroll, detail: detail.clone() }
+}
+
+pub fn NavEntry.has_detail(e: NavEntry) -> bool {
+    e.detail.is_valid()
+}
+
+pub fn BackStack.new() -> BackStack {
+    BackStack { entries: [] }
+}
+
+pub fn BackStack.current(s: BackStack) -> Option<NavEntry> {
+    if s.entries.is_empty() {
+        return .None
+    }
+    s.entries.get_cloned(s.entries.len() - 1)
+}
+
+pub fn BackStack.push(mut s: BackStack, entry: NavEntry) -> u64 {
+    s.entries.push(entry.clone())
+    s.entries.len()
+}
+
+pub fn BackStack.back(mut s: BackStack) -> Option<NavEntry> {
+    if s.entries.len() <= 1 {
+        return s.current()
+    }
+    let out: Vec<NavEntry> = []
+    for i in 0..s.entries.len() - 1 {
+        match s.entries.get_cloned(i) {
+            .Some(existing) => out.push(existing),
+            .None => {}
+        }
+    }
+    s.entries = out
+    s.current()
+}
+
+pub fn BackStack.replace_current(mut s: BackStack, entry: NavEntry) -> bool {
+    if s.entries.is_empty() {
+        return false
+    }
+    let out: Vec<NavEntry> = []
+    for i in 0..s.entries.len() {
+        if i + 1 == s.entries.len() {
+            out.push(entry.clone())
+        } else {
+            match s.entries.get_cloned(i) {
+                .Some(existing) => out.push(existing),
+                .None => {}
+            }
+        }
+    }
+    s.entries = out
+    true
+}
+
+pub fn BackStack.len(s: BackStack) -> u64 {
+    s.entries.len()
+}
+
+pub fn album_track_precedes(a: bloodwave.track.Track, b: bloodwave.track.Track) -> bool {
+    if a.disc_no != b.disc_no {
+        return a.disc_no < b.disc_no
+    }
+    a.track_no < b.track_no
+}
+
+pub fn sort_album_tracks(tracks: Vec<bloodwave.track.Track>) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    for i in 0..tracks.len() {
+        let item = tracks[i].clone()
+        let next: Vec<bloodwave.track.Track> = []
+        let inserted = false
+        for j in 0..out.len() {
+            let existing = out[j].clone()
+            if !inserted && album_track_precedes(item.clone(), existing.clone()) {
+                next.push(item.clone())
+                inserted = true
+            }
+            next.push(existing)
+        }
+        if !inserted {
+            next.push(item)
+        }
+        out = next
+    }
+    out
+}
+
+pub fn sort_album_entries(entries: Vec<bloodwave.media.QueueEntry>) -> Vec<bloodwave.media.QueueEntry> {
+    let out: Vec<bloodwave.media.QueueEntry> = []
+    for i in 0..entries.len() {
+        let item = entries[i].clone()
+        let next: Vec<bloodwave.media.QueueEntry> = []
+        let inserted = false
+        for j in 0..out.len() {
+            let existing = out[j].clone()
+            if !inserted && album_track_precedes(item.track.clone(), existing.track.clone()) {
+                next.push(item.clone())
+                inserted = true
+            }
+            next.push(existing)
+        }
+        if !inserted {
+            next.push(item)
+        }
+        out = next
+    }
+    out
+}
+
+pub fn album_disc_track_label(track: bloodwave.track.Track) -> str {
+    if track.disc_no == 0 && track.track_no == 0 {
+        ""
+    } else if track.disc_no == 0 {
+        "Track ${track.track_no}"
+    } else if track.track_no == 0 {
+        "Disc ${track.disc_no}"
+    } else {
+        "Disc ${track.disc_no} - Track ${track.track_no}"
+    }
+}

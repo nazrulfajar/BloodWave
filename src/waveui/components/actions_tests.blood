@@ -1,0 +1,152 @@
+namespace bloodwave
+
+@derive(Copy)
+struct ActionsProbe {
+    link: u64 = 0
+    icon: u64 = 0
+    icon_play: u64 = 0
+    primary: u64 = 0
+    primary_icon: u64 = 0
+    secondary: u64 = 0
+    secondary_icon: u64 = 0
+    play_paused: u64 = 0
+    play_playing: u64 = 0
+    play_loading: u64 = 0
+    circle: u64 = 0
+    circle_on: u64 = 0
+    music_on: u64 = 0
+    music_off: u64 = 0
+    collection: u64 = 0
+    collection_plain: u64 = 0
+    artist_desktop: u64 = 0
+    artist_mobile: u64 = 0
+}
+
+fn actions_probe_total(s: ActionsProbe) -> u64 {
+    s.link + s.icon + s.icon_play + s.primary + s.primary_icon + s.secondary + s.secondary_icon
+        + s.play_paused + s.play_playing + s.play_loading + s.circle + s.circle_on
+        + s.music_on + s.music_off + s.collection + s.collection_plain
+        + s.artist_desktop + s.artist_mobile
+}
+
+fn draw_actions_fixture(_s: ActionsProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("acts", ui.Box { w: .Fixed(600.0), gap: 8.0 }) { mut v =>
+        bw_link_action(mut v, "link", "Lihat semua", 122.0, st, Msg.ToggleQueue)
+        bw_icon_button(mut v, "iconbtn", "pic", .Next, 48.0, ui.StyleId.none(), Msg.Next, "Berikutnya")
+        bw_icon_button(mut v, "iconbtn_play", "pico", .Play, 48.0, st.btn_play, Msg.PageBack, "Putar")
+        bw_button(mut v, "b_primary", "Cari", 96.0, .Primary, .None, st, Msg.Navigate(Page.SearchPage))
+        bw_button(mut v, "b_primary_icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.ToggleShuffle)
+        bw_button(mut v, "b_secondary", "Coba lagi", 130.0, .Secondary, .None, st, Msg.OpenLocal)
+        bw_button(mut v, "b_secondary_icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.Prev)
+        bw_play_button(mut v, "play_paused", 48.0, false, false, "Putar", st, Msg.PlayPause)
+        bw_play_button(mut v, "play_playing", 68.0, true, false, "Jeda", st, Msg.SeekBack)
+        bw_play_button(mut v, "play_loading", 70.0, false, true, "Hentikan pemuatan", st, Msg.SeekFwd)
+        bw_circle_button(mut v, "circle", .Queue, false, "Antrean", st, Msg.ToggleLyrics)
+        bw_circle_button(mut v, "circle_on", .Queue, true, "Tutup antrean", st, Msg.CycleRepeat)
+        bw_music_action(mut v, "music_on", "Putar", .Play, 140.0, true, st, Msg.Navigate(Page.Artist))
+        bw_music_action(mut v, "music_off", "Acak", .Shuffle, 180.0, false, st, Msg.Navigate(Page.Album))
+        bw_collection_action(mut v, "collection", "Buka antrean", .Queue, 252.0, true, st, Msg.Navigate(Page.Library))
+        bw_collection_action(mut v, "collection_plain", "Tutup", .Close, 252.0, false, st, Msg.Navigate(Page.Recent))
+        bw_artist_link(mut v, "artist_desktop", "Laut Dalam", 174.0, false, st, Msg.Navigate(Page.LocalSongs))
+        bw_artist_link(mut v, "artist_mobile", "Laut Dalam", 174.0, true, st, Msg.Navigate(Page.Settings))
+    }
+}
+
+fn actions_probe_on(mut s: ActionsProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .ToggleQueue => { s.link += 1 }
+        .Next => { s.icon += 1 }
+        .PageBack => { s.icon_play += 1 }
+        .ToggleShuffle => { s.primary_icon += 1 }
+        .OpenLocal => { s.secondary += 1 }
+        .Prev => { s.secondary_icon += 1 }
+        .PlayPause => { s.play_paused += 1 }
+        .SeekBack => { s.play_playing += 1 }
+        .SeekFwd => { s.play_loading += 1 }
+        .ToggleLyrics => { s.circle += 1 }
+        .CycleRepeat => { s.circle_on += 1 }
+        .Navigate(p) => {
+            if p == Page.SearchPage {
+                s.primary += 1
+            } else if p == Page.Artist {
+                s.music_on += 1
+            } else if p == Page.Album {
+                s.music_off += 1
+            } else if p == Page.Library {
+                s.collection += 1
+            } else if p == Page.Recent {
+                s.collection_plain += 1
+            } else if p == Page.LocalSongs {
+                s.artist_desktop += 1
+            } else if p == Page.Settings {
+                s.artist_mobile += 1
+            } else {
+                assert false
+            }
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "action components emit their messages on activate" {
+    let s = ActionsProbe {}
+    let scene = ui.Scene.open<Msg>(256, 600.0, 1200.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_actions_fixture)
+
+    let keys: Vec<str> = [
+        "link", "iconbtn", "iconbtn_play", "b_primary", "b_primary_icon",
+        "b_secondary", "b_secondary_icon", "play_paused", "play_playing",
+        "play_loading", "circle", "circle_on", "music_on", "music_off",
+        "collection", "collection_plain", "artist_desktop", "artist_mobile",
+    ]
+    for i in 0..keys.len() {
+        scene.input_with(mut s, .Activate { id: ui.key("acts").child(keys[i]) }, draw_actions_fixture, actions_probe_on)
+        assert actions_probe_total(s) == i + 1
+    }
+
+    assert s.link == 1 && s.icon == 1 && s.icon_play == 1 && s.primary == 1 && s.primary_icon == 1
+    assert s.secondary == 1 && s.secondary_icon == 1
+    assert s.play_paused == 1 && s.play_playing == 1 && s.play_loading == 1
+    assert s.circle == 1 && s.circle_on == 1
+    assert s.music_on == 1 && s.music_off == 1
+    assert s.collection == 1 && s.collection_plain == 1
+    assert s.artist_desktop == 1 && s.artist_mobile == 1
+}
+
+test "play button states and button variants build nodes" {
+    let v = ui.View.new<Msg>(256, 600.0, 1200.0)
+    let st = bw_styles(mut v)
+    let base = v.node_count()
+
+    bw_play_button(mut v, "play_paused", 48.0, false, false, "Putar", st, Msg.PlayPause)
+    let paused = v.node_count()
+    assert paused > base
+    bw_play_button(mut v, "play_playing", 68.0, true, false, "Jeda", st, Msg.PlayPause)
+    let playing = v.node_count()
+    assert playing > paused
+    bw_play_button(mut v, "play_loading", 70.0, false, true, "Hentikan pemuatan", st, Msg.PlayPause)
+    let loading = v.node_count()
+    assert loading > playing
+
+    bw_button(mut v, "primary", "Cari", 96.0, .Primary, .None, st, Msg.Search)
+    let primary = v.node_count()
+    assert primary > loading
+    bw_button(mut v, "primary_icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
+    let primary_icon = v.node_count()
+    assert primary_icon > primary
+    bw_button(mut v, "secondary", "Coba lagi", 130.0, .Secondary, .None, st, Msg.Search)
+    let secondary = v.node_count()
+    assert secondary > primary_icon
+    bw_button(mut v, "secondary_icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
+    let secondary_icon = v.node_count()
+    assert secondary_icon > secondary
+
+    bw_icon_button(mut v, "ib_none", "g1", .Prev, 48.0, ui.StyleId.none(), Msg.Prev, "Lagu sebelumnya")
+    let ib_none = v.node_count()
+    assert ib_none > secondary_icon
+    bw_icon_button(mut v, "ib_play", "g2", .Play, 48.0, st.btn_play, Msg.PlayPause, "Putar")
+    assert v.node_count() > ib_none
+}

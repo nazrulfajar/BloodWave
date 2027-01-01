@@ -1,0 +1,480 @@
+namespace bloodwave
+
+// Reusable showcase for the WaveUI component library. Every section is keyed
+// and sized to the given content width so the same tree works on 320 px
+// mobile hosts and wide desktop windows.
+
+fn bw_kit_track(title: str, artist: str, duration_ms: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track { title: title.clone(), artist: artist.clone(), duration_ms: duration_ms }
+}
+
+fn bw_kit_mobile_nav(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-nav", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.row("nav-brand", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_brand_symbol(mut v, "brand-symbol", st)
+        }
+        bw_safe_area_top(mut v, "safe-top", width, st)
+        bw_mobile_tab_bar(mut v, "tabbar", 0, width, st, Msg.Navigate(Page.Home), Msg.Navigate(Page.SearchPage), Msg.Navigate(Page.Library))
+        let tab_w = if width >= 300.0 { 92.0 } else if width > 24.0 { (width - 24.0) / 3.0 } else { 48.0 }
+        v.row("nav-tabs", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_tab_item(mut v, "tab-home", "Beranda", .HomeOff, .Home, tab_w, true, st, Msg.Navigate(Page.Home))
+            bw_tab_item(mut v, "tab-search", "Cari", .Search, .Search, tab_w, false, st, Msg.Navigate(Page.SearchPage))
+            bw_tab_item(mut v, "tab-library", "Pustaka", .Library, .Library, tab_w, false, st, Msg.Navigate(Page.Library))
+        }
+        v.row("nav-rail", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_rail_item(mut v, "rail-home", "Beranda", .HomeOff, .Home, true, st, Msg.Navigate(Page.Home))
+            bw_rail_item(mut v, "rail-library", "Pustaka", .Library, .Library, false, st, Msg.Navigate(Page.Library))
+        }
+    }
+}
+
+fn bw_kit_desktop_nav(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-nav", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.row("nav-brand", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_brand_full(mut v, "brand-full", st)
+        }
+        v.row("nav-sidebar", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_sidebar_item(mut v, "sb-home", "Beranda", .HomeOff, .Home, 220.0, true, st, Msg.Navigate(Page.Home))
+            bw_sidebar_item(mut v, "sb-search", "Cari", .Search, .Search, 220.0, false, st, Msg.Navigate(Page.SearchPage))
+        }
+        if width >= 572.0 {
+            v.row("nav-rail-queue", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_rail_item(mut v, "rail-home", "Beranda", .HomeOff, .Home, true, st, Msg.Navigate(Page.Home))
+                bw_rail_item(mut v, "rail-library", "Pustaka", .Library, .Library, false, st, Msg.Navigate(Page.Library))
+                bw_queue_session(mut v, "queue-open", 12u64, true, st, Msg.ToggleQueue)
+                bw_queue_session(mut v, "queue-closed", 5u64, false, st, Msg.ToggleQueue)
+            }
+        } else {
+            v.row("nav-rail", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_rail_item(mut v, "rail-home", "Beranda", .HomeOff, .Home, true, st, Msg.Navigate(Page.Home))
+                bw_rail_item(mut v, "rail-library", "Pustaka", .Library, .Library, false, st, Msg.Navigate(Page.Library))
+            }
+            v.row("nav-queue", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_queue_session(mut v, "queue-open", 12u64, true, st, Msg.ToggleQueue)
+                bw_queue_session(mut v, "queue-closed", 5u64, false, st, Msg.ToggleQueue)
+            }
+        }
+        v.row("nav-menu", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_collection_menu_item(mut v, "menu-artists", "Artis", .Artist, true, st, Msg.Navigate(Page.Artist))
+            bw_collection_menu_item(mut v, "menu-albums", "Album", .Album, false, st, Msg.Navigate(Page.Album))
+        }
+        let lib_desk_w = if width >= 522.0 { 522.0 } else { width }
+        bw_library_destination(mut v, "lib-desktop", "Artis", "Laut Dalam", .Artist, lib_desk_w, 64.0, true, st, Msg.Navigate(Page.Artist))
+        let lib_mobile_w = if width >= 372.0 { 372.0 } else { width }
+        bw_library_destination(mut v, "lib-mobile", "Lagu di Perangkat", "", .Device, lib_mobile_w, 72.0, false, st, Msg.Navigate(Page.LocalSongs))
+    }
+}
+
+fn bw_kit_mobile_actions(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-actions", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.row("act-buttons", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_button(mut v, "kit-btn-primary", "Putar", 112.0, .Primary, .None, st, Msg.PlayPause)
+            bw_button(mut v, "kit-btn-secondary", "Coba lagi", 130.0, .Secondary, .None, st, Msg.OpenLocal)
+        }
+        if width >= 320.0 {
+            v.row("act-buttons-icon", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
+                bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
+            }
+        } else {
+            bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
+            bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
+        }
+        v.row("act-play", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_play_button(mut v, "kit-play-70", 70.0, true, false, "Jeda", st, Msg.PlayPause)
+            bw_play_button(mut v, "kit-play-48", 48.0, false, false, "Putar", st, Msg.PlayPause)
+            bw_circle_button(mut v, "kit-circle", .Queue, false, "Antrean", st, Msg.ToggleQueue)
+            bw_circle_button(mut v, "kit-circle-on", .Queue, true, "Tutup antrean", st, Msg.ToggleQueue)
+        }
+        v.row("act-icons", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_icon_button(mut v, "kit-icon-next", "pic", .Next, 48.0, ui.StyleId.none(), Msg.Next, "Lagu berikutnya")
+            bw_icon_button(mut v, "kit-icon-play", "pico", .Play, 48.0, st.btn_play, Msg.PlayPause, "Putar")
+            bw_icon_button(mut v, "kit-icon-queue", "qico", .Queue, 48.0, ui.StyleId.none(), Msg.ToggleQueue, "Antrean")
+        }
+    }
+}
+
+fn bw_kit_desktop_actions(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-actions", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.row("act-buttons", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_button(mut v, "kit-btn-primary", "Putar", 112.0, .Primary, .None, st, Msg.PlayPause)
+            bw_button(mut v, "kit-btn-secondary", "Coba lagi", 130.0, .Secondary, .None, st, Msg.OpenLocal)
+        }
+        v.row("act-buttons-icon", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_button(mut v, "kit-btn-primary-icon", "Buka file", 148.0, .Primary, .Some(.File), st, Msg.OpenLocal)
+            bw_button(mut v, "kit-btn-secondary-icon", "Acak", 148.0, .Secondary, .Some(.Shuffle), st, Msg.ToggleShuffle)
+        }
+        v.row("act-play", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_play_button(mut v, "kit-play-70", 70.0, true, false, "Jeda", st, Msg.PlayPause)
+            bw_play_button(mut v, "kit-play-48", 48.0, false, false, "Putar", st, Msg.PlayPause)
+            bw_circle_button(mut v, "kit-circle", .Queue, false, "Antrean", st, Msg.ToggleQueue)
+            bw_circle_button(mut v, "kit-circle-on", .Queue, true, "Tutup antrean", st, Msg.ToggleQueue)
+            bw_icon_button(mut v, "kit-icon-next", "pic", .Next, 48.0, ui.StyleId.none(), Msg.Next, "Lagu berikutnya")
+            bw_icon_button(mut v, "kit-icon-play", "pico", .Play, 48.0, st.btn_play, Msg.PlayPause, "Putar")
+            bw_icon_button(mut v, "kit-icon-queue", "qico", .Queue, 48.0, ui.StyleId.none(), Msg.ToggleQueue, "Antrean")
+        }
+        if width >= 494.0 {
+            v.row("act-links", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_link_action(mut v, "kit-link", "Lihat semua", 122.0, st, Msg.Navigate(Page.SearchPage))
+                bw_artist_link(mut v, "kit-artist-desktop", "Laut Dalam", 174.0, false, st, Msg.Navigate(Page.Artist))
+                bw_artist_link(mut v, "kit-artist-mobile", "Laut Dalam", 174.0, true, st, Msg.Navigate(Page.Artist))
+            }
+        } else {
+            v.row("act-links", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_link_action(mut v, "kit-link", "Lihat semua", 122.0, st, Msg.Navigate(Page.SearchPage))
+                bw_artist_link(mut v, "kit-artist-desktop", "Laut Dalam", 174.0, false, st, Msg.Navigate(Page.Artist))
+            }
+            v.row("act-links-mobile", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_artist_link(mut v, "kit-artist-mobile", "Laut Dalam", 174.0, true, st, Msg.Navigate(Page.Artist))
+            }
+        }
+        v.row("act-music", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_music_action(mut v, "kit-music-primary", "Putar", .Play, 140.0, true, st, Msg.PlayPause)
+            bw_music_action(mut v, "kit-music-secondary", "Acak", .Shuffle, 180.0, false, st, Msg.ToggleShuffle)
+        }
+        if width >= 516.0 {
+            v.row("act-collection", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+                bw_collection_action(mut v, "kit-collection-divided", "Buka antrean", .Queue, 252.0, true, st, Msg.ToggleQueue)
+                bw_collection_action(mut v, "kit-collection-plain", "Tutup", .Close, 252.0, false, st, Msg.ToggleQueue)
+            }
+        } else {
+            bw_collection_action(mut v, "kit-collection-divided", "Buka antrean", .Queue, 252.0, true, st, Msg.ToggleQueue)
+            bw_collection_action(mut v, "kit-collection-plain", "Tutup", .Close, 252.0, false, st, Msg.ToggleQueue)
+        }
+    }
+}
+
+fn bw_kit_mobile_inputs(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-inputs", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.col("mobile-search", ui.Box { w: .Fixed(width) }) { mut v =>
+            bw_search_field(mut v, st, "kit-search-mobile", "indie indonesia", false, "Cari lagu, artis, atau album")
+        }
+        v.row("mobile-tabs", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_search_tab(mut v, "kit-stab-all", "Semua", 65.0, false, true, st, Msg.SearchTabPicked("Semua"))
+            bw_search_tab(mut v, "kit-stab-songs", "Lagu", 52.0, false, false, st, Msg.SearchTabPicked("Lagu"))
+            bw_search_tab(mut v, "kit-stab-albums", "Album", 62.0, false, false, st, Msg.SearchTabPicked("Album"))
+        }
+        v.row("mobile-chips-a", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_filter_chip(mut v, "kit-chip-selected", "Semua", 86.0, true, .None, st, Msg.MoodPicked("Semua"))
+            bw_filter_chip(mut v, "kit-chip-unselected", "Jazz malam", 136.0, false, .None, st, Msg.MoodPicked("Jazz malam"))
+        }
+        v.row("mobile-chips-b", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_filter_chip(mut v, "kit-chip-selected-icon", "Indie lokal", 132.0, true, .Some(.Mic), st, Msg.MoodPicked("Indie lokal"))
+            bw_filter_chip(mut v, "kit-chip-unselected-icon", "Fokus", 106.0, false, .Some(.Headphones), st, Msg.MoodPicked("Fokus"))
+        }
+        v.row("mobile-switches", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_switch(mut v, "kit-switch-on", true, st, Msg.SwitchSetting(0), "Putar otomatis")
+            bw_switch(mut v, "kit-switch-off", false, st, Msg.SwitchSetting(1), "Samakan volume")
+        }
+        v.col("mobile-prefs", ui.Box { w: .Fixed(width), gap: 4.0 }) { mut v =>
+            bw_switch_row(mut v, st, "kit-switch-row-on", "Transisi lagu", true, Msg.SwitchSetting(2))
+            bw_switch_row(mut v, st, "kit-switch-row-off", "Bit perfect", false, Msg.SwitchSetting(3))
+            bw_preference_row(mut v, "kit-pref-detail", "Kualitas audio", .Headphones, width, "Tinggi", false, false, st, Msg.SwitchSetting(4))
+            bw_preference_row(mut v, "kit-pref-switch", "Lirik besar", .Text, width, "", true, true, st, Msg.SwitchSetting(5))
+        }
+    }
+}
+
+fn bw_kit_desktop_inputs(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-inputs", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        let search_w = if width >= 522.0 { 522.0 } else { width }
+        v.col("desk-search", ui.Box { w: .Fixed(search_w) }) { mut v =>
+            bw_search_field(mut v, st, "kit-search", "indie indonesia", false, "Cari lagu, artis, atau album")
+        }
+        v.row("desk-tabs", ui.Box { w: .Fixed(width), gap: 0.0, align: .Center }) { mut v =>
+            bw_search_tab(mut v, "kit-stab-all", "Semua", 85.0, true, true, st, Msg.SearchTabPicked("Semua"))
+            bw_search_tab(mut v, "kit-stab-songs", "Lagu", 76.0, true, false, st, Msg.SearchTabPicked("Lagu"))
+            bw_search_tab(mut v, "kit-stab-albums", "Album", 90.0, true, false, st, Msg.SearchTabPicked("Album"))
+            bw_search_tab(mut v, "kit-stab-playlist", "Playlist", 96.0, true, false, st, Msg.SearchTabPicked("Playlist"))
+        }
+        v.row("desk-chips-a", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_filter_chip(mut v, "kit-chip-selected", "Semua", 86.0, true, .None, st, Msg.MoodPicked("Semua"))
+            bw_filter_chip(mut v, "kit-chip-unselected", "Jazz malam", 136.0, false, .None, st, Msg.MoodPicked("Jazz malam"))
+        }
+        v.row("desk-chips-b", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_filter_chip(mut v, "kit-chip-selected-icon", "Indie lokal", 132.0, true, .Some(.Mic), st, Msg.MoodPicked("Indie lokal"))
+            bw_filter_chip(mut v, "kit-chip-unselected-icon", "Fokus", 106.0, false, .Some(.Headphones), st, Msg.MoodPicked("Fokus"))
+        }
+        v.row("desk-switches", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_switch(mut v, "kit-switch-on", true, st, Msg.SwitchSetting(0), "Putar otomatis")
+            bw_switch(mut v, "kit-switch-off", false, st, Msg.SwitchSetting(1), "Samakan volume")
+        }
+        let pref_w = if width >= 522.0 { 522.0 } else { width }
+        v.col("desk-prefs", ui.Box { w: .Fixed(pref_w), gap: 4.0 }) { mut v =>
+            bw_switch_row(mut v, st, "kit-switch-row-on", "Transisi lagu", true, Msg.SwitchSetting(2))
+            bw_switch_row(mut v, st, "kit-switch-row-off", "Bit perfect", false, Msg.SwitchSetting(3))
+            bw_preference_row(mut v, "kit-pref-detail", "Kualitas audio", .Headphones, pref_w, "Tinggi", false, false, st, Msg.SwitchSetting(4))
+            bw_preference_row(mut v, "kit-pref-switch", "Lirik besar", .Text, pref_w, "", true, true, st, Msg.SwitchSetting(5))
+        }
+    }
+}
+
+fn bw_kit_mobile_rows(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-rows", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        let card_track = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+        let card_row = RowTarget { list_id: 1u64, revision: 1u64, entry_id: 301u64, index: 0u64 }
+        bw_track_card(mut v, st, card_row, card_track, "Laut Dalam", 136.0, true)
+        v.col("quick-wrap", ui.Box { w: .Fixed(width), gap: 4.0 }) { mut v =>
+            let t = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+            bw_quick_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 303u64, index: 0u64 }, t, true)
+            let t2 = bw_kit_track("Senja Akustik", "Laut Dalam", 198000u64)
+            bw_quick_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 304u64, index: 1u64 }, t2, false)
+        }
+        v.col("track-wrap", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
+            let t = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+            bw_track_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 305u64, index: 0u64 }, t, false, true)
+        }
+        let row1 = RowTarget { list_id: 1u64, revision: 1u64, entry_id: 306u64, index: 0u64 }
+        bw_music_list_row(mut v, st, 306u64, BwListRowKind.Song, 0u64, "Gelombang Tenang", "Laut Dalam", "3:42", width, 68.0, true, true, Msg.TrackPicked(row1), Msg.TrackMenu(row1))
+        let row2 = RowTarget { list_id: 1u64, revision: 1u64, entry_id: 307u64, index: 1u64 }
+        bw_music_list_row(mut v, st, 307u64, BwListRowKind.Album, 1u64, "Senja Akustik", "Laut Dalam", "48:12", width, 68.0, false, true, Msg.TrackPicked(row2), Msg.TrackMenu(row2))
+        v.col("queue-wrap", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
+            let t = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+            bw_queue_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 308u64, index: 0u64 }, t)
+        }
+    }
+}
+
+fn bw_kit_desktop_rows(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-rows", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.row("desk-cards", ui.Box { w: .Fixed(width), gap: 12.0, align: .Start }) { mut v =>
+            let t1 = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+            bw_track_card(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 301u64, index: 0u64 }, t1, "Laut Dalam", 208.0, true)
+            let t2 = bw_kit_track("Senja Akustik", "Laut Dalam", 198000u64)
+            bw_track_card(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 302u64, index: 1u64 }, t2, "Laut Dalam", 208.0, false)
+        }
+        let quick_w = if width >= 352.0 { 352.0 } else { width }
+        v.col("quick-wrap", ui.Box { w: .Fixed(quick_w), gap: 4.0 }) { mut v =>
+            let t = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+            bw_quick_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 303u64, index: 0u64 }, t, true)
+            let t2 = bw_kit_track("Senja Akustik", "Laut Dalam", 198000u64)
+            bw_quick_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 304u64, index: 1u64 }, t2, false)
+        }
+        let track_w = if width >= 648.0 { 648.0 } else { width }
+        v.col("track-wrap", ui.Box { w: .Fixed(track_w), gap: 0.0 }) { mut v =>
+            let t = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+            bw_track_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 305u64, index: 0u64 }, t, true, true)
+        }
+        let song_w = if width >= 610.0 { 610.0 } else { width }
+        let song_row = RowTarget { list_id: 1u64, revision: 1u64, entry_id: 306u64, index: 0u64 }
+        bw_music_list_row(mut v, st, 306u64, BwListRowKind.Song, 0u64, "Gelombang Tenang", "Laut Dalam", "3:42", song_w, 68.0, true, true, Msg.TrackPicked(song_row), Msg.TrackMenu(song_row))
+        let album_w = if width >= 676.0 { 676.0 } else { width }
+        let album_row = RowTarget { list_id: 1u64, revision: 1u64, entry_id: 307u64, index: 1u64 }
+        bw_music_list_row(mut v, st, 307u64, BwListRowKind.Album, 1u64, "Senja Akustik", "Laut Dalam", "48:12", album_w, 98.0, true, true, Msg.TrackPicked(album_row), Msg.TrackMenu(album_row))
+        let queue_w = if width >= 352.0 { 352.0 } else { width }
+        v.col("queue-wrap", ui.Box { w: .Fixed(queue_w), gap: 0.0 }) { mut v =>
+            let t = bw_kit_track("Gelombang Tenang", "Laut Dalam", 222000u64)
+            bw_queue_row(mut v, st, RowTarget { list_id: 1u64, revision: 1u64, entry_id: 308u64, index: 0u64 }, t)
+        }
+    }
+}
+
+fn bw_kit_mobile_search(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-search", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.row("media", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_profile_media(mut v, st, "media-cover", .Cover, 72.0, "Indie Indonesia")
+            bw_profile_media(mut v, st, "media-artist", .Artist, 72.0, "Laut Dalam")
+        }
+        bw_top_result_row(mut v, st, "kit-top-result", "Indie Indonesia", "Playlist · 48 lagu", width, true, true, Msg.Navigate(Page.Playlist))
+        bw_result_identity(mut v, st, "kit-result-identity", "Laut Dalam", "Artis · 120rb pendengar", 252.0, false)
+        let acc_w = if width >= 372.0 { 372.0 } else { width }
+        bw_account_result_row(mut v, st, "kit-account-result", "Laut Dalam", "@lautdalam", "120rb pendengar", acc_w, false, Msg.Navigate(Page.Artist))
+    }
+}
+
+fn bw_kit_desktop_search(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-search", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        bw_top_result_row(mut v, st, "kit-top-result", "Indie Indonesia", "Playlist · 48 lagu", 416.0, true, true, Msg.Navigate(Page.Playlist))
+        bw_result_identity(mut v, st, "kit-result-identity", "Laut Dalam", "Artis · 120rb pendengar", 252.0, true)
+        let acc_w = if width >= 1128.0 { 1128.0 } else { width }
+        let acc_large = acc_w >= 768.0
+        bw_account_result_row(mut v, st, "kit-account-result", "Laut Dalam", "@lautdalam", "120rb pendengar", acc_w, acc_large, Msg.Navigate(Page.Artist))
+    }
+}
+
+fn bw_kit_player_parts(mut v: ui.View<Msg>, st: DesignStyles, width: f32, compact_identity: bool) {
+    let identity_w = if compact_identity { 226.0 } else { 310.0 }
+    bw_now_playing_identity(mut v, st, if compact_identity { "kit-now-compact" } else { "kit-now-wide" }, "Gelombang Tenang", "Laut Dalam", identity_w, compact_identity)
+    v.row("statuses", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+        bw_play_status(mut v, st, "kit-status-playing", true)
+        bw_play_status(mut v, st, "kit-status-paused", false)
+    }
+    if width >= 304.0 {
+        v.row("queues", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_queue_toggle(mut v, st, "kit-queue-open", true, Msg.ToggleQueue)
+            bw_queue_toggle(mut v, st, "kit-queue-closed", false, Msg.ToggleQueue)
+        }
+    } else {
+        v.col("queues", ui.Box { w: .Fixed(width), gap: 4.0 }) { mut v =>
+            bw_queue_toggle(mut v, st, "kit-queue-open", true, Msg.ToggleQueue)
+            bw_queue_toggle(mut v, st, "kit-queue-closed", false, Msg.ToggleQueue)
+        }
+    }
+    v.row("lyrics", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+        bw_lyrics_chip(mut v, st, "kit-lyrics-on", true, Msg.ToggleLyrics)
+        bw_lyrics_chip(mut v, st, "kit-lyrics-off", false, Msg.ToggleLyrics)
+    }
+    v.row("music-nav", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+        bw_music_nav_button(mut v, st, "kit-mnav-prev", "g-prev", .Prev, "Sebelumnya", Msg.Prev)
+        bw_music_nav_button(mut v, st, "kit-mnav-next", "g-next", .Next, "Berikutnya", Msg.Next)
+    }
+}
+
+fn bw_kit_mobile_player(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-player", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        bw_kit_player_parts(mut v, st, width, true)
+        bw_player_controls(mut v, st, BwTransport { playing: true, repeat: .One }, if width > 340.0 { 340.0 } else { width }, true)
+        let mini_w = if width >= 296.0 { 296.0 } else { width }
+        bw_mini_player(mut v, st, "kit-mini-296", mini_w, "Gelombang Tenang", "Laut Dalam", 0.35, true, Msg.Navigate(Page.Lyrics), Msg.Prev, Msg.PlayPause, Msg.Next)
+        if width >= 380.0 {
+            bw_mini_player(mut v, st, "kit-mini-380", 380.0, "Senja Akustik", "Laut Dalam", 0.62, false, Msg.Navigate(Page.Lyrics), Msg.Prev, Msg.PlayPause, Msg.Next)
+        }
+    }
+}
+
+fn bw_kit_desktop_player(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-player", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        bw_kit_player_parts(mut v, st, width, false)
+        bw_mini_player(mut v, st, "kit-mini-380", 380.0, "Gelombang Tenang", "Laut Dalam", 0.42, true, Msg.Navigate(Page.Lyrics), Msg.Prev, Msg.PlayPause, Msg.Next)
+        bw_player_controls(mut v, st, BwTransport { playing: true, shuffle: true }, 272.0, false)
+        bw_seek_bar(mut v, width, 0.31, 222000)
+        bw_volume(mut v, 160.0, 80, false)
+    }
+}
+
+fn bw_kit_mobile_mood(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-mood", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        let moods: Vec<BwMood> = [BwMood.Sunset, BwMood.Focus, BwMood.Jazz, BwMood.Indie]
+        let tile_w = if width >= 271.5 { 271.5 } else { width }
+        for i in 0..moods.len() {
+            let m = moods[i]
+            let label = bw_mood_label(m).clone()
+            bw_mood_tile(mut v, st, "kit-mood-tile-${i}", m, tile_w, true, Msg.MoodPicked(label))
+        }
+        let row_w = if width >= 288.0 { 288.0 } else { width }
+        for i in 0..moods.len() {
+            let m = moods[i]
+            let label = bw_mood_label(m).clone()
+            bw_mood_list_row(mut v, st, "kit-mood-row-${i}", m, row_w, 52.0, Msg.MoodPicked(label))
+        }
+    }
+}
+
+fn bw_kit_desktop_mood(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-mood", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        let moods: Vec<BwMood> = [BwMood.Sunset, BwMood.Focus, BwMood.Jazz, BwMood.Indie]
+        let tile_w: f32 = if width >= 1304.0 { 317.0 } else if width >= 646.0 { 317.0 } else { if width >= 381.0 { 381.0 } else { width } }
+        let per_row: u64 = if width >= 1304.0 { 4u64 } else if width >= 646.0 { 2u64 } else { 1u64 }
+        v.col("mood-standards", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+            let start = 0u64
+            while start < moods.len() {
+                let stop = std.num.min(start + per_row, moods.len())
+                v.row_ix(start, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    for j in start..stop {
+                        let m = moods[j]
+                        let label = bw_mood_label(m).clone()
+                        bw_mood_tile(mut v, st, "kit-mood-tile-${j}", m, tile_w, false, Msg.MoodPicked(label))
+                    }
+                }
+                start = stop
+            }
+        }
+        v.col("mood-list-rows", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+            let widths: Vec<f32> = [372.0, 372.0, 372.0, 372.0]
+            let start = 0u64
+            while start < moods.len() {
+                let stop = bloodwave.layout.row_end(widths, start, width, 12.0)
+                v.row_ix(start, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    for j in start..stop {
+                        let m = moods[j]
+                        let label = bw_mood_label(m).clone()
+                        bw_mood_list_row(mut v, st, "kit-mood-row-${j}", m, 372.0, 55.0, Msg.MoodPicked(label))
+                    }
+                }
+                start = stop
+            }
+        }
+    }
+}
+
+fn bw_kit_swatches(mut v: ui.View<Msg>, st: DesignStyles, width: f32, count: u64) {
+    let names: Vec<str> = ["Merah", "Merah ikon", "Aksen", "Kanvas", "Permukaan", "Kontrol", "Teks"]
+    let values: Vec<str> = ["#DC1F3A", "#FF2436", "#FF7184", "#0E0E0E", "#222124", "#302D31", "#FAF8F8"]
+    let colors: Vec<ui.Color> = [bw_red(), bw_icon_red(), bw_accent(), bw_canvas(), bw_surface(), bw_control(), bw_text()]
+    let widths: Vec<f32> = [166.0, 166.0, 166.0, 166.0, 166.0, 166.0, 166.0]
+    let start = 0u64
+    while start < count {
+        let stop = bloodwave.layout.row_end(widths, start, width, 12.0)
+        let bound = if stop > count { count } else { stop }
+        v.row_ix(start, ui.Box { gap: 12.0, align: .Start }) { mut v =>
+            for j in start..bound {
+                bw_swatch(mut v, st, "kit-swatch-${j}", names[j].clone(), values[j].clone(), colors[j])
+            }
+        }
+        start = if bound > start { bound } else { start + 1u64 }
+    }
+}
+
+fn bw_kit_mobile_decor(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-decor", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.row("decor-indicators", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_active_cover_indicator(mut v, st, "kit-active-playing", true)
+            bw_active_cover_indicator(mut v, st, "kit-active-paused", false)
+            bw_liked_cover(mut v, st, "kit-liked", 146.0)
+        }
+        let recap_w = if width >= 372.0 { 372.0 } else { width }
+        let recap_h = if width >= 372.0 { 155.0 } else { 155.0 * recap_w / 372.0 }
+        bw_recap_cover(mut v, st, "kit-recap-cover", recap_w, recap_h)
+        let ill_w = if width >= 412.0 { 412.0 } else { width }
+        bw_recap_illustration(mut v, st, "kit-recap-ill", ill_w)
+        bw_kit_swatches(mut v, st, width, 2u64)
+        bw_message_state(mut v, st, "kit-message-state", "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.", "Coba lagi", true, width, Msg.Search)
+    }
+}
+
+fn bw_kit_desktop_decor(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("sec-decor", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        let wave_w = if width >= 579.0 { 579.0 } else { width }
+        let wave_h = 130.0 * wave_w / 579.0
+        bw_sound_wave(mut v, st, "kit-sound-wave", wave_w, wave_h)
+        v.row("decor-indicators", ui.Box { w: .Fixed(width), gap: 12.0, align: .Center }) { mut v =>
+            bw_active_cover_indicator(mut v, st, "kit-active-playing", true)
+            bw_active_cover_indicator(mut v, st, "kit-active-paused", false)
+            bw_liked_cover(mut v, st, "kit-liked", 146.0)
+        }
+        let recap_w = if width >= 582.0 { 582.0 } else { width }
+        let recap_h = if width >= 582.0 { 256.0 } else { 256.0 * recap_w / 582.0 }
+        bw_recap_cover(mut v, st, "kit-recap-cover", recap_w, recap_h)
+        let ill_w = if width >= 572.0 { 572.0 } else { width }
+        bw_recap_illustration(mut v, st, "kit-recap-ill", ill_w)
+        v.col("decor-swatches", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+            bw_kit_swatches(mut v, st, width, 7u64)
+        }
+        let msg_w = if width >= 420.0 { 420.0 } else { width }
+        bw_message_state(mut v, st, "kit-message-state", "Belum ada lagu", "Cari lagu atau buka file untuk mulai mendengarkan.", "Coba lagi", true, msg_w, Msg.Search)
+    }
+}
+
+fn bw_kit_showcase(mut v: ui.View<Msg>, st: DesignStyles, width: f32) {
+    v.col("kit", ui.Box { w: .Fixed(width), gap: 24.0 }) { mut v =>
+        if width < 480.0 {
+            bw_kit_mobile_nav(mut v, st, width)
+            bw_kit_mobile_actions(mut v, st, width)
+            bw_kit_mobile_inputs(mut v, st, width)
+            bw_kit_mobile_rows(mut v, st, width)
+            bw_kit_mobile_search(mut v, st, width)
+            bw_kit_mobile_player(mut v, st, width)
+            bw_kit_mobile_mood(mut v, st, width)
+            bw_kit_mobile_decor(mut v, st, width)
+        } else {
+            bw_kit_desktop_nav(mut v, st, width)
+            bw_kit_desktop_actions(mut v, st, width)
+            bw_kit_desktop_inputs(mut v, st, width)
+            bw_kit_desktop_rows(mut v, st, width)
+            bw_kit_desktop_search(mut v, st, width)
+            bw_kit_desktop_player(mut v, st, width)
+            bw_kit_desktop_mood(mut v, st, width)
+            bw_kit_desktop_decor(mut v, st, width)
+        }
+    }
+}

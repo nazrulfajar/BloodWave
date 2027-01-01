@@ -1,0 +1,47 @@
+namespace bloodwave
+
+test "square thumbnail decode crops and resizes to the cache size" {
+    let pixels: Vec<u8> = []
+    for y in 0..4u32 {
+        for x in 0..4u32 {
+            pixels.push(if x < 2u32 { 200u8 } else { 40u8 })
+            pixels.push(if y < 2u32 { 120u8 } else { 20u8 })
+            pixels.push(80u8)
+            pixels.push(255u8)
+        }
+    }
+    let source = image.Image { w: 4u32, h: 4u32, pixels: pixels }
+    let encoded = image.png_encode(source)?
+    let thumb = match art_square_thumb(encoded) {
+        .Some(out) => out,
+        .None => [],
+    }
+    assert thumb.len() == (ART_THUMB_PX.to_u64() * ART_THUMB_PX.to_u64() * 4u64)
+    assert !thumb.is_empty()
+    assert art_square_thumb([1u8, 2u8, 3u8]).is_none()
+}
+
+test "artwork lookups and cache eviction stay bounded" {
+    let s = initial_state()
+    let img = ui.ImageId.external(ui.ExternalSlot { raw: 7u32 })
+    assert art_request(mut s, "vid001")
+    assert artwork_id(s, "vid001").is_none()
+    assert art_mark_ready(mut s, "vid001", img)
+    assert artwork_id(s, "vid001") == img
+    assert artwork_id(s, "bad/id").is_none()
+    assert !art_request(mut s, "bad/id")
+    for i in 0..ART_MAX_ENTRIES + 4u64 {
+        let _ = art_request(mut s, "id${i}")
+    }
+    assert s.art_entries.len() <= ART_MAX_ENTRIES
+    let _ = art_request(mut s, "fresh-one")
+    assert s.art_entries.len() <= ART_MAX_ENTRIES
+    assert artwork_index(s, "fresh-one") != std.u64.MAX
+}
+
+test "artwork download rejects hosts outside the thumbnail CDN" {
+    provide { http.Client.Stub(.empty()) } {
+        let result = art_download("https://example.com/vi/abc/mqdefault.jpg")
+        assert result.is_none()
+    }
+}

@@ -4,10 +4,10 @@ namespace bloodwave.mobile
 // UTF-8; a zero result indicates failure. No borrowed pointers escape a call.
 fn request(player: bool, value: str) -> str {
     let endpoint = if player { bloodwave.stream.PLAYER_URL } else { bloodwave.ytmusic.SEARCH_URL }
-    let agent = if player { bloodwave.stream.UA } else { bloodwave.ytmusic.SEARCH_UA }
-    let client = if player { "101" } else { "21" }
-    let version = if player { "1.02" } else { "9.50.51" }
-    let body = if player { bloodwave.stream.player_body(value) } else { bloodwave.ytmusic.search_body(value) }
+    let agent = if player { bloodwave.stream.IOS_UA } else { bloodwave.ytmusic.SEARCH_UA }
+    let client = if player { "5" } else { "21" }
+    let version = if player { "20.10.4" } else { "9.50.51" }
+    let body = if player { bloodwave.stream.ios_player_body(value) } else { bloodwave.ytmusic.search_body(value) }
     "{\"url\":\"${endpoint}\",\"agent\":\"${agent}\",\"client\":\"${client}\",\"version\":\"${version}\",\"body\":${body}}"
 }
 
@@ -44,4 +44,435 @@ pub fn bw_mobile(op: u64, input: [u8], mut output: [u8]) -> u64 {
 @export("bw_next")
 pub fn bw_next(index: u64, count: u64, repeat_all: bool) -> u64 {
     bloodwave.queue.next_index(index, count, repeat_all)
+}
+
+
+pub const API_MAX_BYTES: u64 = 8388608
+
+struct ApiDecision {
+    action: str,
+    entry_id: u64,
+    wrap: bool,
+}
+
+fn api_as_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+fn api_as_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Number { value } => try { .Some(std.num.parse_u64(value.text)?) } catch { e => .None },
+        _ => .None,
+    }
+}
+
+fn api_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == key {
+                    break .Some(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn api_object_len(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Object { keys, values } => .Some(std.num.min(keys.len(), values.len())),
+        _ => .None,
+    }
+}
+
+fn api_req_u64(payload: std.json.Value, key: str) -> Option<u64> {
+    match api_field(payload, key) {
+        .Some(v) => api_as_u64(v),
+        .None => .None,
+    }
+}
+
+fn api_ids(v: std.json.Value) -> Option<Vec<u64>> {
+    match v {
+        .List { items } => {
+            let out: Vec<u64> = []
+            for i in 0..items.len() {
+                match api_as_u64(items.get(i).clone()) {
+                    .Some(n) => out.push(n),
+                    .None => return .None,
+                }
+            }
+            .Some(out)
+        }
+        _ => .None,
+    }
+}
+
+fn api_req_ids(payload: std.json.Value) -> Option<Vec<u64>> {
+    match api_field(payload, "ids") {
+        .Some(v) => api_ids(v),
+        .None => .None,
+    }
+}
+
+fn api_repeat(v: std.json.Value) -> Option<str> {
+    match api_as_text(v) {
+        .Some(s) => {
+            if s == "off" || s == "all" || s == "one" {
+                .Some(s)
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+fn api_req_repeat(payload: std.json.Value, key: str) -> Option<str> {
+    match api_field(payload, key) {
+        .Some(v) => api_repeat(v),
+        .None => .None,
+    }
+}
+
+fn api_index_of(ids: Vec<u64>, wanted: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= ids.len() {
+            break .None
+        } else {
+            match ids.get_cloned(i) {
+                .Some(id) => {
+                    if id == wanted {
+                        break .Some(i)
+                    } else {
+                        continue(i + 1)
+                    }
+                }
+                .None => break .None,
+            }
+        }
+    }
+}
+
+fn api_id_at(ids: Vec<u64>, index: u64) -> u64 {
+    match ids.get_cloned(index) {
+        .Some(id) => id,
+        .None => 0,
+    }
+}
+
+fn api_stop() -> ApiDecision {
+    ApiDecision { action: "stop", entry_id: 0, wrap: false }
+}
+
+fn api_play(entry_id: u64, wrap: bool) -> ApiDecision {
+    ApiDecision { action: "play", entry_id: entry_id, wrap: wrap }
+}
+
+fn api_replay(entry_id: u64) -> ApiDecision {
+    ApiDecision { action: "replay", entry_id: entry_id, wrap: false }
+}
+
+fn api_decision_json(decision: ApiDecision) -> str {
+    let action = std.json.encode<str>(decision.action)
+    let wrap = if decision.wrap { "true" } else { "false" }
+    "{\"action\":${action},\"entry_id\":${decision.entry_id},\"wrap\":${wrap}}"
+}
+
+fn api_next_decision(ids: Vec<u64>, current: u64, repeat: str, natural: bool) -> ApiDecision {
+    if ids.is_empty() {
+        return api_stop()
+    }
+    let pos = match api_index_of(ids.clone(), current) {
+        .Some(p) => p,
+        .None => return api_stop(),
+    }
+    if natural && repeat == "one" {
+        return api_replay(current)
+    }
+    let n = ids.len()
+    if n == 1 {
+        if repeat == "all" {
+            return api_play(api_id_at(ids, 0), true)
+        }
+        return api_stop()
+    }
+    if pos + 1 < n {
+        return api_play(api_id_at(ids, pos + 1), false)
+    }
+    if repeat == "all" {
+        return api_play(api_id_at(ids, 0), true)
+    }
+    api_stop()
+}
+
+fn api_previous_decision(ids: Vec<u64>, current: u64, position_ms: u64, repeat: str) -> ApiDecision {
+    if ids.is_empty() {
+        return api_stop()
+    }
+    let pos = match api_index_of(ids.clone(), current) {
+        .Some(p) => p,
+        .None => return api_stop(),
+    }
+    if position_ms > 3000 {
+        return api_replay(current)
+    }
+    if pos > 0 {
+        return api_play(api_id_at(ids, pos - 1), false)
+    }
+    if pos == 0 && repeat == "all" && ids.len() > 1 {
+        return api_play(api_id_at(ids, ids.len() - 1), true)
+    }
+    api_replay(current)
+}
+
+fn api_format_duration(payload: std.json.Value) -> Option<str> {
+    let ms = api_req_u64(payload, "ms")?
+    return .Some(std.json.encode<str>(bloodwave.track.fmt_duration_ms(ms)))
+}
+
+fn api_catalog_parse(payload: std.json.Value) -> Option<str> {
+    match api_object_len(payload.clone()) {
+        .Some(_) => {
+            let tracks = bloodwave.ytmusic.parse_search(payload)
+            let page = bloodwave.media.catalog_page(tracks, "youtube_music")
+            return .Some(std.json.encode<bloodwave.media.CatalogPage>(page))
+        }
+        .None => .None,
+    }
+}
+
+fn api_queue_shuffle(payload: std.json.Value) -> Option<str> {
+    let ids = api_req_ids(payload.clone())?
+    let current = api_req_u64(payload.clone(), "current")?
+    let seed = api_req_u64(payload, "seed")?
+    let (order, next_seed) = bloodwave.queue.shuffle_order(ids, current, seed)
+    let encoded = std.json.encode<Vec<u64>>(order)
+    return .Some("{\"order\":${encoded},\"seed\":${next_seed}}")
+}
+
+fn api_queue_next(payload: std.json.Value) -> Option<str> {
+    let ids = api_req_ids(payload.clone())?
+    let current = api_req_u64(payload.clone(), "current")?
+    let repeat = api_req_repeat(payload.clone(), "repeat")?
+    let natural_value = api_req_u64(payload, "natural")?
+    if natural_value > 1 {
+        return .None
+    }
+    let decision = api_next_decision(ids, current, repeat, natural_value == 1)
+    return .Some(api_decision_json(decision))
+}
+
+fn api_queue_previous(payload: std.json.Value) -> Option<str> {
+    let ids = api_req_ids(payload.clone())?
+    let current = api_req_u64(payload.clone(), "current")?
+    let position_ms = api_req_u64(payload.clone(), "position_ms")?
+    let repeat = api_req_repeat(payload, "repeat")?
+    let decision = api_previous_decision(ids, current, position_ms, repeat)
+    return .Some(api_decision_json(decision))
+}
+
+fn api_queue_repeat(payload: std.json.Value) -> Option<str> {
+    let mode = api_req_repeat(payload, "mode")?
+    let next = if mode == "off" {
+        "all"
+    } else if mode == "all" {
+        "one"
+    } else {
+        "off"
+    }
+    return .Some(std.json.encode<str>(next))
+}
+
+fn api_req_text(payload: std.json.Value, key: str) -> Option<str> {
+    match api_field(payload, key) {
+        .Some(v) => api_as_text(v),
+        .None => .None,
+    }
+}
+
+fn api_parse_tracks(v: std.json.Value) -> Option<Vec<bloodwave.track.Track>> {
+    match v {
+        .List { items } => {
+            let out: Vec<bloodwave.track.Track> = []
+            for i in 0..items.len() {
+                let item = items.get(i).clone()
+                if api_object_len(item.clone()).is_none() {
+                    return .None
+                }
+                let video_id = api_req_text(item.clone(), "video_id")?
+                let title = api_req_text(item.clone(), "title")?
+                let artist = api_req_text(item.clone(), "artist")?
+                let album = api_req_text(item.clone(), "album")?
+                let duration_ms = api_req_u64(item, "duration_ms")?
+                out.push(bloodwave.track.Track {
+                    video_id: video_id,
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    duration_ms: duration_ms,
+                })
+            }
+            .Some(out)
+        }
+        _ => .None,
+    }
+}
+
+fn api_search_parse_url(payload: std.json.Value) -> Option<str> {
+    if api_object_len(payload.clone()).is_none() {
+        return .None
+    }
+    let text = api_req_text(payload, "text")?
+    let media = bloodwave.media.parse_media_url(text)?
+    .Some(std.json.encode<bloodwave.media.MediaRef>(media))
+}
+
+fn api_search_filter_tracks(payload: std.json.Value) -> Option<str> {
+    if api_object_len(payload.clone()).is_none() {
+        return .None
+    }
+    let filter = api_req_text(payload.clone(), "filter")?
+    let tracks_value = match api_field(payload, "tracks") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let tracks = api_parse_tracks(tracks_value)?
+    let filtered = bloodwave.search.filter_tracks_label(filter, tracks)
+    .Some(std.json.encode<Vec<bloodwave.track.Track>>(filtered))
+}
+
+fn api_req_ids_named(payload: std.json.Value, key: str) -> Option<Vec<u64>> {
+    match api_field(payload, key) {
+        .Some(v) => api_ids(v),
+        .None => .None,
+    }
+}
+
+fn api_queue_order_json(ids: Vec<u64>, current: u64) -> str {
+    let encoded = std.json.encode<Vec<u64>>(ids)
+    "{\"ids\":${encoded},\"current\":${current}}"
+}
+
+fn api_queue_remove(payload: std.json.Value) -> Option<str> {
+    let ids = api_req_ids(payload.clone())?
+    let current = api_req_u64(payload.clone(), "current")?
+    let remove = api_req_ids_named(payload, "remove")?
+    let (out_ids, out_current) = bloodwave.queue.remove_ids(ids, current, remove)
+    return .Some(api_queue_order_json(out_ids, out_current))
+}
+
+fn api_queue_move(payload: std.json.Value) -> Option<str> {
+    let ids = api_req_ids(payload.clone())?
+    let current = api_req_u64(payload.clone(), "current")?
+    let entry = api_req_u64(payload.clone(), "entry")?
+    let to = api_req_u64(payload, "to")?
+    let (out_ids, out_current) = bloodwave.queue.move_id(ids, current, entry, to)
+    return .Some(api_queue_order_json(out_ids, out_current))
+}
+
+fn api_ok(id: u64, result_json: str) -> str {
+    "{\"v\":1,\"id\":${id},\"ok\":true,\"result\":${result_json}}"
+}
+
+fn api_fail(id: u64, code: str) -> str {
+    let encoded = std.json.encode<str>(code)
+    "{\"v\":1,\"id\":${id},\"ok\":false,\"error\":${encoded}}"
+}
+
+fn api_response(input: [u8]) -> str {
+    if input.len() == 0 || input.len() > API_MAX_BYTES {
+        return api_fail(0, "invalidData")
+    }
+    let text = try { std.text.from_utf8_slice(input)? } catch { e => return api_fail(0, "invalidData") }
+    let root = try { std.json.Value.parse(text)? } catch { e => return api_fail(0, "invalidData") }
+    if api_object_len(root.clone()).is_none() {
+        return api_fail(0, "invalidData")
+    }
+    let id_opt: Option<u64> = match api_field(root.clone(), "id") {
+        .Some(v) => api_as_u64(v),
+        .None => .None,
+    }
+    let id = match id_opt {
+        .Some(x) => x,
+        .None => 0,
+    }
+    let version = match api_field(root.clone(), "v") {
+        .Some(v) => match api_as_u64(v) {
+            .Some(x) => x,
+            .None => return api_fail(id, "invalidData"),
+        },
+        .None => return api_fail(id, "invalidData"),
+    }
+    if version != 1 {
+        return api_fail(id, "unsupported")
+    }
+    let id = match id_opt {
+        .Some(x) => x,
+        .None => return api_fail(0, "invalidData"),
+    }
+    let op = match api_field(root.clone(), "op") {
+        .Some(v) => match api_as_text(v) {
+            .Some(s) => s,
+            .None => return api_fail(id, "invalidData"),
+        },
+        .None => return api_fail(id, "invalidData"),
+    }
+    let known = op == "media.format_duration" || op == "catalog.search.parse" || op == "queue.shuffle" || op == "queue.next" || op == "queue.previous" || op == "queue.repeat" || op == "queue.remove" || op == "queue.move" || op == "search.parse_url" || op == "search.filter_tracks"
+    if !known {
+        return api_fail(id, "unsupported")
+    }
+    let payload = match api_field(root, "payload") {
+        .Some(v) => v,
+        .None => return api_fail(id, "invalidData"),
+    }
+    let result: Option<str> = if op == "media.format_duration" {
+        api_format_duration(payload)
+    } else if op == "catalog.search.parse" {
+        api_catalog_parse(payload)
+    } else if op == "queue.shuffle" {
+        api_queue_shuffle(payload)
+    } else if op == "queue.next" {
+        api_queue_next(payload)
+    } else if op == "queue.previous" {
+        api_queue_previous(payload)
+    } else if op == "queue.repeat" {
+        api_queue_repeat(payload)
+    } else if op == "queue.remove" {
+        api_queue_remove(payload)
+    } else if op == "queue.move" {
+        api_queue_move(payload)
+    } else if op == "search.parse_url" {
+        api_search_parse_url(payload)
+    } else {
+        api_search_filter_tracks(payload)
+    }
+    match result {
+        .Some(r) => api_ok(id, r),
+        .None => api_fail(id, "invalidData"),
+    }
+}
+
+fn api_invoke(input: [u8], mut output: [u8]) -> u64 {
+    let result = api_response(input)
+    if result.len() <= output.len() {
+        for i in 0..result.len() {
+            output[i] = result.byte(i)
+        }
+    }
+    result.len()
+}
+
+@export("bw_api")
+pub fn bw_api(input: [u8], mut output: [u8]) -> u64 {
+    api_invoke(input, mut output)
 }

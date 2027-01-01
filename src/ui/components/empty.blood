@@ -1,0 +1,13 @@
+namespace bloodwave
+
+fn bw_empty(mut v: ui.View<Msg>, st: DesignStyles, title: str, detail: str) {
+    v.col("empty", ui.Box { gap: BW_S8 }) { mut v =>
+        v.text_box("etitle", title, .Fill, .Fixed(27.0), st.txt_queue_title)
+        v.text_box("edetail", detail, .Fill, .Fixed(20.0), st.txt_muted14)
+        v.spacer("egap", .Fill, .Fixed(BW_S10))
+        v.row("eactions", ui.Box { gap: BW_S12, align: .Center }) { mut v =>
+            v.button_box("gosearch", "Cari lagu", .Fixed(132.0), .Fixed(BW_TOUCH), st.btn_red, Msg.Navigate(Page.SearchPage))
+            v.button_box("goopen", "Buka file", .Fixed(132.0), .Fixed(BW_TOUCH), st.btn_ghost, Msg.Navigate(Page.LocalSongs))
+        }
+    }
+}

@@ -1,0 +1,79 @@
+namespace bloodwave
+
+test "player play icon follows playing and loading state" {
+    assert bw_player_play_icon(false, true) == BwIcon.Stop
+    assert bw_player_play_icon(true, true) == BwIcon.Stop
+    assert bw_player_play_icon(true, false) == BwIcon.Pause
+    assert bw_player_play_icon(false, false) == BwIcon.Play
+}
+
+test "player play label follows playing and loading state" {
+    assert bw_player_play_label(false, true) == "Hentikan pemuatan"
+    assert bw_player_play_label(true, true) == "Hentikan pemuatan"
+    assert bw_player_play_label(true, false) == "Jeda"
+    assert bw_player_play_label(false, false) == "Putar"
+}
+
+test "desktop player keeps modes available and omits track navigation for a single song" {
+    for i in 0..2 {
+        let player = WavePlayer { controls: BwTransport { single: i == 1, shuffle: true, repeat: .One } }
+        let scene = ui.Scene.open<Msg>(256, 272.0, 64.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(player, mut shell, ui.OutlineText {}, draw_controls_probe)
+        let controls = ui.key("probe").child("controls")
+        scene.input_with(mut player, .Activate { id: controls.child("shuffle") }, draw_controls_probe, wave_on)
+        assert player.action == 2u32
+        scene.input_with(mut player, .Activate { id: controls.child("prev") }, draw_controls_probe, wave_on)
+        assert player.action == (if i == 1 { 2u32 } else { 1u32 })
+        scene.input_with(mut player, .Activate { id: controls.child("play") }, draw_controls_probe, wave_on)
+        assert player.action == 3u32
+        scene.input_with(mut player, .Activate { id: controls.child("next") }, draw_controls_probe, wave_on)
+        assert player.action == (if i == 1 { 3u32 } else { 5u32 })
+        scene.input_with(mut player, .Activate { id: controls.child("repeat") }, draw_controls_probe, wave_on)
+        assert player.action == 4u32
+    }
+}
+
+fn draw_controls_probe(s: WavePlayer, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("probe", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        bw_player_controls(mut v, st, s.controls, 272.0, false)
+    }
+}
+
+test "volume track maps the thumb endpoints and clamps out of bounds" {
+    let widths: Vec<f32> = [80.0, 112.0]
+    for i in 0..widths.len() {
+        let ev = ui.DragEvent {
+            kind: .Move, x: 100.0 + widths[i] * 0.5, y: 0.0,
+            start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0,
+            rect: ui.Rect.new(100.0, 0.0, widths[i], 48.0),
+        }
+        assert bw_slider_ratio(ev, 6.0) == 0.5
+        ev.x = 106.0
+        assert bw_slider_ratio(ev, 6.0) == 0.0
+        ev.x = 94.0 + widths[i]
+        assert bw_slider_ratio(ev, 6.0) == 1.0
+        ev.x = 0.0
+        assert bw_slider_ratio(ev, 6.0) == 0.0
+        ev.x = 300.0
+        assert bw_slider_ratio(ev, 6.0) == 1.0
+    }
+}
+
+test "transport declares modes and sliders without a native player" {
+    let v = ui.View.new<Msg>(256, 412.0, 180.0)
+    let st = bw_styles(mut v)
+    let before = v.node_count()
+    bw_player_controls(mut v, st, BwTransport { shuffle: true, repeat: .One }, 340.0, true)
+    let full = v.node_count() - before
+    let start = v.node_count()
+    v.col("single", ui.Box {}) { mut v =>
+        bw_player_controls(mut v, st, BwTransport { shuffle: true, repeat: .One, single: true }, 210.0, true)
+    }
+    let single = v.node_count() - start
+    assert single > 0 && single < full
+    bw_volume(mut v, 128.0, 80, false)
+    bw_seek_bar(mut v, 412.0, 0.5, 120000)
+    assert v.node_count() > start + single
+}

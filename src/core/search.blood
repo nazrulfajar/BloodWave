@@ -1,0 +1,500 @@
+namespace bloodwave.search
+
+pub const SEARCH_HISTORY_LIMIT: u64 = 20
+pub const SEARCH_HISTORY_MAX_BYTES: u64 = 65536
+
+@derive(Copy, Eq)
+pub enum SearchFilter {
+    All,
+    Tracks,
+    Videos,
+    Albums,
+    Artists,
+    Playlists,
+    Podcasts,
+    Episodes,
+}
+
+@derive(Eq, std.Json)
+pub struct SearchHistory {
+    pub entries: Vec<str> = [],
+}
+
+fn label_eq_ci(text: str, lower: str) -> bool {
+    let trimmed = text.trim()
+    if trimmed.len() != lower.len() {
+        return false
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        let c = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if c != lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn parse_filter(label: str) -> SearchFilter {
+    if label_eq_ci(label, "lagu") {
+        .Tracks
+    } else if label_eq_ci(label, "video") {
+        .Videos
+    } else if label_eq_ci(label, "album") {
+        .Albums
+    } else if label_eq_ci(label, "artis") {
+        .Artists
+    } else if label_eq_ci(label, "playlist") {
+        .Playlists
+    } else if label_eq_ci(label, "podcast") {
+        .Podcasts
+    } else if label_eq_ci(label, "episode") {
+        .Episodes
+    } else {
+        .All
+    }
+}
+
+pub fn SearchFilter.from_label(label: str) -> SearchFilter {
+    parse_filter(label)
+}
+
+pub fn filter_label(filter: SearchFilter) -> str {
+    match filter {
+        .All => "Semua",
+        .Tracks => "Lagu",
+        .Videos => "Video",
+        .Albums => "Album",
+        .Artists => "Artis",
+        .Playlists => "Playlist",
+        .Podcasts => "Podcast",
+        .Episodes => "Episode",
+    }
+}
+
+fn clone_tracks(tracks: Vec<bloodwave.track.Track>) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(track) => out.push(track),
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn filter_tracks(filter: SearchFilter, tracks: Vec<bloodwave.track.Track>) -> Vec<bloodwave.track.Track> {
+    match filter {
+        .All => clone_tracks(tracks),
+        .Tracks => clone_tracks(tracks),
+        .Albums => {
+            let out: Vec<bloodwave.track.Track> = []
+            for i in 0..tracks.len() {
+                match tracks.get_cloned(i) {
+                    .Some(track) => if !track.album.trim().is_empty() {
+                        out.push(track)
+                    },
+                    .None => {}
+                }
+            }
+            out
+        }
+        .Artists => {
+            let out: Vec<bloodwave.track.Track> = []
+            for i in 0..tracks.len() {
+                match tracks.get_cloned(i) {
+                    .Some(track) => if !track.artist.trim().is_empty() {
+                        out.push(track)
+                    },
+                    .None => {}
+                }
+            }
+            out
+        }
+        .Videos => [],
+        .Playlists => [],
+        .Podcasts => [],
+        .Episodes => [],
+    }
+}
+
+pub fn filter_tracks_label(label: str, tracks: Vec<bloodwave.track.Track>) -> Vec<bloodwave.track.Track> {
+    filter_tracks(parse_filter(label), tracks)
+}
+
+pub fn SearchHistory.new() -> SearchHistory {
+    SearchHistory { entries: [] }
+}
+
+pub fn SearchHistory.add(mut h: SearchHistory, query: str) -> bool {
+    let q = query.trim().clone()
+    if q.is_empty() {
+        return false
+    }
+    let out: Vec<str> = []
+    out.push(q.clone())
+    for i in 0..h.entries.len() {
+        if out.len() >= SEARCH_HISTORY_LIMIT {
+            break
+        }
+        match h.entries.get_cloned(i) {
+            .Some(existing) => if existing != q {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    h.entries = out
+    true
+}
+
+pub fn SearchHistory.remove_at(mut h: SearchHistory, index: u64) -> bool {
+    if index >= h.entries.len() {
+        return false
+    }
+    let out: Vec<str> = []
+    for i in 0..h.entries.len() {
+        if i != index {
+            match h.entries.get_cloned(i) {
+                .Some(existing) => out.push(existing),
+                .None => {}
+            }
+        }
+    }
+    h.entries = out
+    true
+}
+
+pub fn SearchHistory.remove_index(mut h: SearchHistory, index: u64) -> bool {
+    h.remove_at(index)
+}
+
+pub fn SearchHistory.remove(mut h: SearchHistory, query: str) -> bool {
+    let q = query.trim().clone()
+    let out: Vec<str> = []
+    let found = false
+    for i in 0..h.entries.len() {
+        match h.entries.get_cloned(i) {
+            .Some(existing) => if existing == q {
+                found = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if found {
+        h.entries = out
+    }
+    found
+}
+
+pub fn SearchHistory.clear(mut h: SearchHistory) {
+    h.entries = []
+}
+
+pub fn SearchHistory.count(h: SearchHistory) -> u64 {
+    h.entries.len()
+}
+
+pub fn SearchHistory.encode(h: SearchHistory) -> str {
+    std.json.encode<SearchHistory>(h)
+}
+
+fn history_has(entries: Vec<str>, wanted: str) -> bool {
+    for i in 0..entries.len() {
+        match entries.get_cloned(i) {
+            .Some(existing) => if existing == wanted {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+pub fn SearchHistory.decode(text: str) -> Option<SearchHistory> {
+    if text.is_empty() || text.len() > SEARCH_HISTORY_MAX_BYTES {
+        return .None
+    }
+    let root = try { std.json.Value.parse(text)? } catch { e => return .None }
+    let entries_val = match root {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            let found: Option<std.json.Value> = loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == "entries" {
+                    break .Some(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+            match found {
+                .Some(v) => v,
+                .None => return .None,
+            }
+        }
+        _ => return .None,
+    }
+    let items = match entries_val {
+        .List { items } => items,
+        _ => return .None,
+    }
+    if items.len() > SEARCH_HISTORY_LIMIT {
+        return .None
+    }
+    let seen: Vec<str> = []
+    for i in 0..items.len() {
+        let raw = match items.get(i) {
+            .Str { value } => value.clone(),
+            _ => return .None,
+        }
+        if raw.is_empty() || raw.len() > 4096 || raw.trim() != raw {
+            return .None
+        }
+        if history_has(seen.clone(), raw.clone()) {
+            return .None
+        }
+        seen.push(raw)
+    }
+    let decoded = try { std.json.decode<SearchHistory>(text)? } catch { e => return .None }
+    if decoded.entries.len() != items.len() {
+        return .None
+    }
+    .Some(decoded)
+}
+
+pub fn encode_history(h: SearchHistory) -> str {
+    SearchHistory.encode(h)
+}
+
+pub fn decode_history(text: str) -> Option<SearchHistory> {
+    SearchHistory.decode(text)
+}
+
+namespace bloodwave.media
+
+fn pm_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn pm_slice_eq_ci(text: str, start: u64, end: u64, lower: str) -> bool {
+    if end < start || end - start != lower.len() {
+        return false
+    }
+    for i in 0..lower.len() {
+        if pm_lower(text.byte(start + i)) != lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+fn pm_find_byte(text: str, start: u64, end: u64, wanted: u8) -> Option<u64> {
+    loop (i: u64 = start) {
+        if i >= end {
+            break .None
+        } else if text.byte(i) == wanted {
+            break .Some(i)
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+fn pm_valid_id(id: str) -> bool {
+    let n = id.len()
+    if n == 0 || n > 64 {
+        return false
+    }
+    for i in 0..n {
+        let b = id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn pm_query_value(text: str, qs: u64, qe: u64, key: str) -> Option<str> {
+    let seg_start = qs
+    loop (i: u64 = qs) {
+        if i >= qe {
+            if seg_start < qe || (seg_start == qe && qe > qs) {
+                let eq = match pm_find_byte(text, seg_start, qe, 61) {
+                    .Some(p) => p,
+                    .None => qe,
+                }
+                if eq > seg_start && eq - seg_start == key.len() && text[seg_start..eq].clone() == key {
+                    if eq < qe {
+                        return .Some(text[eq + 1..qe].clone())
+                    }
+                    return .Some("")
+                }
+            }
+            break .None
+        }
+        if text.byte(i) == 38 {
+            let eq = match pm_find_byte(text, seg_start, i, 61) {
+                .Some(p) => p,
+                .None => i,
+            }
+            if eq > seg_start && eq - seg_start == key.len() && text[seg_start..eq].clone() == key {
+                if eq < i {
+                    return .Some(text[eq + 1..i].clone())
+                }
+                return .Some("")
+            }
+            seg_start = i + 1
+        }
+        continue(i + 1)
+    }
+}
+
+fn pm_media(kind: str, id: str) -> MediaRef {
+    MediaRef { source: "youtube_music", kind: kind.clone(), id: id.clone() }
+}
+
+pub fn parse_media_url(text: str) -> Option<MediaRef> {
+    let s = text.trim()
+    let n = s.len()
+    if n < 8 || !pm_slice_eq_ci(s, 0, 8, "https://") {
+        return .None
+    }
+    let au_start = 8u64
+    let au_end = n
+    for marker in ["/", "?", "#"] {
+        match pm_find_byte(s, au_start, n, marker.byte(0)) {
+            .Some(p) => if p < au_end {
+                au_end = p
+            },
+            .None => {}
+        }
+    }
+    if au_end <= au_start {
+        return .None
+    }
+    for i in au_start..au_end {
+        let b = s.byte(i)
+        if b == 64 || b == 58 {
+            return .None
+        }
+    }
+    let host_youtu = pm_slice_eq_ci(s, au_start, au_end, "youtu.be")
+    let host_ok = host_youtu || pm_slice_eq_ci(s, au_start, au_end, "music.youtube.com") || pm_slice_eq_ci(s, au_start, au_end, "www.youtube.com") || pm_slice_eq_ci(s, au_start, au_end, "youtube.com") || pm_slice_eq_ci(s, au_start, au_end, "m.youtube.com")
+    if !host_ok {
+        return .None
+    }
+    let hash = pm_find_byte(s, au_end, n, 35)
+    let effective_end = match hash {
+        .Some(h) => h,
+        .None => n,
+    }
+    let qmark = pm_find_byte(s, au_end, effective_end, 63)
+    let path_end = match qmark {
+        .Some(q) => q,
+        .None => effective_end,
+    }
+    let qs = match qmark {
+        .Some(q) => q + 1,
+        .None => effective_end,
+    }
+    let qe = effective_end
+    let path = s[au_end..path_end].clone()
+    if host_youtu {
+        if !path.starts_with("/") {
+            return .None
+        }
+        let id = s[au_end + 1..path_end].clone()
+        if id.contains("/") || !pm_valid_id(id.clone()) {
+            return .None
+        }
+        return .Some(pm_media("track", id))
+    }
+    let path_len = path.len()
+    let album = path == "/album" || (path_len > 6 && path.starts_with("/album/"))
+    if album {
+        return .None
+    }
+    if path == "/watch" {
+        match pm_query_value(s, qs, qe, "v") {
+            .Some(v) => {
+                if !pm_valid_id(v.clone()) {
+                    return .None
+                }
+                return .Some(pm_media("track", v))
+            }
+            .None => {}
+        }
+        match pm_query_value(s, qs, qe, "list") {
+            .Some(list) => {
+                if !pm_valid_id(list.clone()) {
+                    return .None
+                }
+                return .Some(pm_media("playlist", list))
+            }
+            .None => return .None,
+        }
+    }
+    if path == "/playlist" {
+        match pm_query_value(s, qs, qe, "list") {
+            .Some(list) => {
+                if !pm_valid_id(list.clone()) {
+                    return .None
+                }
+                return .Some(pm_media("playlist", list))
+            }
+            .None => return .None,
+        }
+    }
+    let browse_prefix = "/browse/"
+    if path.starts_with(browse_prefix) {
+        let id = s[au_end + browse_prefix.len()..path_end].clone()
+        if id.contains("/") || !pm_valid_id(id.clone()) {
+            return .None
+        }
+        if id.starts_with("MPRE") {
+            return .Some(pm_media("album", id))
+        }
+        if id.starts_with("VL") && id.len() > 2 {
+            return .Some(pm_media("playlist", id[2..id.len()].clone()))
+        }
+        return .Some(pm_media("artist", id))
+    }
+    let podcast_prefix = "/podcasts/"
+    if path.starts_with(podcast_prefix) {
+        let id = s[au_end + podcast_prefix.len()..path_end].clone()
+        if id.contains("/") || !pm_valid_id(id.clone()) {
+            return .None
+        }
+        return .Some(pm_media("podcast", id))
+    }
+    let episode_prefix = "/episode/"
+    if path.starts_with(episode_prefix) {
+        let id = s[au_end + episode_prefix.len()..path_end].clone()
+        if id.contains("/") || !pm_valid_id(id.clone()) {
+            return .None
+        }
+        return .Some(pm_media("episode", id))
+    }
+    let channel_prefix = "/channel/"
+    if path.starts_with(channel_prefix) {
+        let id = s[au_end + channel_prefix.len()..path_end].clone()
+        if id.contains("/") || !pm_valid_id(id.clone()) {
+            return .None
+        }
+        return .Some(pm_media("artist", id))
+    }
+    match pm_query_value(s, qs, qe, "list") {
+        .Some(list) => {
+            if !pm_valid_id(list.clone()) {
+                return .None
+            }
+            return .Some(pm_media("playlist", list))
+        }
+        .None => {}
+    }
+    .None
+}

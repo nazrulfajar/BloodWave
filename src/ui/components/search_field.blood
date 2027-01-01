@@ -1,0 +1,33 @@
+namespace bloodwave
+
+fn bw_search_field(mut v: ui.View<Msg>, st: DesignStyles, key: str, value: str, focused: bool, placeholder: str) {
+    let _ = st
+    let shell_st = v.style(ui.Style {
+        bg: .Some(bw_control()),
+        radius: 24.0,
+        border_w: if focused { 2.0 } else { 1.0 },
+        border: .Some(if focused { bw_text() } else { bw_border() }),
+        pad: ui.Insets { left: 19.0, top: 0.0, right: 4.0, bottom: 0.0 },
+    })
+    let inner_st = v.style(ui.Style {
+        bg: .Some(bw_control()),
+        radius: 0.0,
+        color: .Some(if value.is_empty() { bw_muted() } else { bw_text() }),
+        font: ui.Font.sized(16.0, ui.FACE_REGULAR),
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(BW_SEARCH_H), style: shell_st, gap: 12.0, align: .Center }) { mut v =>
+        v.col("sicon", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+            bw_icon_sized(mut v, "icon", BwIcon.Search, 18.1, 17.9, bw_muted())
+        }
+        v.col("sfield", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center }) { mut v =>
+            v.field("input", placeholder, value.clone(), ui.FieldSpec { w: .Fill, h: .Fixed(24.0), style: inner_st }, |move text| .QueryChanged(move text))
+        }
+        if !value.is_empty() {
+            v.col("clear", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                bw_icon_sized(mut v, "close", BwIcon.Close, 14.0, 14.0, bw_muted())
+            }
+            v.on_click(Msg.QueryChanged(""))
+            v.describe_click_label("Hapus pencarian")
+        }
+    }
+}

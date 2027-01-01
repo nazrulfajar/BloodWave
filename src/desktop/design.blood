@@ -1,0 +1,160 @@
+namespace bloodwave
+
+fn bw_cur_title(s: State) -> str {
+    match s.player.current() {
+        .Some(tr) => tr.title,
+        .None => "",
+    }
+}
+
+fn bw_cur_artist(s: State) -> str {
+    match s.player.current() {
+        .Some(tr) => tr.artist,
+        .None => "",
+    }
+}
+
+fn bw_cur_album(s: State) -> str {
+    match s.player.current() {
+        .Some(tr) => tr.album,
+        .None => "",
+    }
+}
+
+fn bw_total_ms(tracks: Vec<bloodwave.track.Track>) -> u64 {
+    let total = 0u64
+    for i in 0..tracks.len() {
+        total += track_at(tracks, i).duration_ms
+    }
+    total
+}
+
+fn bw_count_artist(tracks: Vec<bloodwave.track.Track>, artist: str) -> u64 {
+    let n = 0u64
+    for i in 0..tracks.len() {
+        if track_at(tracks, i).artist == artist {
+            n += 1
+        }
+    }
+    n
+}
+
+fn bw_count_album(tracks: Vec<bloodwave.track.Track>, album: str) -> u64 {
+    let n = 0u64
+    for i in 0..tracks.len() {
+        if track_at(tracks, i).album == album {
+            n += 1
+        }
+    }
+    n
+}
+
+fn bw_album_total(tracks: Vec<bloodwave.track.Track>, album: str) -> u64 {
+    let total = 0u64
+    for i in 0..tracks.len() {
+        let tr = track_at(tracks, i)
+        if tr.album == album {
+            total += tr.duration_ms
+        }
+    }
+    total
+}
+
+fn bw_seen_before(tracks: Vec<bloodwave.track.Track>, ix: u64, kind: u64) -> bool {
+    let me = track_at(tracks, ix)
+    let dup = false
+    for j in 0..ix {
+        let other = track_at(tracks, j)
+        if kind == 0 {
+            if other.artist == me.artist {
+                dup = true
+            }
+        } else if other.album == me.album {
+            dup = true
+        }
+    }
+    dup
+}
+
+fn bw_distinct_count(tracks: Vec<bloodwave.track.Track>, kind: u64) -> u64 {
+    let n = 0u64
+    for i in 0..tracks.len() {
+        let tr = track_at(tracks, i)
+        let key_ok = if kind == 0 { !tr.artist.is_empty() } else { !tr.album.is_empty() }
+        if key_ok && !bw_seen_before(tracks, i, kind) {
+            n += 1
+        }
+    }
+    n
+}
+
+fn bw_best_artist(tracks: Vec<bloodwave.track.Track>) -> (str, u64) {
+    let best_name = ""
+    let best_ms = 0u64
+    for i in 0..tracks.len() {
+        if !bw_seen_before(tracks, i, 0) {
+            let tr = track_at(tracks, i)
+            let total = 0u64
+            for j in 0..tracks.len() {
+                let o = track_at(tracks, j)
+                if o.artist == tr.artist {
+                    total += o.duration_ms
+                }
+            }
+            if total > best_ms {
+                best_name = tr.artist.clone()
+                best_ms = total
+            }
+        }
+    }
+    (best_name, best_ms)
+}
+
+fn bw_best_album(tracks: Vec<bloodwave.track.Track>) -> (str, u64) {
+    let best_name = ""
+    let best_ms = 0u64
+    for i in 0..tracks.len() {
+        let tr = track_at(tracks, i)
+        if !tr.album.is_empty() && !bw_seen_before(tracks, i, 1) {
+            let total = bw_album_total(tracks, tr.album.clone())
+            if total > best_ms {
+                best_name = tr.album.clone()
+                best_ms = total
+            }
+        }
+    }
+    (best_name, best_ms)
+}
+
+fn bw_top_idx(tracks: Vec<bloodwave.track.Track>, a: u64, b: u64, c: u64) -> u64 {
+    let best = std.u64.MAX
+    let best_ms = 0u64
+    let found = false
+    for i in 0..tracks.len() {
+        if i != a && i != b && i != c {
+            let d = track_at(tracks, i).duration_ms
+            if !found || d > best_ms {
+                best = i
+                best_ms = d
+                found = true
+            }
+        }
+    }
+    best
+}
+
+fn bw_recap_card(mut v: ui.View<Msg>, st: DesignStyles) {
+    v.col("recapcard", ui.Box { style: st.hero_red, h: .Fixed(210.0), gap: 8.0 }) { mut v =>
+        v.on_click(Msg.Navigate(Page.Recap))
+        v.row("rtop", ui.Box { align: .Center }) { mut v =>
+            v.col("rtext", ui.Box { gap: 6.0 }) { mut v =>
+                v.text_box("rtitle", "Rekap 2026", .Fixed(280.0), .Fixed(48.0), st.txt_big36)
+                v.text_box("rsub", "Musikmu tahun ini", .Fixed(280.0), .Fixed(20.0), st.txt_muted14)
+            }
+            v.spacer("rsp", .Fill, .Fill)
+            v.text_box("rsun", "2026", .Fixed(150.0), .Fixed(52.0), st.txt_sun)
+        }
+        v.spacer("rmid", .Fill, .Fill)
+        v.text_box("rgo", "Lihat rekap  >", .Fixed(160.0), .Fixed(20.0), st.txt_accent15)
+    }
+}

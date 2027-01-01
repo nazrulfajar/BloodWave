@@ -1,0 +1,645 @@
+namespace bloodwave
+
+shareable extern service BwWork {
+    fn reset() -> i64 = "bw_work_reset"
+    fn request_stop() -> i64 = "bw_work_request_stop"
+    fn should_stop() -> i64 = "bw_work_should_stop"
+    fn submit(ch: u64, kind: u64, gen: u64, a: u64, b: u64, c: u64, data: [u8]) -> i64 = "bw_work_submit"
+    fn take(ch: u64, mut kind: u64, mut gen: u64, mut a: u64, mut b: u64, mut c: u64, mut len: u64) -> i64 = "bw_work_take"
+    fn read(ch: u64, mut out: [u8]) -> i64 = "bw_work_read"
+    fn done(ch: u64) -> i64 = "bw_work_done"
+    fn complete(ch: u64, kind: u64, gen: u64, a: u64, b: u64, c: u64, data: [u8]) -> i64 = "bw_work_complete"
+    fn poll(ch: u64, mut kind: u64, mut gen: u64, mut a: u64, mut b: u64, mut c: u64, mut len: u64) -> i64 = "bw_work_poll"
+    fn read_result(ch: u64, mut out: [u8]) -> i64 = "bw_work_read_result"
+    fn free_result(ch: u64) -> i64 = "bw_work_free_result"
+}
+
+const WORK_CH_MEDIA: u64 = 0
+const WORK_CH_AUDIO: u64 = 1
+const WORK_CH_SEARCH: u64 = 2
+const WORK_CH_ART: u64 = 3
+
+const JOB_LOCAL_LOAD: u64 = 1
+const JOB_RESOLVE: u64 = 2
+const JOB_WEBM_CHUNK: u64 = 3
+const JOB_DECODE_WEBM: u64 = 4
+const JOB_HLS_SEGMENT: u64 = 5
+const JOB_DECODE_AAC: u64 = 6
+const JOB_LIVE_SEGMENT: u64 = 7
+const JOB_SEARCH: u64 = 8
+const JOB_ART_FETCH: u64 = 9
+
+const RES_LOCAL_PCM: u64 = 10
+const RES_LOCAL_ERR: u64 = 11
+const RES_RESOLVE_WEBM: u64 = 12
+const RES_RESOLVE_HLS: u64 = 13
+const RES_RESOLVE_ERR: u64 = 14
+const RES_WEBM_CHUNK: u64 = 15
+const RES_WEBM_ERR: u64 = 16
+const RES_DECODED_PCM: u64 = 17
+const RES_DECODE_ERR: u64 = 18
+const RES_HLS_SEGMENT: u64 = 19
+const RES_HLS_SEGMENT_ERR: u64 = 20
+const RES_LIVE_PCM: u64 = 21
+const RES_LIVE_WAIT: u64 = 22
+const RES_LIVE_ENDED: u64 = 23
+const RES_LIVE_ERR: u64 = 24
+const RES_SEARCH_OK: u64 = 25
+const RES_SEARCH_ERR: u64 = 26
+const RES_ART_OK: u64 = 27
+const RES_ART_ERR: u64 = 28
+
+const AUDIO_OPEN: u64 = 100
+const AUDIO_OPEN_OK: u64 = 101
+const AUDIO_OPEN_ERR: u64 = 102
+const AUDIO_WRITE: u64 = 103
+const AUDIO_WRITE_OK: u64 = 104
+const AUDIO_WRITE_ERR: u64 = 105
+const AUDIO_CLOSE: u64 = 106
+const AUDIO_CLOSED: u64 = 107
+
+@derive(std.Json)
+struct SearchTracksPayload {
+    tracks: Vec<bloodwave.track.Track> = [],
+    cursor: str = "",
+}
+
+struct WorkResult {
+    kind: u64 = 0
+    gen: u64 = 0
+    a: u64 = 0
+    b: u64 = 0
+    c: u64 = 0
+    data: Vec<u8>,
+}
+
+fn pack_pcm_meta(rate: u64, channels: u64, bits: u64, is_float: bool, extra: bool) -> u64 {
+    let r = rate & 4294967295u64
+    let ch = (channels & 255u64) << 32
+    let bp = (bits & 255u64) << 40
+    let fl = (if is_float { 1u64 } else { 0u64 }) << 48
+    let ex = (if extra { 1u64 } else { 0u64 }) << 49
+    r | ch | bp | fl | ex
+}
+
+fn unpack_rate(meta: u64) -> u64 {
+    meta & 4294967295u64
+}
+
+fn unpack_channels(meta: u64) -> u64 {
+    (meta >> 32) & 255u64
+}
+
+fn unpack_bits(meta: u64) -> u64 {
+    (meta >> 40) & 255u64
+}
+
+fn unpack_is_float(meta: u64) -> bool {
+    ((meta >> 48) & 1u64) == 1u64
+}
+
+fn unpack_extra(meta: u64) -> bool {
+    ((meta >> 49) & 1u64) == 1u64
+}
+
+fn pack_audio_format(channels: u64, bits: u64, is_float: bool, bit_perfect: bool) -> u64 {
+    (channels & 255u64) | ((bits & 255u64) << 8) | ((if is_float { 1u64 } else { 0u64 }) << 16) | ((if bit_perfect { 1u64 } else { 0u64 }) << 17)
+}
+
+fn unpack_channels_audio(packed: u64) -> u64 {
+    packed & 255u64
+}
+
+fn unpack_bits_audio(packed: u64) -> u64 {
+    (packed >> 8) & 255u64
+}
+
+fn unpack_float_audio(packed: u64) -> bool {
+    ((packed >> 16) & 1u64) == 1u64
+}
+
+fn unpack_bitperfect_audio(packed: u64) -> bool {
+    ((packed >> 17) & 1u64) == 1u64
+}
+
+fn encode_hls_payload(manifest_url: str, p: bloodwave.hls.Playlist) -> str {
+    let flag = if p.endlist { "1" } else { "0" }
+    let out = "${manifest_url}\n${flag}\n${p.media_sequence}\n"
+    for seg in p.segments {
+        out = "${out}${seg.duration_ms}\t${seg.uri}\n"
+    }
+    out
+}
+
+struct DecodedHls {
+    manifest_url: str = ""
+    playlist: bloodwave.hls.Playlist,
+}
+
+fn decode_hls_payload(text: str) -> Option<DecodedHls> {
+    let lines = text.split("\n")
+    if lines.len() < 3 {
+        return .None
+    }
+    let manifest = match lines.get_cloned(0) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let flag = match lines.get_cloned(1) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let seq_text = match lines.get_cloned(2) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    if manifest.is_empty() {
+        return .None
+    }
+    let segments: Vec<bloodwave.hls.Segment> = []
+    for i in 3..lines.len() {
+        let line = match lines.get_cloned(i) {
+            .Some(s) => s,
+            .None => "",
+        }
+        if line.is_empty() {
+            continue
+        }
+        let parts = line.split("\t")
+        if parts.len() < 2 {
+            continue
+        }
+        let dur_text = match parts.get_cloned(0) {
+            .Some(s) => s,
+            .None => "0",
+        }
+        let uri = match parts.get_cloned(1) {
+            .Some(s) => s,
+            .None => "",
+        }
+        if !uri.is_empty() {
+            segments.push(bloodwave.hls.Segment { uri: uri, duration_ms: bloodwave.track.parse_u64_or(dur_text, 0) })
+        }
+    }
+    .Some(DecodedHls {
+        manifest_url: manifest,
+        playlist: bloodwave.hls.Playlist {
+            segments: segments,
+            media_sequence: bloodwave.track.parse_u64_or(seq_text, 0),
+            endlist: flag == "1",
+            target_duration_s: 0,
+        },
+    })
+}
+
+fn pack_chunk_payload(url: str, body: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in text_to_bytes(url) {
+        out.push(b)
+    }
+    out.push(10u8)
+    for b in body {
+        out.push(b)
+    }
+    out
+}
+
+fn split_chunk_payload(data: Vec<u8>) -> (str, Vec<u8>) {
+    let nl = std.u64.MAX
+    for i in 0..data.len() {
+        if nl == std.u64.MAX {
+            match data.get_cloned(i) {
+                .Some(b) => if b == 10u8 { nl = i },
+                .None => {}
+            }
+        }
+    }
+    let body: Vec<u8> = []
+    if nl == std.u64.MAX {
+        return ("", body)
+    }
+    let url_bytes = data.slice(0, nl)
+    let url = try { std.text.from_utf8(url_bytes)? } catch { e => "" }
+    for i in nl + 1..data.len() {
+        match data.get_cloned(i) {
+            .Some(b) => body.push(b),
+            .None => {}
+        }
+    }
+    (url, body)
+}
+
+fn work_submit(ch: u64, kind: u64, gen: u64, a: u64, b: u64, c: u64, data: [u8]) -> bool needs { BwWork } {
+    BwWork.submit(ch, kind, gen, a, b, c, data) == 0
+}
+
+fn work_submit_text(ch: u64, kind: u64, gen: u64, a: u64, b: u64, c: u64, text: str) -> bool needs { BwWork } {
+    let bytes = text_to_bytes(text)
+    BwWork.submit(ch, kind, gen, a, b, c, bytes.view_of()) == 0
+}
+
+fn poll_channel(ch: u64) -> Option<WorkResult> needs { BwWork } {
+    let kind = 0u64
+    let gen = 0u64
+    let a = 0u64
+    let b = 0u64
+    let c = 0u64
+    let len = 0u64
+    if BwWork.poll(ch, mut kind, mut gen, mut a, mut b, mut c, mut len) != 1 {
+        return .None
+    }
+    let data: Vec<u8> = []
+    if len > 0 {
+        let buf = Vec.filled<u8>(len, 0u8)
+        let _n = BwWork.read_result(ch, mut buf.view_of_mut())
+        for byte in buf {
+            data.push(byte)
+        }
+    }
+    let _freed = BwWork.free_result(ch)
+    .Some(WorkResult { kind: kind, gen: gen, a: a, b: b, c: c, data: data })
+}
+
+fn read_worker_payload(ch: u64, len: u64) -> Vec<u8> needs { BwWork } {
+    if len == 0 {
+        return []
+    }
+    let buf = Vec.filled<u8>(len, 0u8)
+    let _n = BwWork.read(ch, mut buf.view_of_mut())
+    buf
+}
+
+fn worker_pause(ms: u64) needs { std.tasks.Tasks } {
+    let _slept = try { std.tasks.sleep(std.time.millis(ms.to_i64()))? } catch { e => () }
+}
+
+fn complete_text(ch: u64, kind: u64, gen: u64, a: u64, b: u64, c: u64, text: str) needs { BwWork } {
+    let bytes = text_to_bytes(text)
+    let _ = BwWork.complete(ch, kind, gen, a, b, c, bytes.view_of())
+}
+
+fn complete_pcm(ch: u64, kind: u64, gen: u64, a: u64, c: u64, pcm: bloodwave.audiofile.PcmSource) needs { BwWork } {
+    let meta = pack_pcm_meta(pcm.sample_rate, pcm.channels, pcm.bits, pcm.is_float, false)
+    let _ = BwWork.complete(ch, kind, gen, a, meta, c, pcm.data.view_of())
+}
+
+fn handle_media_job(kind: u64, gen: u64, a: u64, b: u64, c: u64, data: Vec<u8>) needs { BwWork, std.sys.Fs, http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac } {
+    if kind == JOB_LOCAL_LOAD {
+        let path = try { std.text.from_utf8(data)? } catch { e => "" }
+        let source = try { bloodwave.audiofile.load_source(path)? } catch { e => .None }
+        match source {
+            .Some(pcm) => {
+                let meta = pack_pcm_meta(pcm.sample_rate, pcm.channels, pcm.bits, pcm.is_float, false)
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_LOCAL_PCM, gen, 0, meta, 0, pcm.data.view_of())
+            }
+            .None => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_LOCAL_ERR, gen, 0, 1, 0, [])
+            }
+        }
+    } else if kind == JOB_RESOLVE {
+        let video_id = try { std.text.from_utf8(data)? } catch { e => "" }
+        let info_opt = try { bloodwave.stream.resolve_audio(video_id)? } catch { e => .None }
+        match info_opt {
+            .Some(info) => {
+                if info.kind == 1 {
+                    match bloodwave.stream.fetch_hls_playlist(info.manifest_url.clone()) {
+                        .Some(p) => {
+                            let payload = encode_hls_payload(info.manifest_url.clone(), p)
+                            complete_text(WORK_CH_MEDIA, RES_RESOLVE_HLS, gen, 0, if p.endlist { 1 } else { 0 }, p.media_sequence, payload)
+                        }
+                        .None => {
+                            let _ = BwWork.complete(WORK_CH_MEDIA, RES_RESOLVE_ERR, gen, 0, 0, 0, [])
+                        }
+                    }
+                } else {
+                    complete_text(WORK_CH_MEDIA, RES_RESOLVE_WEBM, gen, 0, info.size, 0, info.url.clone())
+                }
+            }
+            .None => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_RESOLVE_ERR, gen, 0, 0, 0, [])
+            }
+        }
+    } else if kind == JOB_WEBM_CHUNK {
+        let text = try { std.text.from_utf8(data)? } catch { e => "" }
+        let parts = text.split("\n")
+        let video_id = match parts.get_cloned(0) { .Some(s) => s, .None => "" }
+        let url = match parts.get_cloned(1) { .Some(s) => s, .None => "" }
+        let chunk_opt = try { bloodwave.stream.fetch_stream_chunk(video_id, url, a, b)? } catch { e => .None }
+        match chunk_opt {
+            .Some(chunk) => {
+                let payload = pack_chunk_payload(chunk.url.clone(), chunk.data)
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_WEBM_CHUNK, gen, a, 0, 0, payload.view_of())
+            }
+            .None => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_WEBM_ERR, gen, a, b, 0, [])
+            }
+        }
+    } else if kind == JOB_DECODE_WEBM {
+        let pcm_opt = bloodwave.stream.decode_webm(data)
+        match pcm_opt {
+            .Some(pcm) => complete_pcm(WORK_CH_MEDIA, RES_DECODED_PCM, gen, 0, 0, pcm),
+            .None => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_DECODE_ERR, gen, 0, 0, 0, [])
+            }
+        }
+    } else if kind == JOB_DECODE_AAC {
+        let pcm_opt = bloodwave.stream.decode_aac_ts(data)
+        match pcm_opt {
+            .Some(pcm) => complete_pcm(WORK_CH_MEDIA, RES_DECODED_PCM, gen, 0, 0, pcm),
+            .None => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_DECODE_ERR, gen, 0, 0, 0, [])
+            }
+        }
+    } else if kind == JOB_HLS_SEGMENT {
+        let url = try { std.text.from_utf8(data)? } catch { e => "" }
+        let bytes_opt = try { bloodwave.stream.download(url, bloodwave.stream.MAX_SEGMENT_BYTES)? } catch { e => .None }
+        match bytes_opt {
+            .Some(bytes) => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_HLS_SEGMENT, gen, a, 0, 0, bytes.view_of())
+            }
+            .None => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_HLS_SEGMENT_ERR, gen, a, 0, 0, [])
+            }
+        }
+    } else if kind == JOB_LIVE_SEGMENT {
+        let manifest_url = try { std.text.from_utf8(data)? } catch { e => "" }
+        let playlist = bloodwave.stream.fetch_hls_playlist(manifest_url.clone())
+        match playlist {
+            .Some(p) => {
+                let base = p.media_sequence
+                let idx = if a >= base { a - base } else { 0 }
+                if idx >= p.segments.len() {
+                    if p.endlist {
+                        let _ = BwWork.complete(WORK_CH_MEDIA, RES_LIVE_ENDED, gen, 0, 0, 0, [])
+                    } else {
+                        let _ = BwWork.complete(WORK_CH_MEDIA, RES_LIVE_WAIT, gen, 0, 0, 0, [])
+                    }
+                } else {
+                    let seg = match p.segments.get_cloned(idx) {
+                        .Some(x) => x,
+                        .None => bloodwave.hls.Segment { uri: "", duration_ms: 0 },
+                    }
+                    let url = bloodwave.hls.resolve_url(manifest_url.clone(), seg.uri)
+                    let pcm_opt = bloodwave.stream.decode_hls_segment(url)
+                    match pcm_opt {
+                        .Some(pcm) => {
+                            let end_after = p.endlist && idx + 1 == p.segments.len()
+                            let meta = pack_pcm_meta(pcm.sample_rate, pcm.channels, pcm.bits, pcm.is_float, end_after)
+                            let _ = BwWork.complete(WORK_CH_MEDIA, RES_LIVE_PCM, gen, 0, meta, base + idx + 1, pcm.data.view_of())
+                        }
+                        .None => {
+                            let _ = BwWork.complete(WORK_CH_MEDIA, RES_LIVE_ERR, gen, 0, 0, 0, [])
+                        }
+                    }
+                }
+            }
+            .None => {
+                let _ = BwWork.complete(WORK_CH_MEDIA, RES_LIVE_ERR, gen, 0, 0, 0, [])
+            }
+        }
+    }
+}
+
+fn media_worker_loop() -> () needs { BwWork, std.sys.Fs, http.Client, bloodwave.stream.BwOpus, bloodwave.stream.BwAac, std.tasks.Tasks } {
+    loop (tick: u64 = 0) {
+        if BwWork.should_stop() == 1 {
+            break
+        }
+        let kind = 0u64
+        let gen = 0u64
+        let a = 0u64
+        let b = 0u64
+        let c = 0u64
+        let len = 0u64
+        if BwWork.take(WORK_CH_MEDIA, mut kind, mut gen, mut a, mut b, mut c, mut len) == 1 {
+            let data = read_worker_payload(WORK_CH_MEDIA, len)
+            let _ = BwWork.done(WORK_CH_MEDIA)
+            handle_media_job(kind, gen, a, b, c, data)
+            continue(tick + 1)
+        }
+        worker_pause(4)
+        continue(tick + 1)
+    }
+}
+
+fn apply_pcm_gain(mut data: Vec<u8>, bits: u64, is_float: bool, effective_volume: u64) -> bool {
+    if effective_volume == 100 || is_float || data.is_empty() {
+        return false
+    }
+    if bits == 16 {
+        let frames = data.len() / 2
+        let vol = effective_volume.to_i64()
+        for i in 0..frames {
+            let lo = data[i * 2].to_u64()
+            let hi = data[i * 2 + 1].to_u64()
+            let u = lo + hi * 256
+            let s = if u >= 32768 { u.to_i64() - 65536 } else { u.to_i64() }
+            let scaled = s * vol / 100
+            let c = if scaled > 32767 { 32767 } else if scaled < -32768 { -32768 } else { scaled }
+            let out = if c < 0 { c + 65536 } else { c }
+            data[i * 2] = (out % 256).to_u8()
+            data[i * 2 + 1] = ((out / 256) % 256).to_u8()
+        }
+        return true
+    }
+    if bits == 24 {
+        let frames = data.len() / 3
+        let vol = effective_volume.to_i64()
+        for i in 0..frames {
+            let b0 = data[i * 3].to_u64()
+            let b1 = data[i * 3 + 1].to_u64()
+            let b2 = data[i * 3 + 2].to_u64()
+            let u = b0 + b1 * 256 + b2 * 65536
+            let s = if u >= 8388608 { u.to_i64() - 16777216 } else { u.to_i64() }
+            let scaled = s * vol / 100
+            let c = if scaled > 8388607 { 8388607 } else if scaled < -8388608 { -8388608 } else { scaled }
+            let out = if c < 0 { c + 16777216 } else { c }
+            data[i * 3] = (out % 256).to_u8()
+            data[i * 3 + 1] = ((out / 256) % 256).to_u8()
+            data[i * 3 + 2] = ((out / 65536) % 256).to_u8()
+        }
+        return true
+    }
+    if bits == 32 {
+        let frames = data.len() / 4
+        let vol = effective_volume.to_i64()
+        for i in 0..frames {
+            let b0 = data[i * 4].to_u64()
+            let b1 = data[i * 4 + 1].to_u64()
+            let b2 = data[i * 4 + 2].to_u64()
+            let b3 = data[i * 4 + 3].to_u64()
+            let u = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+            let s = if u >= 2147483648 { u.to_i64() - 4294967296 } else { u.to_i64() }
+            let scaled = s * vol / 100
+            let c = if scaled > 2147483647 { 2147483647 } else if scaled < -2147483648 { -2147483648 } else { scaled }
+            let out = if c < 0 { c + 4294967296 } else { c }
+            data[i * 4] = (out % 256).to_u8()
+            data[i * 4 + 1] = ((out / 256) % 256).to_u8()
+            data[i * 4 + 2] = ((out / 65536) % 256).to_u8()
+            data[i * 4 + 3] = ((out / 16777216) % 256).to_u8()
+        }
+        return true
+    }
+    false
+}
+
+fn audio_worker_loop() -> () needs { BwWork, bloodwave.audioengine.BwAudio, std.tasks.Tasks } {
+    let handle = 0u64
+    let fmt_bits = 16u64
+    let fmt_float = false
+    let fmt_bitperfect = false
+    loop (tick: u64 = 0) {
+        if BwWork.should_stop() == 1 {
+            if handle != 0 {
+                let _ = bloodwave.audioengine.BwAudio.close(handle)
+                handle = 0
+            }
+            break
+        }
+        let kind = 0u64
+        let gen = 0u64
+        let a = 0u64
+        let b = 0u64
+        let c = 0u64
+        let len = 0u64
+        if BwWork.take(WORK_CH_AUDIO, mut kind, mut gen, mut a, mut b, mut c, mut len) == 1 {
+            let data = read_worker_payload(WORK_CH_AUDIO, len)
+            let _ = BwWork.done(WORK_CH_AUDIO)
+            if kind == AUDIO_OPEN {
+                if handle != 0 {
+                    let _ = bloodwave.audioengine.BwAudio.close(handle)
+                    handle = 0
+                }
+                let channels = unpack_channels_audio(c)
+                let bits = unpack_bits_audio(c)
+                let is_float = unpack_float_audio(c)
+                let bit_perfect = unpack_bitperfect_audio(c)
+                let is_float_u = if is_float { 1u64 } else { 0u64 }
+                let bp_u = if bit_perfect { 1u64 } else { 0u64 }
+                let rc = bloodwave.audioengine.BwAudio.open(a, channels, bits, is_float_u, bp_u, mut handle)
+                if rc == 0 {
+                    fmt_bits = bits
+                    fmt_float = is_float
+                    fmt_bitperfect = bit_perfect
+                    let backend = bloodwave.audioengine.BwAudio.backend(handle)
+                    let bp = bloodwave.audioengine.BwAudio.bitperfect(handle)
+                    let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_OPEN_OK, gen, backend.to_u64(), bp.to_u64(), 0, [])
+                } else {
+                    handle = 0
+                    let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_OPEN_ERR, gen, 0, 0, 0, [])
+                }
+            } else if kind == AUDIO_WRITE {
+                if handle == 0 {
+                    let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_WRITE_ERR, gen, a, b, 0, [])
+                } else {
+                    let volume = c & 65535u64
+                    let muted = ((c >> 16) & 1u64) == 1u64
+                    let effective = if muted { 0u64 } else { volume }
+                    if !fmt_bitperfect {
+                        let _applied = apply_pcm_gain(mut data, fmt_bits, fmt_float, effective)
+                    }
+                    let written = bloodwave.audioengine.BwAudio.write(handle, data.view_of())
+                    if written >= 0 && written.to_u64() == data.len() {
+                        let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_WRITE_OK, gen, a, b, written.to_u64(), [])
+                    } else {
+                        let _ = bloodwave.audioengine.BwAudio.close(handle)
+                        handle = 0
+                        let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_WRITE_ERR, gen, a, b, 0, [])
+                    }
+                }
+            } else if kind == AUDIO_CLOSE {
+                if handle != 0 {
+                    let _ = bloodwave.audioengine.BwAudio.close(handle)
+                    handle = 0
+                }
+                let _ = BwWork.complete(WORK_CH_AUDIO, AUDIO_CLOSED, gen, 0, 0, 0, [])
+            }
+            continue(tick + 1)
+        }
+        worker_pause(4)
+        continue(tick + 1)
+    }
+}
+fn search_worker_loop() -> () needs { BwWork, http.Client, std.tasks.Tasks } {
+    loop (tick: u64 = 0) {
+        if BwWork.should_stop() == 1 {
+            break
+        }
+        let kind = 0u64
+        let gen = 0u64
+        let a = 0u64
+        let b = 0u64
+        let c = 0u64
+        let len = 0u64
+        if BwWork.take(WORK_CH_SEARCH, mut kind, mut gen, mut a, mut b, mut c, mut len) == 1 {
+            let data = read_worker_payload(WORK_CH_SEARCH, len)
+            let _ = BwWork.done(WORK_CH_SEARCH)
+            let query = try { std.text.from_utf8(data)? } catch { e => "" }
+            let page_opt: Option<bloodwave.ytmusic.SearchPage> = try {
+                if a == 1 {
+                    .Some(bloodwave.ytmusic.search_page("", query)?)
+                } else {
+                    .Some(bloodwave.ytmusic.search_page(query, "")?)
+                }
+            } catch { e => .None }
+            match page_opt {
+                .Some(page) => {
+                    let wrapped = SearchTracksPayload { tracks: page.tracks, cursor: page.cursor }
+                    let encoded = std.json.encode<SearchTracksPayload>(wrapped)
+                    complete_text(WORK_CH_SEARCH, RES_SEARCH_OK, gen, 0, 0, 0, encoded)
+                }
+                .None => {
+                    let _ = BwWork.complete(WORK_CH_SEARCH, RES_SEARCH_ERR, gen, 0, 0, 0, [])
+                }
+            }
+            continue(tick + 1)
+        }
+        worker_pause(4)
+        continue(tick + 1)
+    }
+}
+
+fn art_worker_loop() -> () needs { BwWork, http.Client, std.tasks.Tasks } {
+    loop (tick: u64 = 0) {
+        if BwWork.should_stop() == 1 {
+            break
+        }
+        let kind = 0u64
+        let gen = 0u64
+        let a = 0u64
+        let b = 0u64
+        let c = 0u64
+        let len = 0u64
+        if BwWork.take(WORK_CH_ART, mut kind, mut gen, mut a, mut b, mut c, mut len) == 1 {
+            let data = read_worker_payload(WORK_CH_ART, len)
+            let _ = BwWork.done(WORK_CH_ART)
+            let video_id = try { std.text.from_utf8(data)? } catch { e => "" }
+            if kind == JOB_ART_FETCH && !video_id.is_empty() {
+                match art_fetch_pixels(video_id) {
+                    .Some(pixels) => {
+                        let _ = BwWork.complete(WORK_CH_ART, RES_ART_OK, gen, 0, 0, 0, pixels.view_of())
+                    }
+                    .None => {
+                        let _ = BwWork.complete(WORK_CH_ART, RES_ART_ERR, gen, 0, 0, 0, [])
+                    }
+                }
+            }
+            continue(tick + 1)
+        }
+        worker_pause(4)
+        continue(tick + 1)
+    }
+}
+
+fn decode_search_payload(data: Vec<u8>) -> Option<Vec<bloodwave.track.Track>> {
+    match decode_search_page_payload(data) {
+        .Some(page) => .Some(page.tracks),
+        .None => .None,
+    }
+}
+
+fn decode_search_page_payload(data: Vec<u8>) -> Option<SearchTracksPayload> {
+    let text = try { std.text.from_utf8(data)? } catch { e => return .None }
+    let decoded = try { std.json.decode<SearchTracksPayload>(text)? } catch { e => return .None }
+    .Some(decoded)
+}

@@ -1,0 +1,134 @@
+namespace bloodwave.mix
+
+@derive(Copy)
+pub struct MixOptions {
+    pub size: u64 = 20,
+    pub seed: u64 = 1,
+    pub avoid_same_artist: bool = true,
+}
+
+@overflow(wrap)
+fn mix_hash(text: str, seed: u64) -> u64 {
+    let h = 14695981039346656037u64 ^ seed
+    for i in 0..text.len() {
+        h = (h ^ text.byte(i).to_u64()) * 1099511628211u64
+    }
+    h
+}
+
+fn mix_key(track: bloodwave.track.Track) -> str {
+    if !track.video_id.is_empty() {
+        "v:${track.video_id}"
+    } else {
+        "t:${track.artist}|${track.title}"
+    }
+}
+
+fn mix_contains(tracks: Vec<bloodwave.track.Track>, track: bloodwave.track.Track) -> bool {
+    let key = mix_key(track)
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(existing) => if mix_key(existing) == key { return true },
+            .None => {}
+        }
+    }
+    false
+}
+
+pub fn mix_pool(candidates: Vec<bloodwave.track.Track>) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    for i in 0..candidates.len() {
+        match candidates.get_cloned(i) {
+            .Some(track) => {
+                if !track.title.trim().is_empty() && !mix_contains(out.clone(), track.clone()) {
+                    out.push(track)
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn mix_order(candidates: Vec<bloodwave.track.Track>, opts: MixOptions) -> Vec<bloodwave.track.Track> {
+    let pool = mix_pool(candidates)
+    let wanted = if opts.size == 0 || opts.size > pool.len() { pool.len() } else { opts.size }
+    let used: Vec<u64> = []
+    for i in 0..pool.len() {
+        used.push(0)
+    }
+    let out: Vec<bloodwave.track.Track> = []
+    let last_artist = ""
+    loop {
+        if out.len() >= wanted {
+            break
+        }
+        let best_idx = std.u64.MAX
+        let best_score = 0u64
+        let best_blocked = true
+        for i in 0..pool.len() {
+            let is_used = match used.get_cloned(i) {
+                .Some(x) => x == 1u64,
+                .None => true,
+            }
+            if !is_used {
+                match pool.get_cloned(i) {
+                    .Some(track) => {
+                        let artist = track.artist.trim().clone()
+                        let blocked = opts.avoid_same_artist && !last_artist.is_empty() && artist == last_artist
+                        let score = mix_hash(mix_key(track.clone()), opts.seed)
+                        let better = if best_idx == std.u64.MAX {
+                            true
+                        } else if blocked != best_blocked {
+                            !blocked
+                        } else {
+                            score > best_score
+                        }
+                        if better {
+                            best_idx = i
+                            best_score = score
+                            best_blocked = blocked
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        if best_idx == std.u64.MAX {
+            break
+        }
+        used[best_idx] = 1
+        match pool.get_cloned(best_idx) {
+            .Some(pick) => {
+                last_artist = pick.artist.trim().clone()
+                out.push(pick)
+            }
+            .None => {}
+        }
+    }
+    out
+}
+pub fn mix_from_library(catalog: Vec<bloodwave.media.CatalogItem>, likes: Vec<bloodwave.media.CatalogItem>, history: Vec<bloodwave.media.QueueEntry>, seed: u64, size: u64) -> Vec<bloodwave.track.Track> {
+    let candidates: Vec<bloodwave.track.Track> = []
+    for i in 0..catalog.len() {
+        match catalog.get_cloned(i) {
+            .Some(item) => candidates.push(item.track),
+            .None => {}
+        }
+    }
+    for i in 0..likes.len() {
+        match likes.get_cloned(i) {
+            .Some(item) => candidates.push(item.track),
+            .None => {}
+        }
+    }
+    for i in 0..history.len() {
+        match history.get_cloned(i) {
+            .Some(entry) => if !entry.track.video_id.is_empty() || entry.media.source == "local" {
+                candidates.push(entry.track)
+            },
+            .None => {}
+        }
+    }
+    mix_order(candidates, MixOptions { size: size, seed: seed, avoid_same_artist: true })
+}

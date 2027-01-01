@@ -58,6 +58,209 @@ test "empty queue advances nowhere" {
     assert p.current().is_none()
 }
 
+test "entries keep stable ids and media refs when songs repeat" {
+    let p = Player.new([dummy("a", "A"), dummy("a", "A")])
+    assert p.len() == 2
+    let first = match p.entries.get_cloned(0) {
+        .Some(e) => e,
+        .None => dummy_entry(),
+    }
+    let second = match p.entries.get_cloned(1) {
+        .Some(e) => e,
+        .None => dummy_entry(),
+    }
+    assert first.entry_id == 1 && second.entry_id == 2
+    assert first.media.id == "a" && second.media.id == "a"
+    assert first.media.source == "youtube_music"
+    assert p.find_entry(1) == 0 && p.find_entry(2) == 1
+    assert p.select(2) && p.index == 1 && p.current_id() == 2
+    assert !p.select(9)
+}
+
+test "play next inserts after the active entry without touching playback" {
+    let p = Player.new([dummy("a", "A"), dummy("c", "C")])
+    p.playing = true
+    p.position_ms = 1234
+    let before = p.revision
+    let id = p.play_next(dummy("b", "B"), "search")
+    assert id == 3
+    assert p.len() == 3 && p.index == 0 && p.position_ms == 1234 && p.playing
+    assert cur_title(p) == "A"
+    assert match p.entries.get_cloned(1) {
+        .Some(e) => e.track.title == "B" && e.entry_id == 3 && e.origin == "search",
+        .None => false,
+    }
+    assert p.preview_next(false).is_some()
+    assert match p.preview_next(false) {
+        .Some(e) => e.track.title == "B",
+        .None => false,
+    }
+    assert p.advance() && cur_title(p) == "B" && p.position_ms == 0
+    assert p.revision > before
+}
+
+test "add to queue appends duplicates with fresh entry ids" {
+    let p = Player.new([])
+    let first = p.add_to_queue(dummy("x", "X"), "search")
+    let second = p.add_to_queue(dummy("x", "X"), "local")
+    assert first == 1 && second == 2
+    assert p.len() == 2 && p.index == 0 && cur_title(p) == "X"
+    assert match p.entries.get_cloned(0) {
+        .Some(e) => e.media.id == "x",
+        .None => false,
+    }
+}
+
+test "removing the active entry advances to the next remaining entry" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C")])
+    assert p.select(2) && p.remove_entry(2)
+    assert cur_title(p) == "C" && p.index == 1
+    assert p.remove_entry(1)
+    assert cur_title(p) == "C" && p.index == 0
+    assert p.remove_entry(3)
+    assert p.entries.is_empty() && p.index == 0 && !p.remove_entry(99)
+}
+
+test "undo restores a removed entry at its original position" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B")])
+    assert p.remove_entry(1)
+    assert cur_title(p) == "B" && p.index == 0
+    assert p.undo()
+    assert p.len() == 2 && p.index == 0 && cur_title(p) == "A"
+    assert !p.undo()
+}
+
+test "clear queue and undo keep the queue order" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C")])
+    p.playing = true
+    p.clear_queue()
+    assert p.entries.is_empty() && !p.playing && p.index == 0
+    assert p.undo()
+    assert p.len() == 3 && p.index == 0
+    assert match p.entries.get_cloned(2) {
+        .Some(e) => e.entry_id == 3 && e.track.title == "C",
+        .None => false,
+    }
+}
+
+test "move entry reorders the queue and can be undone" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C")])
+    assert p.select(2)
+    assert p.move_entry(3, 0)
+    assert match p.entries.get_cloned(0) {
+        .Some(e) => e.entry_id == 3 && e.track.title == "C",
+        .None => false,
+    }
+    assert p.index == 2 && cur_title(p) == "B"
+    assert p.move_entry(1, 2)
+    assert match p.entries.get_cloned(2) {
+        .Some(e) => e.entry_id == 1,
+        .None => false,
+    }
+    assert p.undo()
+    assert match p.entries.get_cloned(0) {
+        .Some(e) => e.entry_id == 3 && e.track.title == "C",
+        .None => false,
+    }
+}
+
+test "one round shuffle never repeats and restore returns the original order" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C"), dummy("d", "D")])
+    assert p.select(2)
+    let before = p.current_id()
+    assert p.toggle_shuffle()
+    assert p.shuffle && p.current_id() == before && p.index == 0
+    let seen: Vec<u64> = []
+    seen.push(p.current_id())
+    while p.advance() {
+        seen.push(p.current_id())
+    }
+    assert seen.len() == 4
+    for i in 0..4 {
+        let id = match seen.get_cloned(i) {
+            .Some(x) => x,
+            .None => 0,
+        }
+        for j in 0..i {
+            if match seen.get_cloned(j) { .Some(x) => x, .None => 0 } == id {
+                assert false
+            }
+        }
+    }
+    let last_played = p.current_id()
+    assert p.restore_order()
+    assert !p.shuffle && p.current_id() == last_played && p.index < 4
+    assert match p.entries.get_cloned(0) {
+        .Some(e) => e.track.title == "A",
+        .None => false,
+    }
+}
+
+test "repeat one replays on natural end but manual next moves on" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B")])
+    p.cycle_repeat()
+    p.cycle_repeat()
+    assert p.repeat == .One
+    p.position_ms = 900
+    assert p.preview_next(true).is_some()
+    assert match p.preview_next(true) {
+        .Some(e) => e.track.title == "A",
+        .None => false,
+    }
+    assert p.finish_natural() && cur_title(p) == "A" && p.position_ms == 0
+    assert p.advance() && cur_title(p) == "B"
+    assert p.finish_natural() && cur_title(p) == "B" && p.position_ms == 0
+    p.repeat = .Off
+    assert p.finish_natural() == false
+}
+
+test "back after shuffle retries history and restart threshold is 3 seconds" {
+    let p = Player.new([dummy("a", "A"), dummy("b", "B"), dummy("c", "C")])
+    assert p.toggle_shuffle()
+    let first = p.current_id()
+    assert p.advance()
+    let second = p.current_id()
+    p.position_ms = 3500
+    assert p.back() && p.current_id() == second && p.position_ms == 0
+    assert p.back() && p.current_id() == first
+    assert p.back() && p.current_id() == first && p.position_ms == 0
+}
+
+test "shuffle order is deterministic, current first and complete" {
+    let ids: Vec<u64> = [1, 2, 3, 4, 5]
+    let (a, seed_a) = shuffle_order(ids.clone(), 3, 22222)
+    let (b, seed_b) = shuffle_order(ids.clone(), 3, 22222)
+    assert seed_a == seed_b && a.len() == 5 && b.len() == 5
+    assert match a.get_cloned(0) { .Some(x) => x == 3, .None => false }
+    for i in 0..5 {
+        let x = match a.get_cloned(i) { .Some(v) => v, .None => 0 }
+        let y = match b.get_cloned(i) { .Some(v) => v, .None => 0 }
+        assert x == y
+    }
+    let (c, _) = shuffle_order(ids, 3, seed_a)
+    assert c.len() == 5
+}
+
+test "play context is the only operation that replaces the queue" {
+    let p = Player.new([dummy("a", "A")])
+    p.playing = true
+    p.position_ms = 500
+    let id = p.play_next(dummy("b", "B"), "search")
+    assert id == 2 && p.len() == 2 && p.playing
+    assert p.play_context([dummy("z", "Z"), dummy("y", "Y")], 1, "search")
+    assert p.len() == 2 && p.index == 1 && cur_title(p) == "Y"
+    assert p.position_ms == 0 && !p.shuffle
+    assert match p.entries.get_cloned(0) {
+        .Some(e) => e.entry_id == 1 && e.origin == "search",
+        .None => false,
+    }
+    assert p.next_entry_id == 3
+}
+
+fn dummy_entry() -> bloodwave.media.QueueEntry {
+    bloodwave.media.entry_from_track(0, "", dummy("", ""))
+}
+
 test "natural end advances, wraps or repeats the current song" {
     let p = Player.new([dummy("a", "A"), dummy("b", "B")])
     p.position_ms = 1000
@@ -69,4 +272,81 @@ test "natural end advances, wraps or repeats the current song" {
     p.repeat = .One
     assert p.finish_natural() && p.index == 0
     assert p.advance() && p.index == 1
+}
+
+test "remove_ids keeps current and removes every listed occurrence" {
+    let (ids, current) = remove_ids([1, 2, 3, 4], 2, [3])
+    assert current == 2 && ids.len() == 3
+    assert match ids.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    assert match ids.get_cloned(1) { .Some(x) => x == 2, .None => false }
+    assert match ids.get_cloned(2) { .Some(x) => x == 4, .None => false }
+    let (dups, dup_current) = remove_ids([1, 2, 1, 3, 1], 2, [1])
+    assert dups.len() == 2 && dup_current == 2
+    assert match dups.get_cloned(0) { .Some(x) => x == 2, .None => false }
+    assert match dups.get_cloned(1) { .Some(x) => x == 3, .None => false }
+    let (keep, same) = remove_ids([1, 2, 1], 1, [2])
+    assert same == 1 && keep.len() == 2
+    assert match keep.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    assert match keep.get_cloned(1) { .Some(x) => x == 1, .None => false }
+    let (_, cleared) = remove_ids([1, 2], 2, [1, 2, 2])
+    assert cleared == 0
+}
+
+test "remove_ids picks forward then backward then stops" {
+    let (fwd_ids, fwd) = remove_ids([1, 2, 3, 4], 2, [2])
+    assert fwd == 3 && fwd_ids.len() == 3
+    assert match fwd_ids.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    assert match fwd_ids.get_cloned(1) { .Some(x) => x == 3, .None => false }
+    assert match fwd_ids.get_cloned(2) { .Some(x) => x == 4, .None => false }
+    let (back_ids, back) = remove_ids([1, 2, 3, 4], 4, [4])
+    assert back == 3 && back_ids.len() == 3
+    let (skip_ids, skip) = remove_ids([1, 2, 3, 4], 2, [2, 3])
+    assert skip == 4 && skip_ids.len() == 2
+    assert match skip_ids.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    assert match skip_ids.get_cloned(1) { .Some(x) => x == 4, .None => false }
+    let (fall_ids, fall) = remove_ids([1, 2, 3, 4], 2, [2, 3, 4])
+    assert fall == 1 && fall_ids.len() == 1
+    let (missing_ids, missing) = remove_ids([1, 2, 3], 99, [2])
+    assert missing == 1 && missing_ids.len() == 2
+    let (none_ids, none) = remove_ids([1, 2], 1, [1, 2])
+    assert none_ids.is_empty() && none == 0
+    let (empty_ids, empty) = remove_ids([], 5, [])
+    assert empty_ids.is_empty() && empty == 0
+}
+
+test "move_id moves entries and leaves missing or short queues alone" {
+    let (first_ids, first_cur) = move_id([1, 2, 3], 2, 1, 0)
+    assert first_cur == 2 && first_ids.len() == 3
+    assert match first_ids.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    assert match first_ids.get_cloned(1) { .Some(x) => x == 2, .None => false }
+    assert match first_ids.get_cloned(2) { .Some(x) => x == 3, .None => false }
+    let (last_ids, last_cur) = move_id([1, 2, 3], 1, 1, 9)
+    assert last_cur == 1 && last_ids.len() == 3
+    assert match last_ids.get_cloned(0) { .Some(x) => x == 2, .None => false }
+    assert match last_ids.get_cloned(1) { .Some(x) => x == 3, .None => false }
+    assert match last_ids.get_cloned(2) { .Some(x) => x == 1, .None => false }
+    let (mid_ids, mid_cur) = move_id([1, 2, 3, 4], 2, 4, 1)
+    assert mid_cur == 2 && mid_ids.len() == 4
+    assert match mid_ids.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    assert match mid_ids.get_cloned(1) { .Some(x) => x == 4, .None => false }
+    assert match mid_ids.get_cloned(2) { .Some(x) => x == 2, .None => false }
+    assert match mid_ids.get_cloned(3) { .Some(x) => x == 3, .None => false }
+    let (same_ids, same_cur) = move_id([1, 2, 3], 7, 2, 1)
+    assert same_cur == 7 && same_ids.len() == 3
+    assert match same_ids.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    assert match same_ids.get_cloned(1) { .Some(x) => x == 2, .None => false }
+    assert match same_ids.get_cloned(2) { .Some(x) => x == 3, .None => false }
+    let (missing_ids, missing_cur) = move_id([1, 2, 3], 2, 9, 0)
+    assert missing_cur == 2 && missing_ids.len() == 3
+    assert match missing_ids.get_cloned(0) { .Some(x) => x == 1, .None => false }
+    let (single_ids, single_cur) = move_id([5], 5, 5, 0)
+    assert single_cur == 5 && single_ids.len() == 1
+    let (empty_ids, empty_cur) = move_id([], 8, 1, 0)
+    assert empty_cur == 8 && empty_ids.is_empty()
+    let (dup_ids, dup_cur) = move_id([1, 2, 1, 3], 2, 1, 2)
+    assert dup_cur == 2 && dup_ids.len() == 4
+    assert match dup_ids.get_cloned(0) { .Some(x) => x == 2, .None => false }
+    assert match dup_ids.get_cloned(1) { .Some(x) => x == 1, .None => false }
+    assert match dup_ids.get_cloned(2) { .Some(x) => x == 1, .None => false }
+    assert match dup_ids.get_cloned(3) { .Some(x) => x == 3, .None => false }
 }

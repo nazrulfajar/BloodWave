@@ -1,0 +1,342 @@
+namespace bloodwave
+
+const ART_MAX_ENTRIES: u64 = 48
+const ART_MAX_PREFETCH: u64 = 36
+const ART_MAX_BYTES: u64 = 1572864
+const ART_THUMB_PX: u32 = 320
+
+struct ArtEntry {
+    video_id: str = ""
+    status: u64 = 0u64
+    image: Option<ui.ImageId> = .None,
+}
+
+struct ArtUpload {
+    video_id: str = ""
+    width: u64 = 0u64
+    height: u64 = 0u64
+    pixels: Vec<u8> = [],
+}
+
+struct ArtDone {
+    video_id: str = ""
+    image: Option<ui.ImageId> = .None,
+}
+
+fn artwork_index(s: State, video_id: str) -> u64 {
+    for i in 0..s.art_entries.len() {
+        match s.art_entries.get_cloned(i) {
+            .Some(e) => if e.video_id == video_id {
+                return i
+            },
+            .None => {}
+        }
+    }
+    std.u64.MAX
+}
+
+/// Frame-local lookup used while drawing: cached cover for a YouTube video id,
+/// or ImageId.none() so components fall back to their initial placeholder.
+fn artwork_id(s: State, video_id: str) -> ui.ImageId {
+    if !bloodwave.track.artwork_video_id_ok(video_id) {
+        return ui.ImageId.none()
+    }
+    let idx = artwork_index(s, video_id)
+    if idx == std.u64.MAX {
+        return ui.ImageId.none()
+    }
+    match s.art_entries.get_cloned(idx) {
+        .Some(e) => match e.image {
+            .Some(id) => id,
+            .None => ui.ImageId.none(),
+        },
+        .None => ui.ImageId.none(),
+    }
+}
+
+fn current_artwork_id(s: State) -> ui.ImageId {
+    match s.player.current() {
+        .Some(tr) => artwork_id(s, tr.video_id.clone()),
+        .None => ui.ImageId.none(),
+    }
+}
+
+fn art_mark(mut s: State, video_id: str, status: u64, image: Option<ui.ImageId>) {
+    for i in 0..s.art_entries.len() {
+        match s.art_entries.get_cloned(i) {
+            .Some(e) => if e.video_id == video_id {
+                s.art_entries[i] = ArtEntry { video_id: e.video_id.clone(), status: status, image: image }
+            },
+            .None => {}
+        }
+    }
+}
+
+fn art_mark_ready(mut s: State, video_id: str, id: ui.ImageId) -> bool {
+    let idx = artwork_index(s, video_id)
+    if idx == std.u64.MAX {
+        return false
+    }
+    match s.art_entries.get_cloned(idx) {
+        .Some(e) => {
+            s.art_entries[idx] = ArtEntry { video_id: e.video_id.clone(), status: 1u64, image: .Some(id) }
+            true
+        }
+        .None => false,
+    }
+}
+
+fn art_has_pending(s: State) -> bool {
+    for i in 0..s.art_entries.len() {
+        match s.art_entries.get_cloned(i) {
+            .Some(e) => if e.status == 0u64 {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn art_first_pending(s: State) -> u64 {
+    for i in 0..s.art_entries.len() {
+        match s.art_entries.get_cloned(i) {
+            .Some(e) => if e.status == 0u64 {
+                return i
+            },
+            .None => {}
+        }
+    }
+    std.u64.MAX
+}
+
+fn art_pick_victim(s: State) -> u64 {
+    for i in 0..s.art_entries.len() {
+        match s.art_entries.get_cloned(i) {
+            .Some(e) => if e.status == 2u64 {
+                return i
+            },
+            .None => {}
+        }
+    }
+    for i in 0..s.art_entries.len() {
+        match s.art_entries.get_cloned(i) {
+            .Some(e) => if e.status == 1u64 {
+                return i
+            },
+            .None => {}
+        }
+    }
+    0u64
+}
+
+fn art_request(mut s: State, video_id: str) -> bool {
+    if !bloodwave.track.artwork_video_id_ok(video_id) || artwork_index(s, video_id) != std.u64.MAX {
+        return false
+    }
+    if s.art_entries.len() >= ART_MAX_ENTRIES {
+        let victim = art_pick_victim(s)
+        match s.art_entries.get_cloned(victim) {
+            .Some(e) => match e.image {
+                .Some(id) => s.art_releases.push(id),
+                .None => {}
+            },
+            .None => {}
+        }
+        let kept: Vec<ArtEntry> = []
+        for i in 0..s.art_entries.len() {
+            if i != victim {
+                match s.art_entries.get_cloned(i) {
+                    .Some(e) => kept.push(e),
+                    .None => {}
+                }
+            }
+        }
+        s.art_entries = kept
+    }
+    s.art_entries.push(ArtEntry { video_id: video_id.clone(), status: 0u64, image: .None })
+    true
+}
+
+fn art_add_wanted(mut out: Vec<str>, video_id: str) {
+    if out.len() >= ART_MAX_PREFETCH || !bloodwave.track.artwork_video_id_ok(video_id) {
+        return
+    }
+    for i in 0..out.len() {
+        match out.get_cloned(i) {
+            .Some(existing) => if existing == video_id {
+                return
+            },
+            .None => {}
+        }
+    }
+    out.push(video_id.clone())
+}
+
+fn art_collect_wanted(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    match s.player.current() {
+        .Some(tr) => art_add_wanted(mut out, tr.video_id.clone()),
+        .None => {}
+    }
+    let n = s.player.entries.len()
+    for step in 0..12u64 {
+        if step < n {
+            let idx = (s.player.index + step) % n
+            match s.player.entries.get_cloned(idx) {
+                .Some(entry) => art_add_wanted(mut out, entry.track.video_id.clone()),
+                .None => {}
+            }
+        }
+    }
+    for i in 0..std.num.min(10u64, s.play_history.entries.len()) {
+        match s.play_history.entries.get_cloned(i) {
+            .Some(entry) => art_add_wanted(mut out, entry.track.video_id.clone()),
+            .None => {}
+        }
+    }
+    for i in 0..std.num.min(12u64, s.search_results.len()) {
+        match s.search_results.get_cloned(i) {
+            .Some(tr) => art_add_wanted(mut out, tr.video_id.clone()),
+            .None => {}
+        }
+    }
+    for i in 0..std.num.min(10u64, s.library.catalog.len()) {
+        match s.library.catalog.get_cloned(i) {
+            .Some(item) => art_add_wanted(mut out, item.track.video_id.clone()),
+            .None => {}
+        }
+    }
+    for i in 0..std.num.min(8u64, s.library.likes.len()) {
+        match s.library.likes.get_cloned(i) {
+            .Some(item) => art_add_wanted(mut out, item.track.video_id.clone()),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn art_sync(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.art_window.is_none() {
+        return
+    }
+    let wanted = art_collect_wanted(s)
+    for id in wanted {
+        let _ = art_request(mut s, id)
+    }
+    if art_has_pending(s) && !s.art_tick_waiting {
+        s.art_tick_waiting = true
+        cmds.after(std.time.millis(1), .ArtTick)
+    }
+}
+
+fn art_request_headers(url: str) -> Option<http.ClientRequest> {
+    try {
+        .Some(http.ClientRequest.get(url.clone())
+            .with_header("User-Agent", "Mozilla/5.0 BloodWave")?
+            .with_max_response_bytes(ART_MAX_BYTES)
+            .with_timeout(http.ClientTimeout { connect_ms: 4000u64, headers_ms: 6000u64, total_ms: 8000u64, idle_ms: 4000u64 }))
+    } catch {
+        e => .None,
+    }
+}
+
+fn art_download(url: str) -> Option<Vec<u8>> needs { http.Client } {
+    if !url.starts_with("https://i.ytimg.com/vi/") {
+        return .None
+    }
+    let req = match art_request_headers(url) {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let resp_opt: Option<http.ClientResponse> = try { .Some(http.execute_with_redirects(req, http.RedirectConfig {})?) } catch { e => .None }
+    let resp = match resp_opt {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    if resp.status != 200u16 || resp.body.is_empty() || resp.body.len() > ART_MAX_BYTES {
+        return .None
+    }
+    .Some(resp.body)
+}
+
+fn art_square_thumb(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let img = try { image.decode(bytes.view_of(), image.Caps { max_pixels: 6000000u64, max_chunks: 1024u64 })? } catch { e => return .None }
+    if img.w == 0u32 || img.h == 0u32 {
+        return .None
+    }
+    let side = if img.w < img.h { img.w } else { img.h }
+    let x0 = (img.w - side) / 2u32
+    let y0 = (img.h - side) / 2u32
+    let crop: Vec<u8> = Vec.with_capacity(side.to_u64() * side.to_u64() * 4u64)
+    for y in 0..side.to_u64() {
+        let start = ((y0.to_u64() + y) * img.w.to_u64() + x0.to_u64()) * 4u64
+        for i in 0..side.to_u64() * 4u64 {
+            crop.push(img.pixels[start + i])
+        }
+    }
+    let square = image.Image { w: side, h: side, pixels: crop }
+    let small = try { image.resize(square, ART_THUMB_PX, ART_THUMB_PX)? } catch { e => return .None }
+    .Some(small.pixels)
+}
+
+fn art_fetch_pixels(video_id: str) -> Option<Vec<u8>> needs { http.Client } {
+    let urls: Vec<str> = []
+    urls.push(bloodwave.track.artwork_url_highres(video_id.clone()))
+    urls.push(bloodwave.track.artwork_url_for(video_id.clone()))
+    for url in urls {
+        if !url.is_empty() {
+            let downloaded = art_download(url)
+            match downloaded {
+                .Some(bytes) => match art_square_thumb(bytes) {
+                    .Some(pixels) => return .Some(pixels),
+                    .None => {}
+                },
+                .None => {}
+            }
+        }
+    }
+    .None
+}
+
+fn art_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { BwWork } {
+    s.art_tick_waiting = false
+    match poll_channel(WORK_CH_ART) {
+        .Some(r) => {
+            if s.art_inflight {
+                let vid = s.art_pending_video.clone()
+                s.art_inflight = false
+                s.art_pending_video = ""
+                if r.kind == RES_ART_OK && !vid.is_empty() && !r.data.is_empty() {
+                    let pixels = r.data
+                    s.art_uploads.push(ArtUpload { video_id: vid.clone(), width: ART_THUMB_PX.to_u64(), height: ART_THUMB_PX.to_u64(), pixels: move pixels })
+                    art_mark(mut s, vid, 3u64, .None)
+                } else if !vid.is_empty() {
+                    art_mark(mut s, vid, 2u64, .None)
+                }
+            }
+        }
+        .None => {}
+    }
+    if !s.art_inflight {
+        let idx = art_first_pending(s)
+        if idx != std.u64.MAX {
+            let vid = match s.art_entries.get_cloned(idx) {
+                .Some(e) => e.video_id.clone(),
+                .None => "",
+            }
+            if !vid.is_empty() {
+                if work_submit_text(WORK_CH_ART, JOB_ART_FETCH, 0, 0, 0, 0, vid.clone()) {
+                    s.art_inflight = true
+                    s.art_pending_video = vid
+                } else {
+                    art_mark(mut s, vid, 2u64, .None)
+                }
+            }
+        }
+    }
+    if (art_has_pending(s) || s.art_inflight) && !s.art_tick_waiting {
+        s.art_tick_waiting = true
+        cmds.after(std.time.millis(4), .ArtTick)
+    }
+}

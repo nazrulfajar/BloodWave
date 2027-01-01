@@ -1,0 +1,190 @@
+namespace bloodwave
+
+test "worker pcm metadata packs rate channels bits float and live flag" {
+    let meta = pack_pcm_meta(48000, 2, 16, false, false)
+    assert unpack_rate(meta) == 48000
+    assert unpack_channels(meta) == 2
+    assert unpack_bits(meta) == 16
+    assert !unpack_is_float(meta)
+    assert !unpack_extra(meta)
+    let live = pack_pcm_meta(44100, 1, 24, true, true)
+    assert unpack_rate(live) == 44100
+    assert unpack_channels(live) == 1
+    assert unpack_bits(live) == 24
+    assert unpack_is_float(live)
+    assert unpack_extra(live)
+}
+
+test "worker audio format packs channels bits float and bitperfect" {
+    let p = pack_audio_format(2, 16, false, true)
+    assert unpack_channels_audio(p) == 2
+    assert unpack_bits_audio(p) == 16
+    assert !unpack_float_audio(p)
+    assert unpack_bitperfect_audio(p)
+    let q = pack_audio_format(1, 32, true, false)
+    assert unpack_channels_audio(q) == 1
+    assert unpack_bits_audio(q) == 32
+    assert unpack_float_audio(q)
+    assert !unpack_bitperfect_audio(q)
+}
+
+test "worker hls payload roundtrips manifest endlist sequence and segments" {
+    let playlist = bloodwave.hls.Playlist {
+        segments: [
+            bloodwave.hls.Segment { uri: "seg1.ts", duration_ms: 6000 },
+            bloodwave.hls.Segment { uri: "seg2.ts?x=1", duration_ms: 6000 },
+        ],
+        media_sequence: 42,
+        target_duration_s: 6,
+        endlist: false,
+    }
+    let text = encode_hls_payload("https://example.test/master.m3u8?token=abc", playlist)
+    let decoded = match decode_hls_payload(text.clone()) {
+        .Some(d) => d,
+        .None => DecodedHls {
+            manifest_url: "",
+            playlist: bloodwave.hls.Playlist { segments: [], media_sequence: 0, target_duration_s: 0, endlist: false },
+        },
+    }
+    assert decoded.manifest_url == "https://example.test/master.m3u8?token=abc"
+    assert decoded.playlist.media_sequence == 42
+    assert !decoded.playlist.endlist
+    assert decoded.playlist.segments.len() == 2
+    match decoded.playlist.segments.get_cloned(1) {
+        .Some(seg) => assert seg.uri == "seg2.ts?x=1" && seg.duration_ms == 6000,
+        .None => assert false,
+    }
+    assert decode_hls_payload("").is_none()
+    assert decode_hls_payload("only\none").is_none()
+}
+
+test "worker chunk payload splits url and binary body" {
+    let data: Vec<u8> = []
+    let url = "https://example.test/chunk?sig=1"
+    for i in 0..url.len() {
+        data.push(url.byte(i))
+    }
+    data.push(10u8)
+    data.push(0u8)
+    data.push(255u8)
+    data.push(10u8)
+    let (out_url, body) = split_chunk_payload(data)
+    assert out_url == url
+    assert body.len() == 3
+    assert body[0] == 0u8 && body[1] == 255u8 && body[2] == 10u8
+    let (bad_url, empty) = split_chunk_payload([1u8, 2u8])
+    assert bad_url.is_empty() && empty.is_empty()
+}
+
+test "worker chunk payload packs url and binary body through one buffer" {
+    let url = "https://example.test/chunk?sig=2"
+    let body: Vec<u8> = [0u8, 255u8, 10u8, 7u8]
+    let packed = pack_chunk_payload(url, body)
+    let (out_url, out_body) = split_chunk_payload(packed)
+    assert out_url == url
+    assert out_body.len() == 4
+    assert out_body[0] == 0u8 && out_body[1] == 255u8 && out_body[2] == 10u8 && out_body[3] == 7u8
+}
+
+test "worker search payload roundtrips unicode tracks" {
+    let tracks: Vec<bloodwave.track.Track> = []
+    tracks.push(bloodwave.track.Track {
+        video_id: "abcDEF_-1",
+        title: "Café 東京",
+        artist: "Artis — Uji",
+        album: "Album \"Satu\"",
+        duration_ms: 185000,
+        disc_no: 2,
+        track_no: 7,
+        kind: "song",
+    })
+    let wrapped = SearchTracksPayload { tracks: tracks }
+    let encoded = std.json.encode<SearchTracksPayload>(wrapped)
+    let bytes = text_to_bytes(encoded)
+    let decoded = match decode_search_payload(bytes) {
+        .Some(x) => x,
+        .None => [],
+    }
+    assert decoded.len() == 1
+    match decoded.get_cloned(0) {
+        .Some(tr) => {
+            assert tr.video_id == "abcDEF_-1"
+            assert tr.title == "Café 東京"
+            assert tr.artist == "Artis — Uji"
+            assert tr.duration_ms == 185000 && tr.disc_no == 2 && tr.track_no == 7
+        }
+        .None => assert false,
+    }
+}
+
+test "worker reset clears live retry state and tick polling flags" {
+    let s = initial_state()
+    s.phase = .Hls
+    s.live_mode = true
+    s.live_inflight = true
+    s.live_retry_wait = true
+    s.live_wait_ticks = 77
+    s.local_open_pending = true
+    s.pending_local_path = "x.wav"
+    reset_loading(mut s)
+    assert s.phase == .Idle
+    assert !s.live_mode && !s.live_inflight && !s.live_retry_wait && s.live_wait_ticks == 0
+    assert !s.local_open_pending && s.pending_local_path.is_empty()
+    assert !needs_polling(s)
+}
+test "worker bus keeps only newest pending job and copies bounded payloads" {
+    provide { BwWork } {
+        let _ = BwWork.reset()
+        assert work_submit_text(WORK_CH_MEDIA, JOB_RESOLVE, 7, 1, 2, 3, "first")
+        assert work_submit_text(WORK_CH_MEDIA, JOB_RESOLVE, 8, 4, 5, 6, "second")
+        let kind = 0u64
+        let gen = 0u64
+        let a = 0u64
+        let b = 0u64
+        let c = 0u64
+        let len = 0u64
+        assert BwWork.take(WORK_CH_MEDIA, mut kind, mut gen, mut a, mut b, mut c, mut len) == 1
+        assert kind == JOB_RESOLVE && gen == 8 && a == 4 && b == 5 && c == 6 && len == 6
+        let payload = read_worker_payload(WORK_CH_MEDIA, len)
+        let _ = BwWork.done(WORK_CH_MEDIA)
+        let text = try { std.text.from_utf8(payload)? } catch { e => "" }
+        assert text == "second"
+        assert BwWork.take(WORK_CH_MEDIA, mut kind, mut gen, mut a, mut b, mut c, mut len) == 0
+        let _ = BwWork.complete(WORK_CH_MEDIA, RES_DECODED_PCM, 8, 1, 2, 3, [1u8, 2u8, 3u8])
+        let r = match poll_channel(WORK_CH_MEDIA) {
+            .Some(x) => x,
+            .None => WorkResult { data: [] },
+        }
+        assert r.kind == RES_DECODED_PCM && r.gen == 8 && r.a == 1 && r.b == 2 && r.c == 3
+        assert r.data.len() == 3 && r.data[0] == 1u8 && r.data[2] == 3u8
+        assert poll_channel(WORK_CH_MEDIA).is_none()
+        let _ = BwWork.request_stop()
+        assert BwWork.should_stop() == 1
+        let _ = BwWork.reset()
+        assert BwWork.should_stop() == 0
+    }
+}
+test "worker pcm gain scales 16 24 32 bit integer samples and leaves float untouched" {
+    let s16: Vec<u8> = [232u8, 3u8, 24u8, 252u8]
+    assert apply_pcm_gain(mut s16, 16, false, 50)
+    assert s16[0] == 244u8 && s16[1] == 1u8
+    assert s16[2] == 12u8 && s16[3] == 254u8
+    let muted: Vec<u8> = [232u8, 3u8]
+    assert apply_pcm_gain(mut muted, 16, false, 0)
+    assert muted[0] == 0u8 && muted[1] == 0u8
+    let unchanged: Vec<u8> = [232u8, 3u8]
+    assert !apply_pcm_gain(mut unchanged, 16, false, 100)
+    assert unchanged[0] == 232u8
+    let s24: Vec<u8> = [160u8, 134u8, 1u8]
+    assert apply_pcm_gain(mut s24, 24, false, 50)
+    assert s24[0] == 80u8 && s24[1] == 195u8 && s24[2] == 0u8
+    let flt: Vec<u8> = [0u8, 0u8, 128u8, 63u8]
+    assert !apply_pcm_gain(mut flt, 32, true, 50)
+    assert flt[2] == 128u8
+}
+
+test "worker lrc sidecar swaps extension and keeps directories" {
+    assert lrc_sidecar_path("C:\\\\Music\\\\Lagu.flac") == "C:\\\\Music\\\\Lagu.lrc"
+    assert lrc_sidecar_path("/music/song.wav") == "/music/song.lrc"
+    assert lrc_sidecar_path("C:\\\\Music\\\\folder.v1\\\\song") == "C:\\\\Music\\\\folder.v1\\\\song.lrc"
+}

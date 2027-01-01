@@ -1,0 +1,238 @@
+namespace bloodwave
+
+// FigCraft tokens and frame-local styles. Rebuild these IDs for each view.
+fn bw_icon_red() -> ui.Color { ui.Color.srgb(255u8, 36u8, 54u8, 1.0) }
+fn bw_red() -> ui.Color { ui.Color.srgb(220u8, 31u8, 58u8, 1.0) }
+
+fn bw_nav_text_muted() -> ui.Color { ui.Color.srgb(170u8, 165u8, 169u8, 1.0) }
+
+fn bw_accent() -> ui.Color { ui.Color.srgb(255u8, 113u8, 132u8, 1.0) }
+
+fn bw_canvas() -> ui.Color { ui.Color.srgb(14u8, 14u8, 14u8, 1.0) }
+
+fn bw_bar() -> ui.Color { ui.Color.srgb(25u8, 24u8, 26u8, 1.0) }
+
+fn bw_surface() -> ui.Color { ui.Color.srgb(34u8, 33u8, 36u8, 1.0) }
+
+fn bw_control() -> ui.Color { ui.Color.srgb(48u8, 45u8, 49u8, 1.0) }
+
+fn bw_text() -> ui.Color { ui.Color.srgb(250u8, 248u8, 248u8, 1.0) }
+
+fn bw_muted() -> ui.Color { ui.Color.srgb(189u8, 185u8, 188u8, 1.0) }
+
+fn bw_faint() -> ui.Color { ui.Color.srgb(201u8, 185u8, 189u8, 1.0) }
+
+fn bw_hero() -> ui.Color { ui.Color.srgb(100u8, 24u8, 42u8, 1.0) }
+
+fn bw_nav_on_bg() -> ui.Color { ui.Color.srgb(57u8, 32u8, 39u8, 1.0) }
+
+fn bw_sun() -> ui.Color { ui.Color.srgb(255u8, 132u8, 90u8, 1.0) }
+
+fn bw_placeholder() -> ui.Color { ui.Color.srgb(170u8, 165u8, 169u8, 1.0) }
+
+fn bw_chevron() -> ui.Color { ui.Color.srgb(152u8, 152u8, 159u8, 1.0) }
+
+fn bw_mini_bg() -> ui.Color { ui.Color.srgb(48u8, 36u8, 41u8, 1.0) }
+
+fn bw_switch_off() -> ui.Color { ui.Color.srgb(85u8, 85u8, 90u8, 1.0) }
+
+fn bw_tab_on_bg() -> ui.Color { ui.Color.srgb(72u8, 37u8, 46u8, 1.0) }
+
+fn bw_tabbar_bg() -> ui.Color { ui.Color.srgb(37u8, 36u8, 39u8, 1.0) }
+
+fn bw_recap_bg() -> ui.Color { ui.Color.srgb(100u8, 24u8, 42u8, 1.0) }
+
+fn bw_wave_hot() -> ui.Color { ui.Color.srgb(255u8, 148u8, 120u8, 1.0) }
+
+fn bw_sun_hot() -> ui.Color { ui.Color.srgb(255u8, 116u8, 93u8, 1.0) }
+
+fn bw_border_chip() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.085) }
+
+fn bw_border() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.13) }
+
+fn bw_border_soft() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) }
+
+fn bw_track() -> ui.Color { ui.Color.srgb(82u8, 75u8, 79u8, 1.0) }
+
+fn bw_glow_a() -> ui.Color { ui.Color.srgb(57u8, 17u8, 24u8, 1.0) }
+
+fn bw_glow_b() -> ui.Color { ui.Color.srgb(32u8, 16u8, 20u8, 1.0) }
+
+fn bw_glow_c() -> ui.Color { ui.Color.srgb(14u8, 14u8, 14u8, 1.0) }
+
+@derive(Copy)
+struct DesignStyles {
+    pub canvas_bg: ui.StyleId,
+    pub bar_bg: ui.StyleId,
+    pub panel: ui.StyleId,
+    pub queue_bg: ui.StyleId,
+    pub player_bg: ui.StyleId,
+    pub hero_red: ui.StyleId,
+    pub cover_sm: ui.StyleId,
+    pub cover_md: ui.StyleId,
+    pub cover_lg: ui.StyleId,
+    pub cover_hero: ui.StyleId,
+    pub nav_on: ui.StyleId,
+    pub nav_off: ui.StyleId,
+    pub chip_on: ui.StyleId,
+    pub chip_off: ui.StyleId,
+    pub btn_red: ui.StyleId,
+    pub btn_ghost: ui.StyleId,
+    pub btn_ghost_on: ui.StyleId,
+    pub field: ui.StyleId,
+    pub toggle_on: ui.StyleId,
+    pub toggle_off: ui.StyleId,
+    pub knob: ui.StyleId,
+    pub txt_page: ui.StyleId,
+    pub txt_section: ui.StyleId,
+    pub txt_section24: ui.StyleId,
+    pub txt_section_mobile: ui.StyleId,
+    pub txt_card: ui.StyleId,
+    pub txt_card_on: ui.StyleId,
+    pub txt_white16: ui.StyleId,
+    pub txt_muted14: ui.StyleId,
+    pub txt_muted13: ui.StyleId,
+    pub txt_muted16: ui.StyleId,
+    pub txt_accent15: ui.StyleId,
+    pub txt_accent14: ui.StyleId,
+    pub txt_accent13: ui.StyleId,
+    pub txt_nav: ui.StyleId,
+    pub txt_nav_on: ui.StyleId,
+    pub txt_brand: ui.StyleId,
+    pub txt_mark: ui.StyleId,
+    pub txt_hero_name: ui.StyleId,
+    pub txt_big36: ui.StyleId,
+    pub txt_number: ui.StyleId,
+    pub txt_time: ui.StyleId,
+    pub txt_lyric: ui.StyleId,
+    pub txt_lyric_now: ui.StyleId,
+    pub txt_lyric_big: ui.StyleId,
+    pub txt_lyric_big_now: ui.StyleId,
+    pub letter_sm: ui.StyleId,
+    pub letter_md: ui.StyleId,
+    pub letter_lg: ui.StyleId,
+    pub letter_hero: ui.StyleId,
+    pub txt_sun: ui.StyleId,
+    pub glow_top: ui.StyleId,
+    pub glow_bot: ui.StyleId,
+    pub divider: ui.StyleId,
+    pub nav_ind: ui.StyleId,
+    pub btn_flat: ui.StyleId,
+    pub btn_bar: ui.StyleId,
+    pub btn_bar_on: ui.StyleId,
+    pub btn_bare: ui.StyleId,
+    pub cover_xs: ui.StyleId,
+    pub txt_bar_title: ui.StyleId,
+    pub count_badge: ui.StyleId,
+    pub txt_badge: ui.StyleId,
+    pub search_shell: ui.StyleId,
+    pub btn_circle: ui.StyleId,
+    pub btn_circle_on: ui.StyleId,
+    pub btn_play: ui.StyleId,
+    pub txt_link: ui.StyleId,
+    pub txt_muted_small: ui.StyleId,
+    pub txt_nav_muted: ui.StyleId,
+    pub cover_card: ui.StyleId,
+    pub cover_playlist: ui.StyleId,
+    pub progress_bg: ui.StyleId,
+    pub txt_white15: ui.StyleId,
+    pub txt_seeknum: ui.StyleId,
+    pub txt_time_r: ui.StyleId,
+    pub txt_time_l: ui.StyleId,
+    pub queue_panel: ui.StyleId,
+    pub txt_queue_title: ui.StyleId,
+    pub txt_section18: ui.StyleId,
+    pub txt_white16m: ui.StyleId,
+    pub txt_white_accent16: ui.StyleId,
+    pub txt_card14: ui.StyleId,
+    pub txt_card14_on: ui.StyleId,
+}
+
+fn bw_styles<M>(mut v: ui.View<M>) -> DesignStyles {
+    DesignStyles {
+        canvas_bg: v.style(ui.Style { bg: .Some(bw_canvas()) }),
+        bar_bg: v.style(ui.Style { bg: .Some(bw_bar()) }),
+        panel: v.style(ui.Style { bg: .Some(bw_surface()), radius: 16.0, pad: ui.Insets.all(16.0), clip_children: true }),
+        queue_bg: v.style(ui.Style { bg: .Some(bw_bar()), pad: ui.Insets.all(18.0) }),
+        player_bg: v.style(ui.Style { bg: .Some(bw_bar()) }),
+        search_shell: v.style(ui.Style { bg: .Some(bw_control()), radius: 24.0, border_w: 1.0, border: .Some(bw_border()), pad: ui.Insets { left: 19.0, top: 0.0, right: 16.0, bottom: 0.0 } }),
+        btn_circle: v.style(ui.Style { bg: .Some(bw_control()), corners: .Circle, border_w: 1.0, border: .Some(bw_border()) }),
+        btn_circle_on: v.style(ui.Style { bg: .Some(bw_red()), corners: .Circle }),
+        btn_play: v.style(ui.Style { bg: .Some(bw_red()), corners: .Circle }),
+        txt_link: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM), text_align: .Some(.Right), text_trim: ui.TextTrim.Cap }),
+        txt_muted_small: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }),
+        txt_nav_muted: v.style(ui.Style { color: .Some(bw_nav_text_muted()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }),
+        cover_card: v.style(ui.Style { bg: .Some(bw_control()), radius: 16.0, clip_children: true }),
+        cover_playlist: v.style(ui.Style { bg: .Some(bw_control()), radius: 16.0, clip_children: true }),
+        progress_bg: v.style(ui.Style { bg: .Some(bw_track()), radius: 2.0 }),
+        txt_white15: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }),
+        txt_seeknum: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }),
+        txt_time_r: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_align: .Some(.Right), text_trim: ui.TextTrim.Cap }),
+        txt_time_l: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_align: .Some(.Left), text_trim: ui.TextTrim.Cap }),
+        queue_panel: v.style(ui.Style { bg: .Some(bw_bar()) }),
+        txt_queue_title: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD) }),
+        txt_section18: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }),
+        txt_white16m: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }),
+        txt_white_accent16: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }),
+        txt_card14: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }),
+        txt_card14_on: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }),
+        hero_red: v.style(ui.Style { bg: .Some(bw_hero()), radius: 18.0, pad: ui.Insets.all(24.0), clip_children: true }),
+        cover_sm: v.style(ui.Style { bg: .Some(bw_control()), radius: 12.0, clip_children: true }),
+        cover_md: v.style(ui.Style { bg: .Some(bw_control()), radius: 16.0, clip_children: true }),
+        cover_lg: v.style(ui.Style { bg: .Some(bw_control()), radius: 16.0, clip_children: true }),
+        cover_hero: v.style(ui.Style { bg: .Some(bw_control()), radius: 22.0, clip_children: true }),
+        cover_xs: v.style(ui.Style { bg: .Some(bw_control()), radius: 12.0, clip_children: true }),
+        glow_top: v.style(ui.Style { gradient: .Some(ui.Gradient { from: bw_glow_a(), to: bw_glow_b(), vertical: true }) }),
+        glow_bot: v.style(ui.Style { gradient: .Some(ui.Gradient { from: bw_glow_b(), to: bw_glow_c(), vertical: true }) }),
+        divider: v.style(ui.Style { bg: .Some(bw_border_soft()) }),
+        nav_ind: v.style(ui.Style { bg: .Some(bw_red()), radius: 1.5 }),
+        btn_flat: v.style(ui.Style { bg: .Some(bw_surface()), radius: 24.0, color: .Some(bw_text()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        btn_bar: v.style(ui.Style { bg: .Some(bw_surface()), radius: 24.0, color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        btn_bar_on: v.style(ui.Style { bg: .Some(bw_surface()), radius: 24.0, color: .Some(bw_accent()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        btn_bare: v.style(ui.Style { bg: .Some(bw_canvas()), radius: 20.0, color: .Some(bw_muted()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        txt_bar_title: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) }),
+        count_badge: v.style(ui.Style { bg: .Some(bw_control()), radius: 12.0 }),
+        txt_badge: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM), text_align: .Some(.Center), text_trim: ui.TextTrim.Cap }),
+        nav_on: v.style(ui.Style { bg: .Some(bw_nav_on_bg()), radius: 13.0 }),
+        nav_off: v.style(ui.Style { bg: .Some(bw_bar()), radius: 13.0 }),
+        chip_on: v.style(ui.Style { bg: .Some(bw_red()), radius: 11.0, color: .Some(bw_text()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        chip_off: v.style(ui.Style { bg: .Some(bw_surface()), radius: 11.0, border_w: 1.0, border: .Some(bw_border_chip()), color: .Some(bw_text()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        btn_red: v.style(ui.Style { bg: .Some(bw_red()), radius: 24.0, color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        btn_ghost: v.style(ui.Style { bg: .Some(bw_control()), radius: 24.0, border_w: 1.0, border: .Some(bw_border()), color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        btn_ghost_on: v.style(ui.Style { bg: .Some(bw_surface()), radius: 12.0, color: .Some(bw_accent()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), text_trim: ui.TextTrim.Cap, text_align: .Some(.Center) }),
+        field: v.style(ui.Style { bg: .Some(bw_control()), radius: 24.0, border_w: 1.0, border: .Some(bw_border()), pad: ui.Insets.xy(18.0, 8.0), color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_REGULAR) }),
+        toggle_on: v.style(ui.Style { bg: .Some(bw_red()), radius: 16.0 }),
+        toggle_off: v.style(ui.Style { bg: .Some(bw_switch_off()), radius: 16.0 }),
+        knob: v.style(ui.Style { bg: .Some(bw_text()), radius: 13.0 }),
+        txt_page: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(34.0, ui.FACE_BOLD) }),
+        txt_section: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(26.0, ui.FACE_BOLD) }),
+        txt_section24: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(24.0, ui.FACE_BOLD) }),
+        txt_section_mobile: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(23.0, ui.FACE_BOLD) }),
+        txt_card: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        txt_card_on: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        txt_white16: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_REGULAR) }),
+        txt_muted14: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }),
+        txt_muted13: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }),
+        txt_muted16: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(16.0, ui.FACE_REGULAR) }),
+        txt_accent15: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) }),
+        txt_accent14: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }),
+        txt_accent13: v.style(ui.Style { color: .Some(bw_accent()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }),
+        txt_nav: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }),
+        txt_nav_on: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }),
+        txt_brand: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD) }),
+        txt_mark: v.style(ui.Style { color: .Some(bw_red()), font: ui.Font.sized(20.0, ui.FACE_BOLD) }),
+        txt_hero_name: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(48.0, ui.FACE_BOLD) }),
+        txt_big36: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(36.0, ui.FACE_BOLD) }),
+        txt_number: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(80.0, ui.FACE_BOLD) }),
+        txt_time: v.style(ui.Style { color: .Some(bw_muted()), font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO) }),
+        txt_lyric: v.style(ui.Style { color: .Some(bw_faint()), font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) }),
+        txt_lyric_now: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(28.0, ui.FACE_BOLD) }),
+        txt_lyric_big: v.style(ui.Style { color: .Some(bw_faint()), font: ui.Font.sized(34.0, ui.FACE_SEMIBOLD) }),
+        txt_lyric_big_now: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(34.0, ui.FACE_BOLD) }),
+        letter_sm: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(20.0, ui.FACE_BOLD) }),
+        letter_md: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(24.0, ui.FACE_BOLD) }),
+        letter_lg: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(44.0, ui.FACE_BOLD) }),
+        letter_hero: v.style(ui.Style { color: .Some(bw_text()), font: ui.Font.sized(84.0, ui.FACE_BOLD) }),
+        txt_sun: v.style(ui.Style { color: .Some(bw_sun()), font: ui.Font.sized(44.0, ui.FACE_BOLD) }),
+    }
+}

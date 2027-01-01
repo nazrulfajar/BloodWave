@@ -1,0 +1,414 @@
+namespace bloodwave.playlist
+
+fn pt_track(id: str, title: str, artist: str, album: str, duration_ms: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_ms: duration_ms,
+        disc_no: 0,
+        track_no: 0,
+        kind: "",
+    }
+}
+
+fn pt_item(track: bloodwave.track.Track) -> bloodwave.media.CatalogItem {
+    bloodwave.media.CatalogItem { media: bloodwave.media.media_for_track(track.clone()), track: track.clone() }
+}
+
+fn pt_local(path: str, title: str) -> bloodwave.media.CatalogItem {
+    let track = bloodwave.track.Track {
+        video_id: "",
+        title: title.clone(),
+        artist: "Local file",
+        album: "",
+        duration_ms: 0,
+        disc_no: 0,
+        track_no: 0,
+        kind: "",
+    }
+    bloodwave.media.CatalogItem { media: bloodwave.media.local_media(path), track: track }
+}
+
+fn pt_titles(p: Playlist) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..p.items.len() {
+        match p.items.get_cloned(i) {
+            .Some(item) => out.push(item.track.title.clone()),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn pt_ids(p: Playlist) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..p.items.len() {
+        match p.items.get_cloned(i) {
+            .Some(item) => out.push(item.occurrence_id),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn pt_keys(p: Playlist) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..p.items.len() {
+        match p.items.get_cloned(i) {
+            .Some(item) => out.push(bloodwave.media.media_key(item.media)),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn pt_sorted_p() -> Playlist {
+    let t1 = pt_track("t1", "beta", "Zed", "B", 3000)
+    t1.disc_no = 1
+    t1.track_no = 2
+    let t2 = pt_track("t2", "Alpha", "amy", "A", 1000)
+    t2.disc_no = 1
+    t2.track_no = 2
+    let t3 = pt_track("t3", "Gamma", "Amy", "A", 2000)
+    t3.disc_no = 1
+    t3.track_no = 1
+    let t4 = pt_track("t4", "alpha", "amy", "A", 500)
+    t4.disc_no = 1
+    t4.track_no = 3
+    let p = Playlist.new("pl_sort", "Sort", "alice")
+    let _ = p.add_catalog(pt_item(t1), false)
+    let _ = p.add_catalog(pt_item(t2), false)
+    let _ = p.add_catalog(pt_item(t3), false)
+    let _ = p.add_catalog(pt_item(t4), false)
+    p
+}
+
+test "playlist new validates identity title owner and defaults" {
+    let p = Playlist.new("pl_1", " Sore ", "alice")
+    assert validate_playlist(p.clone())
+    assert p.id == "pl_1" && p.title == "Sore" && p.owner == "alice"
+    assert p.visibility == "private" && p.items.is_empty() && p.next_occurrence_id == 1
+    assert p.collaborators.is_empty() && p.readers.is_empty()
+    assert !validate_playlist(Playlist.new("../escape", "Sore", "alice"))
+    assert !validate_playlist(Playlist.new("pl_1", "   ", "alice"))
+    assert validate_playlist(Playlist.new("pl_1", "Sore", "bad user"))
+    let fallback = Playlist.new("pl_1", "Sore", "bad user")
+    assert fallback.owner == "guest"
+    assert validate_playlist(fallback)
+    assert visibility_from_label("Public") == .Some(.Public)
+    assert visibility_from_label("unlisted") == .Some(.Unlisted)
+    assert visibility_from_label("friends").is_none()
+    assert role_from_label("Owner") == .Some(.Owner)
+    assert role_from_label("collaborator") == .Some(.Collaborator)
+    assert role_from_label("reader") == .Some(.Reader)
+    assert role_from_label("admin").is_none()
+    assert sort_from_label("Artist") == .Artist
+    assert sort_from_label("weird") == .Manual
+}
+
+test "playlist rename description cover and visibility normalize and reject bad input" {
+    let p = Playlist.new("pl_1", "Sore", "alice")
+    assert p.rename(" Pagi ")
+    assert p.title == "Pagi"
+    assert !p.rename("")
+    assert !p.rename("bad\nname")
+    assert p.title == "Pagi"
+    assert p.set_description("baris satu\nbaris dua")
+    assert p.description == "baris satu\nbaris dua"
+    assert p.set_cover(" gradient ")
+    assert p.cover == "gradient"
+    assert !p.set_cover("bad\ncover")
+    assert p.set_visibility("Public")
+    assert p.visibility == "public"
+    assert p.set_visibility("unlisted")
+    assert p.visibility == "unlisted"
+    assert !p.set_visibility("friends")
+    assert p.visibility == "unlisted"
+    assert validate_playlist(p)
+}
+
+test "playlist keeps duplicate occurrences with unique occurrence ids and duplicate check" {
+    let p = Playlist.new("pl_1", "Campur", "alice")
+    let a = pt_track("a", "Alpha", "Artis A", "Album", 3000)
+    let b = pt_track("b", "Beta", "Artis B", "Album", 2000)
+    let c = pt_track("c", "Gamma", "Artis C", "Album", 1000)
+    let o1 = p.add_catalog(pt_item(a.clone()), false)
+    let o2 = p.add_catalog(pt_item(b.clone()), false)
+    let o3 = p.add_catalog(pt_item(a.clone()), false)
+    assert o1 == .Some(1) && o2 == .Some(2) && o3 == .Some(3)
+    assert p.next_occurrence_id == 4
+    assert pt_ids(p) == [1, 2, 3]
+    assert pt_titles(p) == ["Alpha", "Beta", "Alpha"]
+    assert p.occurrences_of(bloodwave.media.media_for_track(a.clone())) == [1, 3]
+    assert p.contains_media(bloodwave.media.media_for_track(a.clone()))
+    assert p.has_duplicates()
+    assert p.duplicate_keys().len() == 1
+    assert p.add_catalog(pt_item(a.clone()), true).is_none()
+    let added = p.add_catalog_items([pt_item(a.clone()), pt_item(c.clone())], true)
+    assert added == 1
+    assert pt_titles(p) == ["Alpha", "Beta", "Alpha", "Gamma"]
+    assert pt_ids(p) == [1, 2, 3, 4]
+    assert validate_playlist(p)
+}
+
+test "playlist remove occurrence media index and bulk selection preserve others" {
+    let p = Playlist.new("pl_1", "Hapus", "alice")
+    let a = pt_track("a", "Alpha", "A", "", 1000)
+    let b = pt_track("b", "Beta", "B", "", 1000)
+    let c = pt_track("c", "Gamma", "C", "", 1000)
+    let _ = p.add_catalog(pt_item(a.clone()), false)
+    let _ = p.add_catalog(pt_item(b.clone()), false)
+    let _ = p.add_catalog(pt_item(a.clone()), false)
+    let _ = p.add_catalog(pt_item(c.clone()), false)
+    assert p.remove_occurrence(1)
+    assert pt_titles(p) == ["Beta", "Alpha", "Gamma"]
+    assert pt_ids(p) == [2, 3, 4]
+    assert !p.remove_occurrence(1)
+    assert p.remove_media(bloodwave.media.media_for_track(a.clone())) == 1
+    assert pt_titles(p) == ["Beta", "Gamma"]
+    assert pt_ids(p) == [2, 4]
+    assert p.remove_at(0)
+    assert pt_titles(p) == ["Gamma"]
+    assert !p.remove_at(5)
+    assert validate_playlist(p)
+
+    let q = Playlist.new("pl_2", "Bulk", "alice")
+    let _ = q.add_catalog(pt_item(a.clone()), false)
+    let _ = q.add_catalog(pt_item(b.clone()), false)
+    let _ = q.add_catalog(pt_item(c.clone()), false)
+    let _ = q.add_catalog(pt_item(a.clone()), false)
+    assert q.remove_occurrences([1, 3]) == 2
+    assert pt_ids(q) == [2, 4]
+    assert pt_titles(q) == ["Beta", "Alpha"]
+    assert validate_playlist(q)
+}
+
+test "playlist move and reorder keep occurrence identities" {
+    let p = Playlist.new("pl_1", "Urut", "alice")
+    let _ = p.add_track(pt_track("a", "A", "Art", "", 1000))
+    let _ = p.add_track(pt_track("b", "B", "Art", "", 1000))
+    let _ = p.add_track(pt_track("c", "C", "Art", "", 1000))
+    assert p.move_occurrence(3, 0)
+    assert pt_titles(p) == ["C", "A", "B"]
+    assert pt_ids(p) == [3, 1, 2]
+    assert p.move_occurrence(1, 99)
+    assert pt_titles(p) == ["C", "B", "A"]
+    assert pt_ids(p) == [3, 2, 1]
+    assert !p.move_occurrence(3, 0)
+    assert !p.move_occurrence(99, 0)
+    assert p.reorder([1, 3, 2])
+    assert pt_titles(p) == ["A", "C", "B"]
+    assert pt_ids(p) == [1, 3, 2]
+    let before = pt_ids(p)
+    assert !p.reorder([1, 1, 2])
+    assert !p.reorder([1, 3])
+    assert !p.reorder([1, 3, 99])
+    assert pt_ids(p) == before
+    assert validate_playlist(p)
+    let single = Playlist.new("pl_single", "Satu", "alice")
+    let _ = single.add_track(pt_track("a", "A", "Art", "", 1000))
+    assert !single.move_occurrence(1, 0)
+}
+
+test "playlist sort title artist album duration is stable and manual is noop" {
+    let p = pt_sorted_p()
+    let ids = pt_ids(p)
+    assert !p.sort_by(.Manual)
+    assert pt_ids(p) == ids
+    assert p.sort_by(.Title)
+    assert pt_titles(p) == ["Alpha", "alpha", "beta", "Gamma"]
+    assert pt_ids(p) == [2, 4, 1, 3]
+    let q = pt_sorted_p()
+    assert q.sort_by(.Artist)
+    assert pt_ids(q) == [3, 2, 4, 1]
+    let r = pt_sorted_p()
+    assert r.sort_by(.Album)
+    assert pt_ids(r) == [3, 2, 4, 1]
+    let s = pt_sorted_p()
+    assert s.sort_by(.Duration)
+    assert pt_ids(s) == [4, 2, 3, 1]
+    assert validate_playlist(s)
+}
+
+test "playlist dedupe keeps first occurrence and reports duplicates" {
+    let p = Playlist.new("pl_1", "Dedupe", "alice")
+    let a = pt_track("a", "Alpha", "A", "", 1000)
+    let b = pt_track("b", "Beta", "B", "", 1000)
+    let c = pt_track("c", "Gamma", "C", "", 1000)
+    let _ = p.add_track(a.clone())
+    let _ = p.add_track(b.clone())
+    let _ = p.add_track(a.clone())
+    let _ = p.add_track(c.clone())
+    let _ = p.add_track(a.clone())
+    assert p.has_duplicates()
+    assert p.duplicate_keys().len() == 1
+    assert p.dedupe() == 2
+    assert pt_titles(p) == ["Alpha", "Beta", "Gamma"]
+    assert pt_ids(p) == [1, 2, 4]
+    assert !p.has_duplicates()
+    assert p.dedupe() == 0
+    assert validate_playlist(p)
+}
+
+test "playlist export import preserves local references duplicate occurrences and order" {
+    let local_path = "C:\\Musik\\Sore ✓.flac"
+    let p = Playlist.new("pl_1", "Sore", "alice")
+    assert p.set_description("campuran lokal dan online")
+    assert p.set_visibility("unlisted")
+    let a = pt_track("a", "Alpha", "Artis A", "Album", 3000)
+    let local = pt_local(local_path.clone(), "Sore")
+    let _ = p.add_catalog(pt_item(a.clone()), false)
+    let _ = p.add_catalog(local.clone(), false)
+    let _ = p.add_catalog(pt_item(a.clone()), false)
+    let text = p.export_text()
+    let decoded = match decode_export(text.clone()) {
+        .Some(e) => e,
+        .None => PlaylistExport { version: 0, title: "", description: "", visibility: "private", items: [] },
+    }
+    assert validate_export(decoded.clone())
+    assert decoded.items.len() == 3
+    let local_ref = match decoded.items.get_cloned(1) {
+        .Some(x) => x,
+        .None => PlaylistRef { media: bloodwave.media.local_media(""), track: a.clone() },
+    }
+    assert local_ref.media.source == "local" && local_ref.media.kind == "file" && local_ref.media.id == local_path
+    assert local_ref.track.title == "Sore" && local_ref.track.duration_ms == 0
+    let q = match Playlist.from_export("pl_2", "Salinan", "bob", decoded.clone()) {
+        .Some(created) => created,
+        .None => Playlist.new("pl_2", "", "bob"),
+    }
+    assert validate_playlist(q.clone())
+    assert q.owner == "bob" && q.visibility == "unlisted" && q.title == "Salinan"
+    assert q.items.len() == 3
+    assert pt_titles(q) == pt_titles(p)
+    assert pt_keys(q) == pt_keys(p)
+    assert pt_ids(q) == [1, 2, 3]
+    match q.items.get_cloned(1) {
+        .Some(item) => assert item.media.source == "local" && item.media.id == local_path && item.media.kind == "file",
+        .None => assert false,
+    }
+    let target = Playlist.new("pl_3", "Tujuan", "carol")
+    let _ = target.add_track(pt_track("z", "Zed", "Z", "", 1000))
+    let added = target.import_export(decoded.clone())
+    assert added == 3
+    assert target.items.len() == 4
+    assert pt_ids(target) == [1, 2, 3, 4]
+    assert pt_titles(target) == ["Zed", "Alpha", "Sore", "Alpha"]
+    assert target.has_duplicates()
+    assert validate_playlist(target)
+    let bad = PlaylistExport { version: 2, title: "X", description: "", visibility: "private", items: decoded.items.clone() }
+    assert !validate_export(bad.clone())
+    assert target.import_export(bad) == 0
+    assert target.items.len() == 4
+    assert Playlist.from_export("../bad", "X", "bob", decoded.clone()).is_none()
+    assert Playlist.from_export("pl_4", "X", "bad user", decoded).is_none()
+}
+
+test "playlist visibility roles and permissions matrix" {
+    let p = Playlist.new("pl_1", "Akses", "alice")
+    let _ = p.add_track(pt_track("a", "A", "Art", "", 1000))
+    assert p.set_visibility("private")
+    assert p.role_for("alice", false) == .Some(.Owner)
+    assert p.role_for("bob", false).is_none()
+    assert p.can_view("alice", false) && p.can_edit("alice") && p.can_delete("alice")
+    assert !p.add_collaborator("bob", "bob")
+    assert p.add_collaborator("alice", "bob")
+    assert p.role_for("bob", false) == .Some(.Collaborator)
+    assert p.can_view("bob", false) && p.can_edit("bob") && p.can_add_items("bob") && p.can_remove_items("bob") && p.can_reorder("bob")
+    assert !p.can_delete("bob") && !p.can_change_visibility("bob") && !p.can_manage_roles("bob")
+    assert !p.add_reader("bob", "carol")
+    assert p.add_reader("alice", "carol")
+    assert p.role_for("carol", false) == .Some(.Reader)
+    assert p.can_view("carol", false) && p.can_share("carol", false)
+    assert !p.can_edit("carol") && !p.can_delete("carol") && !p.can_manage_roles("carol")
+    assert !p.can_view("dave", false)
+    assert !p.can_view("dave", true)
+    assert p.set_visibility("unlisted")
+    assert !p.can_view("dave", false)
+    assert p.can_view("dave", true)
+    assert p.role_for("dave", true) == .Some(.Reader)
+    assert !p.can_edit("dave")
+    assert p.set_visibility("public")
+    assert p.can_view("dave", false) && p.role_for("dave", false) == .Some(.Reader)
+    assert !p.can_edit("dave") && !p.can_delete("dave")
+    assert p.set_visibility("private")
+    assert !p.can_view("dave", true)
+    assert p.add_collaborator("alice", "carol")
+    assert p.role_for("carol", false) == .Some(.Collaborator)
+    assert !p.remove_collaborator("bob", "carol")
+    assert p.remove_collaborator("alice", "carol")
+    assert p.role_for("carol", false).is_none()
+    assert !p.remove_collaborator("alice", "carol")
+    assert !p.remove_reader("alice", "carol")
+    assert !p.remove_reader("alice", "carol")
+    assert validate_playlist(p)
+}
+
+test "playlist share text sanitizes local paths tokens and temp urls" {
+    let local_path = "C:\\Users\\alice\\Music\\Sore.mp3"
+    let p = Playlist.new("pl_1", "C:\\Users\\alice\\Music\\mix.mp3", "alice")
+    assert p.set_description("https://temp.example/file?token=secret123")
+    let _ = p.add_catalog(pt_item(pt_track("a", "Sore", "Artis", "Album", 1000)), false)
+    let _ = p.add_catalog(pt_local(local_path.clone(), local_path.clone()), false)
+    let _ = p.add_catalog(pt_item(pt_track("b", "Night", "https://temp.example/a?token=xyz", "", 1000)), false)
+    let _ = p.add_catalog(pt_item(pt_track("c", "Token Song", "X", "", 1000)), false)
+    let _ = p.add_catalog(pt_item(pt_track("d", "Good Song", "AC/DC", "", 1000)), false)
+    let share = p.share_text()
+    assert share.contains("BloodWave playlist: [file lokal]")
+    assert share.contains("5 lagu")
+    assert share.contains("Sore - Artis")
+    assert share.contains("Good Song - AC/DC")
+    assert share.contains("[file lokal]")
+    assert share.contains("[disembunyikan]")
+    assert !share.contains("C:")
+    assert !share.contains("Users")
+    assert !share.contains("temp.example")
+    assert !share.contains("http")
+    assert !share.contains("token")
+    assert !share.contains("secret")
+    assert !share.contains("xyz")
+    assert sanitize_share_field("C:\\Users\\a\\b.flac") == "[file lokal]"
+    assert sanitize_share_field("/home/alice/song.mp3") == "[file lokal]"
+    assert sanitize_share_field("file:///tmp/a.mp3") == "[file lokal]"
+    assert sanitize_share_field("https://temp.example/a?token=1") == "[disembunyikan]"
+    assert sanitize_share_field("Lagu https://temp.example/a") == "Lagu [tautan]"
+    assert sanitize_share_field("Token Song") == "[disembunyikan]"
+    assert sanitize_share_field("AC/DC") == "AC/DC"
+    assert sanitize_share_field("Lagu ✓ 日本語") == "Lagu ✓ 日本語"
+}
+
+test "playlist json decode validates structure and semantics" {
+    let p = Playlist.new("pl_1", "Valid", "alice")
+    let _ = p.add_track(pt_track("a", "Alpha", "Art", "", 1000))
+    let _ = p.add_track(pt_track("b", "Beta", "Art", "", 1000))
+    let valid = encode_playlist(p.clone())
+    let decoded = match decode_playlist(valid.clone()) {
+        .Some(x) => x,
+        .None => Playlist.new("bad", "bad", "guest"),
+    }
+    assert decoded == p
+    assert decode_playlist("").is_none()
+    assert decode_playlist("{").is_none()
+    assert decode_playlist("[]").is_none()
+    assert decode_playlist("{}").is_none()
+    assert decode_playlist(std.text.replace(valid.clone(), "\"version\":1", "\"version\":2")).is_none()
+    assert decode_playlist(std.text.replace(valid.clone(), "\"items\":", "\"itemsX\":")).is_none()
+    assert decode_playlist(std.text.replace(valid.clone(), "\"occurrence_id\":2", "\"occurrence_id\":1")).is_none()
+    assert decode_playlist(std.text.replace(valid.clone(), "\"next_occurrence_id\":3", "\"next_occurrence_id\":2")).is_none()
+    assert decode_playlist(std.text.replace(valid.clone(), "\"visibility\":\"private\"", "\"visibility\":\"friends\"")).is_none()
+    assert decode_playlist(std.text.replace(valid.clone(), "\"title\":\"Valid\"", "\"title\":\"   \"")).is_none()
+    assert decode_playlist(std.text.replace(valid.clone(), "\"description\":", "\"descriptionX\":")).is_none()
+    assert decode_playlist("${valid} trailing").is_none()
+    let local = Playlist.new("pl_local", "Lokal", "alice")
+    let _ = local.add_catalog(pt_local("C:\\Musik\\A.flac", "A"), false)
+    let local_text = encode_playlist(local)
+    assert decode_playlist(local_text.clone()).is_some()
+    assert decode_playlist(std.text.replace(local_text.clone(), "\"kind\":\"file\"", "\"kind\":\"track\"")).is_none()
+    let export = p.export_text()
+    assert decode_export(export.clone()).is_some()
+    assert decode_export(std.text.replace(export.clone(), "\"version\":1", "\"version\":3")).is_none()
+    assert decode_export(std.text.replace(export.clone(), "\"items\":", "\"itemsX\":")).is_none()
+    assert decode_export(std.text.replace(export, "\"visibility\":\"private\"", "\"visibility\":\"friends\"")).is_none()
+}

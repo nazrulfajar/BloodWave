@@ -1,0 +1,271 @@
+namespace bloodwave.search
+
+fn sample_track(video_id: str, title: str, artist: str, album: str, duration_ms: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: video_id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_ms: duration_ms,
+    }
+}
+
+fn titles(tracks: Vec<bloodwave.track.Track>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..tracks.len() {
+        match tracks.get_cloned(i) {
+            .Some(t) => out.push(t.title),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn title_list_matches(tracks: Vec<bloodwave.track.Track>, expected: Vec<str>) -> bool {
+    let out = titles(tracks)
+    if out.len() != expected.len() {
+        return false
+    }
+    for i in 0..expected.len() {
+        let want = match expected.get_cloned(i) {
+            .Some(x) => x,
+            .None => "",
+        }
+        let got = match out.get_cloned(i) {
+            .Some(x) => x,
+            .None => "",
+        }
+        if got != want {
+            return false
+        }
+    }
+    true
+}
+
+fn str_list(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(x) => out.push(x),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn track_at(tracks: Vec<bloodwave.track.Track>, index: u64) -> bloodwave.track.Track {
+    match tracks.get_cloned(index) {
+        .Some(t) => t,
+        .None => sample_track("", "", "", "", 0),
+    }
+}
+
+fn url_media(text: str) -> bloodwave.media.MediaRef {
+    match bloodwave.media.parse_media_url(text) {
+        .Some(m) => m,
+        .None => bloodwave.media.MediaRef { source: "", kind: "", id: "" },
+    }
+}
+
+fn entry_at(h: SearchHistory, index: u64) -> str {
+    match h.entries.get_cloned(index) {
+        .Some(x) => x,
+        .None => "",
+    }
+}
+
+fn decoded_history(text: str) -> SearchHistory {
+    match SearchHistory.decode(text) {
+        .Some(h) => h,
+        .None => SearchHistory.new(),
+    }
+}
+
+test "search filters map labels case-insensitively and unknown to all" {
+    assert parse_filter("Semua") == .All
+    assert parse_filter("SEMUA") == .All
+    assert parse_filter("Lagu") == .Tracks
+    assert parse_filter("lagu") == .Tracks
+    assert parse_filter("Video") == .Videos
+    assert parse_filter("VIDEO") == .Videos
+    assert parse_filter("Album") == .Albums
+    assert parse_filter("Artis") == .Artists
+    assert parse_filter("Playlist") == .Playlists
+    assert parse_filter("Podcast") == .Podcasts
+    assert parse_filter("Episode") == .Episodes
+    assert parse_filter("  episode  ") == .Episodes
+    assert parse_filter("unknown") == .All
+    assert parse_filter("") == .All
+    assert SearchFilter.from_label("artis") == .Artists
+    assert filter_label(.All) == "Semua"
+    assert filter_label(.Tracks) == "Lagu"
+    assert filter_label(.Videos) == "Video"
+    assert filter_label(.Albums) == "Album"
+    assert filter_label(.Artists) == "Artis"
+    assert filter_label(.Playlists) == "Playlist"
+    assert filter_label(.Podcasts) == "Podcast"
+    assert filter_label(.Episodes) == "Episode"
+}
+
+test "search filter tracks keeps metadata and handles unsupported kinds" {
+    let tracks: Vec<bloodwave.track.Track> = [
+        sample_track("a", "Lagu A", "", "Album A", 185000),
+        sample_track("b", "Lagu B", "Artis B", "   ", 0),
+        sample_track("c", "Lagu ✓", "Artis C", "Album C", 200000),
+    ]
+    assert title_list_matches(filter_tracks(parse_filter("Semua"), tracks.clone()), str_list(["Lagu A", "Lagu B", "Lagu ✓"]))
+    assert title_list_matches(filter_tracks(parse_filter("Lagu"), tracks.clone()), str_list(["Lagu A", "Lagu B", "Lagu ✓"]))
+    assert title_list_matches(filter_tracks(parse_filter("Album"), tracks.clone()), str_list(["Lagu A", "Lagu ✓"]))
+    assert title_list_matches(filter_tracks(parse_filter("Artis"), tracks.clone()), str_list(["Lagu B", "Lagu ✓"]))
+    assert filter_tracks(.Videos, tracks.clone()).is_empty()
+    assert filter_tracks(.Playlists, tracks.clone()).is_empty()
+    assert filter_tracks(.Podcasts, tracks.clone()).is_empty()
+    assert filter_tracks(.Episodes, tracks.clone()).is_empty()
+    assert title_list_matches(filter_tracks_label("missing", tracks.clone()), str_list(["Lagu A", "Lagu B", "Lagu ✓"]))
+    let filtered = filter_tracks(.Tracks, tracks.clone())
+    let first = track_at(filtered.clone(), 0)
+    assert first.video_id == "a" && first.title == "Lagu A" && first.artist == "" && first.album == "Album A" && first.duration_ms == 185000
+    let third = track_at(filtered, 2)
+    assert third.video_id == "c" && third.title == "Lagu ✓" && third.artist == "Artis C" && third.album == "Album C" && third.duration_ms == 200000
+}
+
+test "media URL parser accepts supported YouTube Music destinations" {
+    let t1 = url_media("https://music.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert t1.source == "youtube_music" && t1.kind == "track" && t1.id == "dQw4w9WgXcQ"
+    let t2 = url_media("  https://www.youtube.com/watch?v=abc_D-1&t=30s  ")
+    assert t2.kind == "track" && t2.id == "abc_D-1"
+    let t3 = url_media("https://youtu.be/abc_D-1?si=token")
+    assert t3.kind == "track" && t3.id == "abc_D-1"
+    let t4 = url_media("https://m.youtube.com/watch?v=x")
+    assert t4.kind == "track" && t4.id == "x"
+    let t5 = url_media("https://youtube.com/watch?v=x")
+    assert t5.kind == "track" && t5.id == "x"
+    let t6 = url_media("https://www.youtube.com/watch?list=PL_1-2&v=track9")
+    assert t6.kind == "track" && t6.id == "track9"
+    let t7 = url_media("HTTPS://MUSIC.YOUTUBE.COM/watch?v=AbC")
+    assert t7.kind == "track" && t7.id == "AbC"
+    let p1 = url_media("https://music.youtube.com/playlist?list=PL_1-2")
+    assert p1.source == "youtube_music" && p1.kind == "playlist" && p1.id == "PL_1-2"
+    let p2 = url_media("https://www.youtube.com/playlist?list=PL123")
+    assert p2.kind == "playlist" && p2.id == "PL123"
+    let p3 = url_media("https://www.youtube.com/watch?list=PL123")
+    assert p3.kind == "playlist" && p3.id == "PL123"
+    let a1 = url_media("https://music.youtube.com/browse/UC123")
+    assert a1.source == "youtube_music" && a1.kind == "artist" && a1.id == "UC123"
+    let a2 = url_media("https://www.youtube.com/channel/UC-123_abc")
+    assert a2.kind == "artist" && a2.id == "UC-123_abc"
+    let a3 = url_media("https://music.youtube.com/channel/UC123")
+    assert a3.kind == "artist" && a3.id == "UC123"
+}
+
+test "media URL parser rejects unsafe invalid and unknown destinations" {
+    let bad = str_list([
+        "",
+        "   ",
+        "http://music.youtube.com/watch?v=x",
+        "ftp://music.youtube.com/watch?v=x",
+        "javascript:alert(1)",
+        "file:///private/song.flac",
+        "https://evil.com/watch?v=x",
+        "https://music.youtube.com.evil.com/watch?v=x",
+        "https://user@music.youtube.com/watch?v=x",
+        "https://user:pass@music.youtube.com/watch?v=x",
+        "https://music.youtube.com:443/watch?v=x",
+        "https://music.youtube.com/album/MPRE123",
+        "https://music.youtube.com/album",
+        "https://music.youtube.com/watch?v=",
+        "https://music.youtube.com/watch?v=bad!id",
+        "https://music.youtube.com/watch?v=bad%20id",
+        "https://music.youtube.com/watch?v=vidé",
+        "https://music.youtube.com/watch?v=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://youtu.be/",
+        "https://youtu.be/abc/extra",
+        "https://youtu.be/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://music.youtube.com/playlist",
+        "https://music.youtube.com/playlist?list=bad!",
+        "https://music.youtube.com/playlist?list=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://music.youtube.com/browse/",
+        "https://music.youtube.com/browse/UC1/extra",
+        "https://www.youtube.com/channel/UC1/extra",
+        "https://music.youtube.com/unknown",
+        "https://music.youtube.com/",
+    ])
+    for i in 0..bad.len() {
+        match bad.get_cloned(i) {
+            .Some(text) => assert bloodwave.media.parse_media_url(text).is_none(),
+            .None => assert false,
+        }
+    }
+}
+
+test "search history dedupes newest first and limits to twenty" {
+    let h = SearchHistory.new()
+    assert h.count() == 0
+    assert h.add("  ") == false
+    assert h.add("") == false
+    assert h.add("  lagu satu  ") == true
+    assert h.add("lagu dua") == true
+    assert h.entries.len() == 2
+    assert entry_at(h.clone(), 0) == "lagu dua"
+    assert entry_at(h.clone(), 1) == "lagu satu"
+    assert h.add("lagu satu") == true
+    assert h.entries.len() == 2
+    assert entry_at(h.clone(), 0) == "lagu satu"
+    assert entry_at(h.clone(), 1) == "lagu dua"
+    for i in 0..25 {
+        h.add("q${i}")
+    }
+    assert h.entries.len() == 20
+    assert entry_at(h.clone(), 0) == "q24"
+    assert entry_at(h.clone(), 19) == "q5"
+    assert h.remove("q24") == true
+    assert h.entries.len() == 19
+    assert entry_at(h.clone(), 0) == "q23"
+    assert h.remove("missing") == false
+    assert h.remove_at(18) == true
+    assert h.entries.len() == 18
+    assert entry_at(h.clone(), 17) == "q6"
+    assert h.remove_at(18) == false
+    assert h.remove_at(99) == false
+    h.clear()
+    assert h.entries.is_empty()
+}
+
+test "search history unicode and JSON validation" {
+    let h = SearchHistory.new()
+    h.add("Lagu ✓ judul")
+    h.add("日本語の歌")
+    h.add("Lagu ✓ judul")
+    assert h.entries.len() == 2
+    assert entry_at(h.clone(), 0) == "Lagu ✓ judul"
+    assert entry_at(h.clone(), 1) == "日本語の歌"
+    let encoded = h.encode()
+    assert encoded.contains("Lagu ✓ judul")
+    let decoded = decoded_history(encoded)
+    assert decoded.entries.len() == 2
+    assert entry_at(decoded.clone(), 0) == "Lagu ✓ judul"
+    assert entry_at(decoded.clone(), 1) == "日本語の歌"
+    assert SearchHistory.decode("").is_none()
+    assert SearchHistory.decode("{").is_none()
+    assert SearchHistory.decode("[]").is_none()
+    assert SearchHistory.decode("{}").is_none()
+    assert SearchHistory.decode("{\"entries\":\"x\"}").is_none()
+    assert SearchHistory.decode("{\"entries\":[1]}").is_none()
+    assert SearchHistory.decode("{\"entries\":[\"\"]}").is_none()
+    assert SearchHistory.decode("{\"entries\":[\"  \"]}").is_none()
+    assert SearchHistory.decode("{\"entries\":[\" a\"]}").is_none()
+    assert SearchHistory.decode("{\"entries\":[\"a\",\"a\"]}").is_none()
+    assert decoded_history("{\"entries\":[]}").entries.is_empty()
+    let many: Vec<str> = []
+    for i in 0..21 {
+        many.push("h${i}")
+    }
+    let over = std.json.encode<SearchHistory>(SearchHistory { entries: many })
+    assert SearchHistory.decode(over).is_none()
+    let twenty: Vec<str> = []
+    for i in 0..20 {
+        twenty.push("h${i}")
+    }
+    let full = std.json.encode<SearchHistory>(SearchHistory { entries: twenty })
+    assert decoded_history(full).entries.len() == 20
+}

@@ -1,0 +1,157 @@
+namespace bloodwave
+
+@derive(Copy)
+struct FilterProbe {
+    clicks: u64 = 0
+    mood: u64 = 0
+    tab: u64 = 0
+    setting: u64 = 99
+    page: Page = Page.Home
+    navs: u64 = 0
+}
+
+fn filter_probe_on(mut s: FilterProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .MoodPicked(name) => {
+            if name == "Semua" {
+                s.mood = 1
+            } else if name == "Fokus" {
+                s.mood = 2
+            } else if name == "Jazz malam" {
+                s.mood = 3
+            } else if name == "Indie lokal" {
+                s.mood = 4
+            } else {
+                assert false
+            }
+            s.clicks += 1
+        }
+        .SearchTabPicked(name) => {
+            if name == "Semua" {
+                s.tab = 1
+            } else if name == "Lagu" {
+                s.tab = 2
+            } else if name == "Album" {
+                s.tab = 3
+            } else if name == "Playlist" {
+                s.tab = 4
+            } else {
+                assert false
+            }
+            s.clicks += 1
+        }
+        .SwitchSetting(n) => {
+            s.setting = n
+            s.clicks += 1
+        }
+        .Navigate(p) => {
+            s.page = p
+            s.navs += 1
+            s.clicks += 1
+        }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+fn draw_filters_probe(_s: FilterProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    v.col("root", ui.Box { w: .Fixed(700.0), h: .Fixed(760.0), gap: 4.0 }) { mut v =>
+        v.row("chips", ui.Box { h: .Fixed(48.0), gap: 10.0, align: .Center }) { mut v =>
+            bw_filter_chip(mut v, "chipFokus", "Fokus", 102.0, true, .Some(BwIcon.Headphones), st, Msg.MoodPicked("Fokus"))
+            bw_filter_chip(mut v, "chipJazz", "Jazz malam", 136.0, false, .Some(BwIcon.Moon), st, Msg.MoodPicked("Jazz malam"))
+            bw_filter_chip(mut v, "chipSemua", "Semua", 40.0, true, .None, st, Msg.MoodPicked("Semua"))
+            bw_filter_chip(mut v, "chipIndie", "Indie lokal", 132.0, false, .None, st, Msg.MoodPicked("Indie lokal"))
+        }
+        v.row("tabs", ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center }) { mut v =>
+            bw_search_tab(mut v, "tabSemuaM", "Semua", 65.0, false, true, st, Msg.SearchTabPicked("Semua"))
+            bw_search_tab(mut v, "tabLaguM", "Lagu", 52.0, false, false, st, Msg.SearchTabPicked("Lagu"))
+            bw_search_tab(mut v, "tabAlbumD", "Album", 90.0, true, true, st, Msg.SearchTabPicked("Album"))
+            bw_search_tab(mut v, "tabPlaylistD", "Playlist", 96.0, true, false, st, Msg.SearchTabPicked("Playlist"))
+        }
+        v.row("switches", ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center }) { mut v =>
+            bw_switch(mut v, "swOn", true, st, Msg.SwitchSetting(0), "Putar otomatis")
+            bw_switch(mut v, "swOff", false, st, Msg.SwitchSetting(1), "Samakan volume")
+        }
+        v.col("rows", ui.Box { w: .Fixed(540.0) }) { mut v =>
+            bw_switch_row(mut v, st, "rowAuto", "Putar otomatis", true, Msg.SwitchSetting(3))
+            bw_switch_row(mut v, st, "rowVol", "Samakan volume", false, Msg.SwitchSetting(2))
+            bw_preference_row(mut v, "prefTema", "Tema", BwIcon.Theme, 540.0, "Gelap", false, false, st, Msg.Navigate(Page.Settings))
+            bw_preference_row(mut v, "prefAuto", "Putar otomatis", BwIcon.Play, 540.0, "", true, true, st, Msg.SwitchSetting(4))
+            bw_preference_row(mut v, "prefLirik", "Lirik besar", BwIcon.Text, 372.0, "", false, false, st, Msg.Navigate(Page.Lyrics))
+        }
+    }
+}
+
+fn open_filters_probe() -> (ui.Scene<Msg>, FilterProbe) {
+    let s = FilterProbe {}
+    let scene = ui.Scene.open<Msg>(256, 700.0, 760.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_filters_probe)
+    assert scene.node_count() > 0
+    (scene, s)
+}
+
+test "filter chips render selected and unselected with and without icons and pick moods" {
+    let (scene, s_ref) = open_filters_probe()
+    let s = s_ref
+    let root = ui.key("root").child("chips")
+    scene.input_with(mut s, .Activate { id: root.child("chipFokus") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 1 && s.mood == 2
+    scene.input_with(mut s, .Activate { id: root.child("chipJazz") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 2 && s.mood == 3
+    scene.input_with(mut s, .Activate { id: root.child("chipSemua") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 3 && s.mood == 1
+    scene.input_with(mut s, .Activate { id: root.child("chipIndie") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 4 && s.mood == 4
+}
+
+test "search tabs render mobile and desktop active and inactive states and emit picks" {
+    let (scene, s_ref) = open_filters_probe()
+    let s = s_ref
+    let root = ui.key("root").child("tabs")
+    scene.input_with(mut s, .Activate { id: root.child("tabSemuaM") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 1 && s.tab == 1
+    scene.input_with(mut s, .Activate { id: root.child("tabLaguM") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 2 && s.tab == 2
+    scene.input_with(mut s, .Activate { id: root.child("tabAlbumD") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 3 && s.tab == 3
+    scene.input_with(mut s, .Activate { id: root.child("tabPlaylistD") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 4 && s.tab == 4
+}
+
+test "search tab underline width follows proportion with a 24 minimum capped by tab width" {
+    assert bw_search_tab_line_width(85.0) > 57.0 && bw_search_tab_line_width(85.0) < 58.0
+    assert bw_search_tab_line_width(52.0) > 35.0 && bw_search_tab_line_width(52.0) < 36.0
+    assert bw_search_tab_line_width(30.0) == 24.0
+    assert bw_search_tab_line_width(20.0) == 20.0
+    assert bw_search_tab_line_width(100.0) > 67.9 && bw_search_tab_line_width(100.0) < 68.1
+    assert bw_search_tab_line_width(0.0) == 0.0
+}
+
+test "switch and switch row render on and off states and emit settings" {
+    let (scene, s_ref) = open_filters_probe()
+    let s = s_ref
+    let sw = ui.key("root").child("switches")
+    scene.input_with(mut s, .Activate { id: sw.child("swOn").child("hit") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 1 && s.setting == 0
+    scene.input_with(mut s, .Activate { id: sw.child("swOff").child("hit") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 2 && s.setting == 1
+    let rows = ui.key("root").child("rows")
+    scene.input_with(mut s, .Activate { id: rows.child("rowAuto").child("hit") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 3 && s.setting == 3
+    scene.input_with(mut s, .Activate { id: rows.child("rowVol").child("hit") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 4 && s.setting == 2
+}
+
+test "preference rows render detail switch and plain variants and emit actions" {
+    let (scene, s_ref) = open_filters_probe()
+    let s = s_ref
+    let rows = ui.key("root").child("rows")
+    scene.input_with(mut s, .Activate { id: rows.child("prefTema").child("hit") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 1 && s.navs == 1 && s.page == Page.Settings
+    scene.input_with(mut s, .Activate { id: rows.child("prefAuto").child("hit") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 2 && s.setting == 4
+    scene.input_with(mut s, .Activate { id: rows.child("prefLirik").child("hit") }, draw_filters_probe, filter_probe_on)
+    assert s.clicks == 3 && s.navs == 2 && s.page == Page.Lyrics
+}

@@ -1,0 +1,68 @@
+namespace bloodwave
+
+@derive(Copy)
+struct KitProbe {
+    width: f32 = 320.0
+    plays: u64 = 0
+    pages: u64 = 0
+}
+
+fn kit_test_draw(s: KitProbe, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    bw_kit_showcase(mut v, st, s.width)
+}
+
+fn kit_test_on(mut s: KitProbe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .PlayPause => { s.plays += 1 }
+        .Navigate(_) => { s.pages += 1 }
+        _ => { assert false }
+    }
+    move cmds
+}
+
+test "kit showcase builds all sections at mobile and desktop widths" {
+    let widths: Vec<f32> = [288.0, 320.0, 412.0, 768.0, 1440.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let s = KitProbe { width: w }
+        let scene = ui.Scene.open<Msg>(64u64 + i, w, 4000.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, kit_test_draw)
+        assert scene.node_count() > 80
+        let kit = ui.key("kit")
+        assert scene.rect_of(kit).is_some()
+        assert scene.rect_of(kit.child("sec-nav")).is_some()
+        assert scene.rect_of(kit.child("sec-actions")).is_some()
+        assert scene.rect_of(kit.child("sec-inputs")).is_some()
+        assert scene.rect_of(kit.child("sec-rows")).is_some()
+        assert scene.rect_of(kit.child("sec-search")).is_some()
+        assert scene.rect_of(kit.child("sec-player")).is_some()
+        assert scene.rect_of(kit.child("sec-mood")).is_some()
+        assert scene.rect_of(kit.child("sec-decor")).is_some()
+    }
+}
+
+test "kit showcase primary button and mobile tab emit messages" {
+    let widths: Vec<f32> = [320.0, 768.0]
+    for i in 0..widths.len() {
+        let w = widths[i]
+        let s = KitProbe { width: w }
+        let scene = ui.Scene.open<Msg>(70u64 + i, w, 4000.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, kit_test_draw)
+        let button = ui.key("kit").child("sec-actions").child("act-buttons").child("kit-btn-primary")
+        assert scene.rect_of(button).is_some()
+        scene.input_with(mut s, .Activate { id: button }, kit_test_draw, kit_test_on)
+        assert s.plays == 1 && s.pages == 0
+    }
+
+    let s = KitProbe { width: 412.0 }
+    let scene = ui.Scene.open<Msg>(72u64, 412.0, 4000.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, kit_test_draw)
+    let tab = ui.key("kit").child("sec-nav").child("tabbar").child("search")
+    assert scene.rect_of(tab).is_some()
+    scene.input_with(mut s, .Activate { id: tab }, kit_test_draw, kit_test_on)
+    assert s.pages == 1 && s.plays == 0
+}

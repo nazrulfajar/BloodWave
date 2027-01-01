@@ -1,0 +1,2023 @@
+namespace bloodwave.library
+
+pub const LIBRARY_VERSION: u64 = 1
+pub const LIBRARY_MAX_BYTES: u64 = 4194304
+pub const LIBRARY_LIST_LIMIT: u64 = 20000
+pub const LIBRARY_DEVICE_LIMIT: u64 = 50000
+pub const LIBRARY_PLAYLIST_LIMIT: u64 = 5000
+pub const LIBRARY_FOLLOW_LIMIT: u64 = 10000
+pub const LIBRARY_PODCAST_LIMIT: u64 = 5000
+
+@derive(Eq, std.Json)
+pub struct DeviceFile {
+    pub file_id: str = "",
+    pub path: str = "",
+    pub title: str = "",
+    pub artist: str = "",
+    pub album: str = "",
+    pub duration_ms: u64 = 0,
+    pub folder: str = "",
+    pub size: u64 = 0,
+    pub modified: u64 = 0,
+}
+
+@derive(Eq, std.Json)
+pub struct FollowedArtist {
+    pub artist_id: str = "",
+    pub name: str = "",
+}
+
+@derive(Eq, std.Json)
+pub struct SavedAlbum {
+    pub album_id: str = "",
+    pub title: str = "",
+    pub artist: str = "",
+}
+
+@derive(Eq, std.Json)
+pub struct Podcast {
+    pub podcast_id: str = "",
+    pub title: str = "",
+    pub publisher: str = "",
+    pub episodes: Vec<bloodwave.track.Track> = [],
+}
+
+@derive(Eq, std.Json)
+pub struct DownloadItem {
+    pub item: bloodwave.media.CatalogItem,
+    pub state: str = "queued",
+    pub bytes: u64 = 0,
+}
+
+@derive(Eq, std.Json)
+pub struct RescanStats {
+    pub added: u64 = 0,
+    pub updated: u64 = 0,
+    pub unchanged: u64 = 0,
+    pub duplicates: u64 = 0,
+    pub removed: u64 = 0,
+    pub total: u64 = 0,
+}
+
+@derive(Eq, std.Json)
+pub struct Library {
+    pub version: u64 = 1,
+    pub profile: str = "guest",
+    pub catalog: Vec<bloodwave.media.CatalogItem> = [],
+    pub uploaded: Vec<bloodwave.media.CatalogItem> = [],
+    pub device_files: Vec<DeviceFile> = [],
+    pub likes: Vec<bloodwave.media.CatalogItem> = [],
+    pub dislikes: Vec<str> = [],
+    pub followed_artists: Vec<FollowedArtist> = [],
+    pub saved_albums: Vec<SavedAlbum> = [],
+    pub playlists: Vec<bloodwave.playlist.Playlist> = [],
+    pub podcasts: Vec<Podcast> = [],
+    pub downloads: Vec<DownloadItem> = [],
+    pub history: bloodwave.home.PlayHistory = bloodwave.home.PlayHistory { version: 1, profile: "guest", paused: false, entries: [] },
+    pub pending_delete: str = "",
+    pub pending_actor: str = "",
+}
+
+fn lj_has_control(text: str, allow_ws: bool) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 32 {
+            if !(allow_ws && (b == 9 || b == 10 || b == 13)) {
+                return true
+            }
+        } else if b == 127 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn key_valid(key: str) -> bool {
+    !key.is_empty() && key.len() <= 512 && key.trim() == key && !lj_has_control(key, false)
+}
+
+pub fn device_file_valid(f: DeviceFile) -> bool {
+    if !key_valid(f.file_id.clone()) || f.file_id.len() > 512 {
+        return false
+    }
+    if f.path.is_empty() || f.path.len() > 8192 || lj_has_control(f.path.clone(), false) {
+        return false
+    }
+    if f.title.len() > 16384 || f.artist.len() > 16384 || f.album.len() > 16384 || f.folder.len() > 8192 {
+        return false
+    }
+    !lj_has_control(f.title.clone(), false) && !lj_has_control(f.artist.clone(), false) && !lj_has_control(f.album.clone(), false) && !lj_has_control(f.folder.clone(), false)
+}
+
+pub fn DeviceFile.new(file_id: str, path: str, title: str, artist: str, album: str, duration_ms: u64) -> DeviceFile {
+    DeviceFile {
+        file_id: file_id.clone(),
+        path: path.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_ms: duration_ms,
+        folder: "",
+        size: 0,
+        modified: 0,
+    }
+}
+
+pub fn device_media(f: DeviceFile) -> bloodwave.media.MediaRef {
+    bloodwave.media.local_media(f.path.clone())
+}
+
+pub fn device_track(f: DeviceFile) -> bloodwave.track.Track {
+    bloodwave.track.Track {
+        video_id: "",
+        title: f.title.clone(),
+        artist: f.artist.clone(),
+        album: f.album.clone(),
+        duration_ms: f.duration_ms,
+        disc_no: 0,
+        track_no: 0,
+        kind: "",
+    }
+}
+
+fn lib_item_valid(item: bloodwave.media.CatalogItem, allow_local: bool) -> bool {
+    if !bloodwave.playlist.media_valid(item.media.clone()) || !bloodwave.playlist.track_valid(item.track.clone()) {
+        return false
+    }
+    if !allow_local && item.media.source == "local" {
+        return false
+    }
+    true
+}
+
+fn lib_find_item_index(items: Vec<bloodwave.media.CatalogItem>, key: str) -> u64 {
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => if bloodwave.media.media_key(item.media) == key {
+                return i
+            },
+            .None => {}
+        }
+    }
+    std.u64.MAX
+}
+
+fn lib_without_item(items: Vec<bloodwave.media.CatalogItem>, key: str) -> (Vec<bloodwave.media.CatalogItem>, bool) {
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    let removed = false
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => if bloodwave.media.media_key(item.media.clone()) == key {
+                removed = true
+            } else {
+                out.push(item)
+            },
+            .None => {}
+        }
+    }
+    (out, removed)
+}
+
+fn lib_contains_key(keys: Vec<str>, key: str) -> bool {
+    for i in 0..keys.len() {
+        match keys.get_cloned(i) {
+            .Some(existing) => if existing == key {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn lib_item_keys(items: Vec<bloodwave.media.CatalogItem>) -> Vec<str> {
+    let keys: Vec<str> = []
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => keys.push(bloodwave.media.media_key(item.media)),
+            .None => {}
+        }
+    }
+    keys
+}
+
+fn lib_unique_item_keys(items: Vec<bloodwave.media.CatalogItem>) -> bool {
+    let keys: Vec<str> = []
+    for i in 0..items.len() {
+        match items.get_cloned(i) {
+            .Some(item) => {
+                let key = bloodwave.media.media_key(item.media)
+                if lib_contains_key(keys.clone(), key.clone()) {
+                    return false
+                }
+                keys.push(key)
+            }
+            .None => return false,
+        }
+    }
+    true
+}
+
+fn lib_prepend_item(items: Vec<bloodwave.media.CatalogItem>, item: bloodwave.media.CatalogItem) -> Vec<bloodwave.media.CatalogItem> {
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    out.push(item.clone())
+    for i in 0..items.len() {
+        if out.len() >= LIBRARY_LIST_LIMIT {
+            break
+        }
+        match items.get_cloned(i) {
+            .Some(existing) => out.push(existing),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn lib_prepend_key(keys: Vec<str>, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(key.clone())
+    for i in 0..keys.len() {
+        if out.len() >= LIBRARY_LIST_LIMIT {
+            break
+        }
+        match keys.get_cloned(i) {
+            .Some(existing) => out.push(existing),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn lib_without_key(keys: Vec<str>, key: str) -> (Vec<str>, bool) {
+    let out: Vec<str> = []
+    let removed = false
+    for i in 0..keys.len() {
+        match keys.get_cloned(i) {
+            .Some(existing) => if existing == key {
+                removed = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    (out, removed)
+}
+
+pub fn Library.new(profile: str) -> Library {
+    let name = if bloodwave.playlist.user_valid(profile.clone()) { profile.clone() } else { "guest" }
+    Library {
+        version: LIBRARY_VERSION,
+        profile: name.clone(),
+        catalog: [],
+        uploaded: [],
+        device_files: [],
+        likes: [],
+        dislikes: [],
+        followed_artists: [],
+        saved_albums: [],
+        playlists: [],
+        podcasts: [],
+        downloads: [],
+        history: bloodwave.home.PlayHistory.new(name),
+        pending_delete: "",
+        pending_actor: "",
+    }
+}
+
+fn lib_item_online(track: bloodwave.track.Track) -> Option<bloodwave.media.CatalogItem> {
+    if track.video_id.is_empty() || !bloodwave.playlist.track_valid(track.clone()) {
+        return .None
+    }
+    .Some(bloodwave.media.CatalogItem { media: bloodwave.media.youtube_media(track.video_id.clone()), track: track.clone() })
+}
+
+pub fn Library.add_catalog_item(mut l: Library, item: bloodwave.media.CatalogItem) -> bool {
+    if l.catalog.len() >= LIBRARY_LIST_LIMIT || !lib_item_valid(item.clone(), false) {
+        return false
+    }
+    let key = bloodwave.media.media_key(item.media.clone())
+    if lib_find_item_index(l.catalog.clone(), key) != std.u64.MAX {
+        return false
+    }
+    l.catalog.push(item.clone())
+    true
+}
+
+pub fn Library.add_catalog_track(mut l: Library, track: bloodwave.track.Track) -> bool {
+    match lib_item_online(track) {
+        .Some(item) => l.add_catalog_item(item),
+        .None => false,
+    }
+}
+
+pub fn Library.add_uploaded_item(mut l: Library, item: bloodwave.media.CatalogItem) -> bool {
+    if l.uploaded.len() >= LIBRARY_LIST_LIMIT || !lib_item_valid(item.clone(), false) {
+        return false
+    }
+    let key = bloodwave.media.media_key(item.media.clone())
+    if lib_find_item_index(l.uploaded.clone(), key) != std.u64.MAX {
+        return false
+    }
+    l.uploaded.push(item.clone())
+    true
+}
+
+pub fn Library.add_uploaded_track(mut l: Library, track: bloodwave.track.Track) -> bool {
+    if !bloodwave.playlist.track_valid(track.clone()) {
+        return false
+    }
+    let id = if !track.video_id.is_empty() { track.video_id.clone() } else { track.title.clone() }
+    if id.is_empty() {
+        return false
+    }
+    l.add_uploaded_item(bloodwave.media.CatalogItem { media: bloodwave.media.MediaRef { source: "upload", kind: "track", id: id }, track: track.clone() })
+}
+
+pub fn Library.remove_catalog(mut l: Library, media: bloodwave.media.MediaRef) -> bool {
+    let (out, removed) = lib_without_item(l.catalog.clone(), bloodwave.media.media_key(media))
+    if removed {
+        l.catalog = out
+    }
+    removed
+}
+
+pub fn Library.remove_uploaded(mut l: Library, media: bloodwave.media.MediaRef) -> bool {
+    let (out, removed) = lib_without_item(l.uploaded.clone(), bloodwave.media.media_key(media))
+    if removed {
+        l.uploaded = out
+    }
+    removed
+}
+
+pub fn Library.device_tracks(l: Library) -> Vec<bloodwave.track.Track> {
+    let out: Vec<bloodwave.track.Track> = []
+    for i in 0..l.device_files.len() {
+        match l.device_files.get_cloned(i) {
+            .Some(f) => out.push(device_track(f)),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn lib_find_device_index(files: Vec<DeviceFile>, file_id: str) -> u64 {
+    for i in 0..files.len() {
+        match files.get_cloned(i) {
+            .Some(f) => if f.file_id == file_id {
+                return i
+            },
+            .None => {}
+        }
+    }
+    std.u64.MAX
+}
+
+pub fn Library.add_device_file(mut l: Library, file: DeviceFile) -> bool {
+    if l.device_files.len() >= LIBRARY_DEVICE_LIMIT || !device_file_valid(file.clone()) {
+        return false
+    }
+    if lib_find_device_index(l.device_files.clone(), file.file_id.clone()) != std.u64.MAX {
+        return false
+    }
+    l.device_files.push(file.clone())
+    true
+}
+
+pub fn Library.upsert_device_file(mut l: Library, file: DeviceFile) -> bool {
+    if l.device_files.len() >= LIBRARY_DEVICE_LIMIT || !device_file_valid(file.clone()) {
+        return false
+    }
+    let idx = lib_find_device_index(l.device_files.clone(), file.file_id.clone())
+    if idx == std.u64.MAX {
+        l.device_files.push(file.clone())
+        return true
+    }
+    let out: Vec<DeviceFile> = []
+    for i in 0..l.device_files.len() {
+        if i == idx {
+            out.push(file.clone())
+        } else {
+            match l.device_files.get_cloned(i) {
+                .Some(existing) => out.push(existing),
+                .None => {}
+            }
+        }
+    }
+    l.device_files = out
+    true
+}
+
+pub fn Library.remove_device_file(mut l: Library, file_id: str) -> bool {
+    let out: Vec<DeviceFile> = []
+    let removed = false
+    for i in 0..l.device_files.len() {
+        match l.device_files.get_cloned(i) {
+            .Some(f) => if f.file_id == file_id {
+                removed = true
+            } else {
+                out.push(f)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        l.device_files = out
+    }
+    removed
+}
+
+pub fn Library.dedupe_device(mut l: Library) -> u64 {
+    let ids: Vec<str> = []
+    let out: Vec<DeviceFile> = []
+    let removed = 0u64
+    for i in 0..l.device_files.len() {
+        match l.device_files.get_cloned(i) {
+            .Some(f) => {
+                if lib_contains_key(ids.clone(), f.file_id.clone()) {
+                    removed += 1
+                } else {
+                    ids.push(f.file_id.clone())
+                    out.push(f)
+                }
+            }
+            .None => {}
+        }
+    }
+    if removed > 0 {
+        l.device_files = out
+    }
+    removed
+}
+
+pub fn Library.rescan_device(mut l: Library, scanned: Vec<DeviceFile>) -> RescanStats {
+    let unique: Vec<DeviceFile> = []
+    let duplicates = 0u64
+    for i in 0..scanned.len() {
+        match scanned.get_cloned(i) {
+            .Some(file) => {
+                if !device_file_valid(file.clone()) {
+                    continue
+                }
+                let seen = false
+                for j in 0..unique.len() {
+                    match unique.get_cloned(j) {
+                        .Some(existing) => if existing.file_id == file.file_id {
+                            seen = true
+                        },
+                        .None => {}
+                    }
+                }
+                if seen {
+                    duplicates += 1
+                } else {
+                    unique.push(file)
+                }
+            }
+            .None => {}
+        }
+    }
+    let out: Vec<DeviceFile> = []
+    let added = 0u64
+    let updated = 0u64
+    let unchanged = 0u64
+    let matched_old = 0u64
+    for i in 0..l.device_files.len() {
+        match l.device_files.get_cloned(i) {
+            .Some(old) => {
+                let fresh_idx = loop (k: u64 = 0) {
+                    if k >= unique.len() {
+                        break std.u64.MAX
+                    }
+                    match unique.get_cloned(k) {
+                        .Some(fresh) => if fresh.file_id == old.file_id {
+                            break k
+                        },
+                        .None => {}
+                    }
+                    continue(k + 1)
+                }
+                if fresh_idx != std.u64.MAX {
+                    match unique.get_cloned(fresh_idx) {
+                        .Some(fresh) => {
+                            matched_old += 1
+                            if fresh == old {
+                                unchanged += 1
+                            } else {
+                                updated += 1
+                            }
+                            out.push(fresh)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    for i in 0..unique.len() {
+        match unique.get_cloned(i) {
+            .Some(fresh) => {
+                let existed = lib_find_device_index(l.device_files.clone(), fresh.file_id.clone()) != std.u64.MAX
+                if !existed {
+                    added += 1
+                    out.push(fresh)
+                }
+            }
+            .None => {}
+        }
+    }
+    let removed = l.device_files.len() - matched_old
+    l.device_files = out.clone()
+    RescanStats {
+        added: added,
+        updated: updated,
+        unchanged: unchanged,
+        duplicates: duplicates,
+        removed: removed,
+        total: out.len(),
+    }
+}
+
+pub fn Library.like_item(mut l: Library, item: bloodwave.media.CatalogItem) -> bool {
+    if !lib_item_valid(item.clone(), true) {
+        return false
+    }
+    let key = bloodwave.media.media_key(item.media.clone())
+    let (rest, _) = lib_without_item(l.likes.clone(), key.clone())
+    let next_likes = lib_prepend_item(rest, item.clone())
+    let (next_dislikes, _) = lib_without_key(l.dislikes.clone(), key)
+    l.likes = next_likes
+    l.dislikes = next_dislikes
+    true
+}
+
+pub fn Library.like(mut l: Library, track: bloodwave.track.Track) -> bool {
+    if !bloodwave.playlist.track_valid(track.clone()) {
+        return false
+    }
+    let media = bloodwave.media.media_for_track(track.clone())
+    if !bloodwave.playlist.media_valid(media.clone()) {
+        return false
+    }
+    l.like_item(bloodwave.media.CatalogItem { media: media, track: track.clone() })
+}
+
+pub fn Library.unlike(mut l: Library, media: bloodwave.media.MediaRef) -> bool {
+    let key = bloodwave.media.media_key(media)
+    let (out, removed) = lib_without_item(l.likes.clone(), key)
+    if removed {
+        l.likes = out
+    }
+    removed
+}
+
+pub fn Library.dislike_media(mut l: Library, media: bloodwave.media.MediaRef) -> bool {
+    if !bloodwave.playlist.media_valid(media.clone()) {
+        return false
+    }
+    let key = bloodwave.media.media_key(media)
+    let (next_likes, _) = lib_without_item(l.likes.clone(), key.clone())
+    let (rest, _) = lib_without_key(l.dislikes.clone(), key.clone())
+    l.likes = next_likes
+    l.dislikes = lib_prepend_key(rest, key)
+    true
+}
+
+pub fn Library.dislike(mut l: Library, track: bloodwave.track.Track) -> bool {
+    if !bloodwave.playlist.track_valid(track.clone()) {
+        return false
+    }
+    let media = bloodwave.media.media_for_track(track.clone())
+    if !bloodwave.playlist.media_valid(media.clone()) {
+        return false
+    }
+    l.dislike_media(media)
+}
+
+pub fn Library.undislike(mut l: Library, media: bloodwave.media.MediaRef) -> bool {
+    let key = bloodwave.media.media_key(media)
+    let (out, removed) = lib_without_key(l.dislikes.clone(), key)
+    if removed {
+        l.dislikes = out
+    }
+    removed
+}
+
+pub fn Library.undislike_track(mut l: Library, track: bloodwave.track.Track) -> bool {
+    l.undislike(bloodwave.media.media_for_track(track))
+}
+
+pub fn Library.is_liked(l: Library, media: bloodwave.media.MediaRef) -> bool {
+    let key = bloodwave.media.media_key(media)
+    lib_find_item_index(l.likes.clone(), key) != std.u64.MAX
+}
+
+pub fn Library.is_disliked(l: Library, media: bloodwave.media.MediaRef) -> bool {
+    lib_contains_key(l.dislikes.clone(), bloodwave.media.media_key(media))
+}
+
+pub fn Library.toggle_like(mut l: Library, track: bloodwave.track.Track) -> bool {
+    let media = bloodwave.media.media_for_track(track.clone())
+    if l.is_liked(media.clone()) {
+        l.unlike(media);
+        false
+    } else {
+        l.like(track);
+        l.is_liked(media)
+    }
+}
+
+pub fn Library.follow_artist(mut l: Library, artist_id: str, name: str) -> bool {
+    let id = artist_id.trim().clone()
+    let label = name.trim().clone()
+    if !key_valid(id.clone()) || id.len() > 256 || label.is_empty() || label.len() > 512 || lj_has_control(label.clone(), false) {
+        return false
+    }
+    let out: Vec<FollowedArtist> = []
+    let found = false
+    for i in 0..l.followed_artists.len() {
+        match l.followed_artists.get_cloned(i) {
+            .Some(existing) => {
+                if existing.artist_id == id {
+                    out.push(FollowedArtist { artist_id: existing.artist_id.clone(), name: label.clone() })
+                    found = true
+                } else {
+                    out.push(existing)
+                }
+            }
+            .None => {}
+        }
+    }
+    if !found {
+        if l.followed_artists.len() >= LIBRARY_FOLLOW_LIMIT {
+            return false
+        }
+        out.push(FollowedArtist { artist_id: id.clone(), name: label.clone() })
+    }
+    l.followed_artists = out
+    true
+}
+
+pub fn Library.unfollow_artist(mut l: Library, artist_id: str) -> bool {
+    let out: Vec<FollowedArtist> = []
+    let removed = false
+    for i in 0..l.followed_artists.len() {
+        match l.followed_artists.get_cloned(i) {
+            .Some(existing) => if existing.artist_id == artist_id {
+                removed = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        l.followed_artists = out
+    }
+    removed
+}
+
+pub fn Library.is_following_artist(l: Library, artist_id: str) -> bool {
+    for i in 0..l.followed_artists.len() {
+        match l.followed_artists.get_cloned(i) {
+            .Some(existing) => if existing.artist_id == artist_id {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+pub fn Library.toggle_follow_artist(mut l: Library, artist_id: str, name: str) -> bool {
+    if l.is_following_artist(artist_id.clone()) {
+        l.unfollow_artist(artist_id);
+        false
+    } else {
+        l.follow_artist(artist_id, name)
+    }
+}
+
+pub fn Library.save_album(mut l: Library, album_id: str, title: str, artist: str) -> bool {
+    let id = album_id.trim().clone()
+    let t = title.trim().clone()
+    let a = artist.trim().clone()
+    if !key_valid(id.clone()) || id.len() > 256 || t.is_empty() || t.len() > 512 || a.len() > 512 {
+        return false
+    }
+    if lj_has_control(t.clone(), false) || lj_has_control(a.clone(), false) {
+        return false
+    }
+    if l.saved_albums.len() >= LIBRARY_FOLLOW_LIMIT {
+        return false
+    }
+    let out: Vec<SavedAlbum> = []
+    let found = false
+    for i in 0..l.saved_albums.len() {
+        match l.saved_albums.get_cloned(i) {
+            .Some(existing) => {
+                if existing.album_id == id {
+                    out.push(SavedAlbum { album_id: id.clone(), title: t.clone(), artist: a.clone() })
+                    found = true
+                } else {
+                    out.push(existing)
+                }
+            }
+            .None => {}
+        }
+    }
+    if !found {
+        out.push(SavedAlbum { album_id: id.clone(), title: t.clone(), artist: a.clone() })
+    }
+    l.saved_albums = out
+    true
+}
+
+pub fn Library.remove_saved_album(mut l: Library, album_id: str) -> bool {
+    let out: Vec<SavedAlbum> = []
+    let removed = false
+    for i in 0..l.saved_albums.len() {
+        match l.saved_albums.get_cloned(i) {
+            .Some(existing) => if existing.album_id == album_id {
+                removed = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        l.saved_albums = out
+    }
+    removed
+}
+
+pub fn Library.is_album_saved(l: Library, album_id: str) -> bool {
+    for i in 0..l.saved_albums.len() {
+        match l.saved_albums.get_cloned(i) {
+            .Some(existing) => if existing.album_id == album_id {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+fn lib_podcast_valid(p: Podcast) -> bool {
+    if !key_valid(p.podcast_id.clone()) || p.podcast_id.len() > 256 {
+        return false
+    }
+    if p.title.is_empty() || p.title.len() > 512 || p.publisher.len() > 512 {
+        return false
+    }
+    if lj_has_control(p.title.clone(), false) || lj_has_control(p.publisher.clone(), false) {
+        return false
+    }
+    for i in 0..p.episodes.len() {
+        match p.episodes.get_cloned(i) {
+            .Some(track) => if !bloodwave.playlist.track_valid(track) {
+                return false
+            },
+            .None => return false,
+        }
+    }
+    true
+}
+
+pub fn Library.follow_podcast(mut l: Library, podcast: Podcast) -> bool {
+    if !lib_podcast_valid(podcast.clone()) {
+        return false
+    }
+    if l.podcasts.len() >= LIBRARY_PODCAST_LIMIT {
+        return false
+    }
+    let out: Vec<Podcast> = []
+    let found = false
+    for i in 0..l.podcasts.len() {
+        match l.podcasts.get_cloned(i) {
+            .Some(existing) => {
+                if existing.podcast_id == podcast.podcast_id {
+                    out.push(podcast.clone())
+                    found = true
+                } else {
+                    out.push(existing)
+                }
+            }
+            .None => {}
+        }
+    }
+    if !found {
+        out.push(podcast.clone())
+    }
+    l.podcasts = out
+    true
+}
+
+pub fn Library.unfollow_podcast(mut l: Library, podcast_id: str) -> bool {
+    let out: Vec<Podcast> = []
+    let removed = false
+    for i in 0..l.podcasts.len() {
+        match l.podcasts.get_cloned(i) {
+            .Some(existing) => if existing.podcast_id == podcast_id {
+                removed = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        l.podcasts = out
+    }
+    removed
+}
+
+pub fn Library.is_following_podcast(l: Library, podcast_id: str) -> bool {
+    for i in 0..l.podcasts.len() {
+        match l.podcasts.get_cloned(i) {
+            .Some(existing) => if existing.podcast_id == podcast_id {
+                return true
+            },
+            .None => {}
+        }
+    }
+    false
+}
+
+pub fn download_state_valid(state: str) -> bool {
+    state == "queued" || state == "downloading" || state == "done" || state == "failed" || state == "paused"
+}
+
+fn lib_download_valid(d: DownloadItem) -> bool {
+    lib_item_valid(d.item.clone(), false) && download_state_valid(d.state.clone())
+}
+
+pub fn Library.add_download(mut l: Library, item: bloodwave.media.CatalogItem, state: str, bytes: u64) -> bool {
+    if !lib_item_valid(item.clone(), false) || !download_state_valid(state.clone()) {
+        return false
+    }
+    if l.downloads.len() >= LIBRARY_LIST_LIMIT {
+        return false
+    }
+    let key = bloodwave.media.media_key(item.media.clone())
+    let out: Vec<DownloadItem> = []
+    let found = false
+    for i in 0..l.downloads.len() {
+        match l.downloads.get_cloned(i) {
+            .Some(existing) => {
+                if bloodwave.media.media_key(existing.item.media.clone()) == key {
+                    out.push(DownloadItem { item: item.clone(), state: state.clone(), bytes: bytes })
+                    found = true
+                } else {
+                    out.push(existing)
+                }
+            }
+            .None => {}
+        }
+    }
+    if !found {
+        out.push(DownloadItem { item: item.clone(), state: state.clone(), bytes: bytes })
+    }
+    l.downloads = out
+    true
+}
+
+pub fn Library.set_download_state(mut l: Library, media: bloodwave.media.MediaRef, state: str, bytes: u64) -> bool {
+    if !download_state_valid(state.clone()) {
+        return false
+    }
+    let key = bloodwave.media.media_key(media)
+    let out: Vec<DownloadItem> = []
+    let found = false
+    for i in 0..l.downloads.len() {
+        match l.downloads.get_cloned(i) {
+            .Some(existing) => {
+                if bloodwave.media.media_key(existing.item.media.clone()) == key {
+                    out.push(DownloadItem { item: existing.item.clone(), state: state.clone(), bytes: bytes })
+                    found = true
+                } else {
+                    out.push(existing)
+                }
+            }
+            .None => {}
+        }
+    }
+    if found {
+        l.downloads = out
+    }
+    found
+}
+
+pub fn Library.remove_download(mut l: Library, media: bloodwave.media.MediaRef) -> bool {
+    let key = bloodwave.media.media_key(media)
+    let out: Vec<DownloadItem> = []
+    let removed = false
+    for i in 0..l.downloads.len() {
+        match l.downloads.get_cloned(i) {
+            .Some(existing) => if bloodwave.media.media_key(existing.item.media.clone()) == key {
+                removed = true
+            } else {
+                out.push(existing)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        l.downloads = out
+    }
+    removed
+}
+
+pub fn Library.history_paused(l: Library) -> bool {
+    l.history.paused
+}
+
+pub fn Library.pause_history(mut l: Library) {
+    l.history.pause()
+}
+
+pub fn Library.resume_history(mut l: Library) {
+    l.history.resume()
+}
+
+pub fn Library.toggle_history_pause(mut l: Library) -> bool {
+    l.history.toggle_pause()
+}
+
+pub fn Library.record_history(mut l: Library, entry: bloodwave.media.QueueEntry) -> bool {
+    l.history.record(entry)
+}
+
+pub fn Library.remove_history_at(mut l: Library, index: u64) -> bool {
+    l.history.remove_at(index)
+}
+
+pub fn Library.remove_history_entry(mut l: Library, entry_id: u64) -> bool {
+    l.history.remove_entry(entry_id)
+}
+
+pub fn Library.remove_history_media(mut l: Library, media: bloodwave.media.MediaRef) -> bool {
+    l.history.remove_media(media)
+}
+
+pub fn Library.clear_history(mut l: Library) {
+    l.history.clear()
+}
+
+pub fn Library.history_len(l: Library) -> u64 {
+    l.history.len()
+}
+
+pub fn Library.recently_played(l: Library) -> Vec<bloodwave.media.CatalogItem> {
+    let out: Vec<bloodwave.media.CatalogItem> = []
+    for i in 0..l.history.entries.len() {
+        match l.history.entries.get_cloned(i) {
+            .Some(entry) => out.push(bloodwave.media.CatalogItem { media: entry.media.clone(), track: entry.track.clone() }),
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn Library.home_listen_again(l: Library) -> bloodwave.home.HomeSection {
+    bloodwave.home.HomeSection.from_history(l.history.clone())
+}
+
+fn lib_find_playlist_index(l: Library, id: str) -> u64 {
+    for i in 0..l.playlists.len() {
+        match l.playlists.get_cloned(i) {
+            .Some(p) => if p.id == id {
+                return i
+            },
+            .None => {}
+        }
+    }
+    std.u64.MAX
+}
+
+pub fn Library.find_playlist(l: Library, id: str) -> Option<bloodwave.playlist.Playlist> {
+    let idx = lib_find_playlist_index(l, id)
+    if idx == std.u64.MAX {
+        return .None
+    }
+    l.playlists.get_cloned(idx)
+}
+
+pub fn Library.playlist_count(l: Library) -> u64 {
+    l.playlists.len()
+}
+
+fn lib_replace_playlist(mut l: Library, updated: bloodwave.playlist.Playlist) -> bool {
+    let out: Vec<bloodwave.playlist.Playlist> = []
+    let found = false
+    for i in 0..l.playlists.len() {
+        match l.playlists.get_cloned(i) {
+            .Some(p) => {
+                if p.id == updated.id {
+                    out.push(updated.clone())
+                    found = true
+                } else {
+                    out.push(p)
+                }
+            }
+            .None => {}
+        }
+    }
+    if found {
+        l.playlists = out
+    }
+    found
+}
+
+fn lib_remove_playlist(mut l: Library, id: str) -> bool {
+    let out: Vec<bloodwave.playlist.Playlist> = []
+    let removed = false
+    for i in 0..l.playlists.len() {
+        match l.playlists.get_cloned(i) {
+            .Some(p) => if p.id == id {
+                removed = true
+            } else {
+                out.push(p)
+            },
+            .None => {}
+        }
+    }
+    if removed {
+        l.playlists = out
+    }
+    removed
+}
+
+pub fn Library.next_playlist_id(l: Library) -> str {
+    loop (n: u64 = 1) {
+        let candidate = "pl_${n}"
+        if lib_find_playlist_index(l.clone(), candidate.clone()) == std.u64.MAX {
+            break candidate
+        }
+        continue(n + 1)
+    }
+}
+
+pub fn Library.create_playlist(mut l: Library, id: str, title: str, description: str, cover: str, owner: str) -> bool {
+    if l.playlists.len() >= LIBRARY_PLAYLIST_LIMIT {
+        return false
+    }
+    let pid = id.trim().clone()
+    if !bloodwave.playlist.id_valid(pid.clone()) || lib_find_playlist_index(l.clone(), pid.clone()) != std.u64.MAX {
+        return false
+    }
+    let chosen_owner = if owner.is_empty() { l.profile.clone() } else { owner.clone() }
+    if !bloodwave.playlist.user_valid(chosen_owner.clone()) {
+        return false
+    }
+    let p = bloodwave.playlist.Playlist.new(pid, title, chosen_owner)
+    let clean_desc = description.clone()
+    let clean_cover = cover.trim().clone()
+    if !bloodwave.playlist.title_valid(p.title.clone()) || !bloodwave.playlist.description_valid(clean_desc.clone()) || !bloodwave.playlist.cover_valid(clean_cover.clone()) {
+        return false
+    }
+    p.description = clean_desc
+    p.cover = clean_cover
+    if !bloodwave.playlist.validate_playlist(p.clone()) {
+        return false
+    }
+    l.playlists.push(p.clone())
+    true
+}
+
+pub fn Library.create_owned_playlist(mut l: Library, actor: str, title: str, description: str, cover: str) -> Option<str> {
+    if !bloodwave.playlist.user_valid(actor.clone()) {
+        return .None
+    }
+    let id = l.next_playlist_id()
+    if l.create_playlist(id.clone(), title, description, cover, actor) {
+        .Some(id)
+    } else {
+        .None
+    }
+}
+
+pub fn Library.rename_playlist(mut l: Library, actor: str, id: str, title: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_edit(actor) {
+        return false
+    }
+    if !p.rename(title) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.set_playlist_description(mut l: Library, actor: str, id: str, description: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_edit(actor) {
+        return false
+    }
+    if !p.set_description(description) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.set_playlist_cover(mut l: Library, actor: str, id: str, cover: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_edit(actor) {
+        return false
+    }
+    if !p.set_cover(cover) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.set_playlist_visibility(mut l: Library, actor: str, id: str, label: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_change_visibility(actor) {
+        return false
+    }
+    if !p.set_visibility(label) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.delete_playlist(mut l: Library, actor: str, id: str) -> bool {
+    let p = match l.find_playlist(id.clone()) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_delete(actor) {
+        return false
+    }
+    let removed = lib_remove_playlist(mut l, id.clone())
+    if l.pending_delete == id {
+        l.pending_delete = ""
+        l.pending_actor = ""
+    }
+    removed
+}
+
+pub fn Library.request_delete_playlist(mut l: Library, actor: str, id: str) -> bool {
+    let p = match l.find_playlist(id.clone()) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_delete(actor.clone()) {
+        return false
+    }
+    l.pending_delete = id.clone()
+    l.pending_actor = actor.clone()
+    true
+}
+
+pub fn Library.pending_delete_id(l: Library) -> str {
+    l.pending_delete.clone()
+}
+
+pub fn Library.cancel_delete_playlist(mut l: Library) -> bool {
+    if l.pending_delete.is_empty() {
+        return false
+    }
+    l.pending_delete = ""
+    l.pending_actor = ""
+    true
+}
+
+pub fn Library.confirm_delete_playlist(mut l: Library) -> bool {
+    if l.pending_delete.is_empty() {
+        return false
+    }
+    let id = l.pending_delete.clone()
+    let actor = l.pending_actor.clone()
+    l.pending_delete = ""
+    l.pending_actor = ""
+    l.delete_playlist(actor, id)
+}
+
+pub fn Library.save_playlist(mut l: Library, actor: str, source_id: str, new_id: str, new_title: str, has_link: bool) -> bool {
+    if l.playlists.len() >= LIBRARY_PLAYLIST_LIMIT || !bloodwave.playlist.user_valid(actor.clone()) {
+        return false
+    }
+    let src = match l.find_playlist(source_id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !src.can_view(actor.clone(), has_link) {
+        return false
+    }
+    let pid = new_id.trim().clone()
+    if !bloodwave.playlist.id_valid(pid.clone()) || lib_find_playlist_index(l.clone(), pid.clone()) != std.u64.MAX {
+        return false
+    }
+    let copied = src.duplicate(pid, new_title, actor)
+    if !bloodwave.playlist.validate_playlist(copied.clone()) {
+        return false
+    }
+    l.playlists.push(copied.clone())
+    true
+}
+
+pub fn Library.duplicate_playlist(mut l: Library, actor: str, source_id: str, new_id: str, new_title: str) -> bool {
+    l.save_playlist(actor, source_id, new_id, new_title, false)
+}
+
+pub fn Library.add_playlist_catalog_items(mut l: Library, actor: str, id: str, items: Vec<bloodwave.media.CatalogItem>, skip_duplicates: bool) -> u64 {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return 0,
+    }
+    if !p.can_add_items(actor) {
+        return 0
+    }
+    let added = p.add_catalog_items(items, skip_duplicates)
+    if added > 0 {
+        let _ = lib_replace_playlist(mut l, p);
+    }
+    added
+}
+
+pub fn Library.add_playlist_queue_entries(mut l: Library, actor: str, id: str, entries: Vec<bloodwave.media.QueueEntry>, skip_duplicates: bool) -> u64 {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return 0,
+    }
+    if !p.can_add_items(actor) {
+        return 0
+    }
+    let added = p.add_queue_entries(entries, skip_duplicates)
+    if added > 0 {
+        let _ = lib_replace_playlist(mut l, p);
+    }
+    added
+}
+
+pub fn Library.add_playlist_album_tracks(mut l: Library, actor: str, id: str, tracks: Vec<bloodwave.track.Track>, skip_duplicates: bool) -> u64 {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return 0,
+    }
+    if !p.can_add_items(actor) {
+        return 0
+    }
+    let added = p.add_album_tracks(tracks, skip_duplicates)
+    if added > 0 {
+        let _ = lib_replace_playlist(mut l, p);
+    }
+    added
+}
+
+pub fn Library.remove_playlist_occurrence(mut l: Library, actor: str, id: str, occurrence_id: u64) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_remove_items(actor) {
+        return false
+    }
+    if !p.remove_occurrence(occurrence_id) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.remove_playlist_occurrences(mut l: Library, actor: str, id: str, occurrence_ids: Vec<u64>) -> u64 {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return 0,
+    }
+    if !p.can_remove_items(actor) {
+        return 0
+    }
+    let removed = p.remove_occurrences(occurrence_ids)
+    if removed > 0 {
+        let _ = lib_replace_playlist(mut l, p);
+    }
+    removed
+}
+
+pub fn Library.remove_playlist_media(mut l: Library, actor: str, id: str, media: bloodwave.media.MediaRef) -> u64 {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return 0,
+    }
+    if !p.can_remove_items(actor) {
+        return 0
+    }
+    let removed = p.remove_media(media)
+    if removed > 0 {
+        let _ = lib_replace_playlist(mut l, p);
+    }
+    removed
+}
+
+pub fn Library.clear_playlist(mut l: Library, actor: str, id: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_edit(actor) {
+        return false
+    }
+    if p.is_empty() {
+        return false
+    }
+    p.clear()
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.dedupe_playlist(mut l: Library, actor: str, id: str) -> u64 {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return 0,
+    }
+    if !p.can_dedupe(actor) {
+        return 0
+    }
+    let removed = p.dedupe()
+    if removed > 0 {
+        let _ = lib_replace_playlist(mut l, p);
+    }
+    removed
+}
+
+pub fn Library.move_playlist_occurrence(mut l: Library, actor: str, id: str, occurrence_id: u64, new_index: u64) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_reorder(actor) {
+        return false
+    }
+    if !p.move_occurrence(occurrence_id, new_index) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.reorder_playlist(mut l: Library, actor: str, id: str, order: Vec<u64>) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_reorder(actor) {
+        return false
+    }
+    if !p.reorder(order) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.sort_playlist(mut l: Library, actor: str, id: str, mode: bloodwave.playlist.SortMode) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.can_sort(actor) {
+        return false
+    }
+    if !p.sort_by(mode) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.export_playlist(l: Library, id: str) -> Option<bloodwave.playlist.PlaylistExport> {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return .None,
+    }
+    .Some(p.export_refs())
+}
+
+pub fn Library.export_playlist_text(l: Library, id: str) -> Option<str> {
+    match l.find_playlist(id) {
+        .Some(p) => .Some(p.export_text()),
+        .None => .None,
+    }
+}
+
+pub fn Library.import_playlist(mut l: Library, actor: str, id: str, text: str) -> u64 {
+    let export = match bloodwave.playlist.decode_export(text) {
+        .Some(e) => e,
+        .None => return 0,
+    }
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return 0,
+    }
+    if !p.can_edit(actor) {
+        return 0
+    }
+    let added = p.import_export(export)
+    if added > 0 {
+        let _ = lib_replace_playlist(mut l, p);
+    }
+    added
+}
+
+pub fn Library.import_playlist_as_new(mut l: Library, actor: str, new_id: str, new_title: str, text: str) -> bool {
+    if l.playlists.len() >= LIBRARY_PLAYLIST_LIMIT || !bloodwave.playlist.user_valid(actor.clone()) {
+        return false
+    }
+    let export = match bloodwave.playlist.decode_export(text) {
+        .Some(e) => e,
+        .None => return false,
+    }
+    let pid = new_id.trim().clone()
+    if !bloodwave.playlist.id_valid(pid.clone()) || lib_find_playlist_index(l.clone(), pid.clone()) != std.u64.MAX {
+        return false
+    }
+    let p = match bloodwave.playlist.Playlist.from_export(pid, new_title, actor, export) {
+        .Some(created) => created,
+        .None => return false,
+    }
+    l.playlists.push(p.clone())
+    true
+}
+
+pub fn Library.playlist_share_text(l: Library, id: str) -> Option<str> {
+    match l.find_playlist(id) {
+        .Some(p) => .Some(p.share_text()),
+        .None => .None,
+    }
+}
+
+pub fn Library.share_playlist(l: Library, actor: str, id: str, has_link: bool) -> Option<str> {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return .None,
+    }
+    if !p.can_share(actor, has_link) {
+        return .None
+    }
+    .Some(p.share_text())
+}
+
+pub fn Library.playlist_role_for(l: Library, id: str, user: str, has_link: bool) -> Option<bloodwave.playlist.Role> {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return .None,
+    }
+    p.role_for(user, has_link)
+}
+
+pub fn Library.add_playlist_collaborator(mut l: Library, actor: str, id: str, user: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.add_collaborator(actor, user) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.remove_playlist_collaborator(mut l: Library, actor: str, id: str, user: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.remove_collaborator(actor, user) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.add_playlist_reader(mut l: Library, actor: str, id: str, user: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.add_reader(actor, user) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn Library.remove_playlist_reader(mut l: Library, actor: str, id: str, user: str) -> bool {
+    let p = match l.find_playlist(id) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if !p.remove_reader(actor, user) {
+        return false
+    }
+    lib_replace_playlist(mut l, p)
+}
+
+pub fn validate_library(l: Library) -> bool {
+    if l.version != LIBRARY_VERSION || !bloodwave.playlist.user_valid(l.profile.clone()) {
+        return false
+    }
+    if l.catalog.len() > LIBRARY_LIST_LIMIT || l.uploaded.len() > LIBRARY_LIST_LIMIT || l.likes.len() > LIBRARY_LIST_LIMIT || l.dislikes.len() > LIBRARY_LIST_LIMIT {
+        return false
+    }
+    if l.device_files.len() > LIBRARY_DEVICE_LIMIT || l.playlists.len() > LIBRARY_PLAYLIST_LIMIT || l.podcasts.len() > LIBRARY_PODCAST_LIMIT || l.downloads.len() > LIBRARY_LIST_LIMIT {
+        return false
+    }
+    if l.followed_artists.len() > LIBRARY_FOLLOW_LIMIT || l.saved_albums.len() > LIBRARY_FOLLOW_LIMIT {
+        return false
+    }
+    for i in 0..l.catalog.len() {
+        match l.catalog.get_cloned(i) {
+            .Some(item) => if !lib_item_valid(item, false) {
+                return false
+            },
+            .None => return false,
+        }
+    }
+    if !lib_unique_item_keys(l.catalog.clone()) || !lib_unique_item_keys(l.uploaded.clone()) || !lib_unique_item_keys(l.likes.clone()) {
+        return false
+    }
+    for i in 0..l.uploaded.len() {
+        match l.uploaded.get_cloned(i) {
+            .Some(item) => if !lib_item_valid(item, false) {
+                return false
+            },
+            .None => return false,
+        }
+    }
+    for i in 0..l.likes.len() {
+        match l.likes.get_cloned(i) {
+            .Some(item) => if !lib_item_valid(item, true) {
+                return false
+            },
+            .None => return false,
+        }
+    }
+    let like_keys = lib_item_keys(l.likes.clone())
+    for i in 0..l.dislikes.len() {
+        let key = match l.dislikes.get_cloned(i) {
+            .Some(k) => k,
+            .None => return false,
+        }
+        if key.is_empty() || key.len() > 9000 {
+            return false
+        }
+        for j in 0..i {
+            match l.dislikes.get_cloned(j) {
+                .Some(other) => if other == key {
+                    return false
+                },
+                .None => {}
+            }
+        }
+        if lib_contains_key(like_keys.clone(), key) {
+            return false
+        }
+    }
+    let file_ids: Vec<str> = []
+    for i in 0..l.device_files.len() {
+        match l.device_files.get_cloned(i) {
+            .Some(file) => {
+                if !device_file_valid(file.clone()) || lib_contains_key(file_ids.clone(), file.file_id.clone()) {
+                    return false
+                }
+                file_ids.push(file.file_id.clone())
+            }
+            .None => return false,
+        }
+    }
+    for i in 0..l.followed_artists.len() {
+        match l.followed_artists.get_cloned(i) {
+            .Some(artist) => {
+                if !key_valid(artist.artist_id.clone()) || artist.artist_id.len() > 256 || artist.name.is_empty() || artist.name.len() > 512 || lj_has_control(artist.name.clone(), false) {
+                    return false
+                }
+                for j in 0..i {
+                    match l.followed_artists.get_cloned(j) {
+                        .Some(other) => if other.artist_id == artist.artist_id {
+                            return false
+                        },
+                        .None => {}
+                    }
+                }
+            }
+            .None => return false,
+        }
+    }
+    for i in 0..l.saved_albums.len() {
+        match l.saved_albums.get_cloned(i) {
+            .Some(album) => {
+                if !key_valid(album.album_id.clone()) || album.album_id.len() > 256 || album.title.is_empty() || album.title.len() > 512 || album.artist.len() > 512 || lj_has_control(album.title.clone(), false) || lj_has_control(album.artist.clone(), false) {
+                    return false
+                }
+                for j in 0..i {
+                    match l.saved_albums.get_cloned(j) {
+                        .Some(other) => if other.album_id == album.album_id {
+                            return false
+                        },
+                        .None => {}
+                    }
+                }
+            }
+            .None => return false,
+        }
+    }
+    let playlist_ids: Vec<str> = []
+    for i in 0..l.playlists.len() {
+        match l.playlists.get_cloned(i) {
+            .Some(p) => {
+                if !bloodwave.playlist.validate_playlist(p.clone()) || lib_contains_key(playlist_ids.clone(), p.id.clone()) {
+                    return false
+                }
+                playlist_ids.push(p.id.clone())
+            }
+            .None => return false,
+        }
+    }
+    let podcast_ids: Vec<str> = []
+    for i in 0..l.podcasts.len() {
+        match l.podcasts.get_cloned(i) {
+            .Some(podcast) => {
+                if !lib_podcast_valid(podcast.clone()) || lib_contains_key(podcast_ids.clone(), podcast.podcast_id.clone()) {
+                    return false
+                }
+                podcast_ids.push(podcast.podcast_id.clone())
+            }
+            .None => return false,
+        }
+    }
+    let download_keys: Vec<str> = []
+    for i in 0..l.downloads.len() {
+        match l.downloads.get_cloned(i) {
+            .Some(d) => {
+                let key = bloodwave.media.media_key(d.item.media.clone())
+                if !lib_download_valid(d.clone()) || lib_contains_key(download_keys.clone(), key.clone()) {
+                    return false
+                }
+                download_keys.push(key)
+            }
+            .None => return false,
+        }
+    }
+    if l.history.profile != l.profile {
+        return false
+    }
+    let history_text = std.json.encode<bloodwave.home.PlayHistory>(l.history.clone())
+    if bloodwave.home.PlayHistory.decode_for_profile(l.profile.clone(), history_text).is_none() {
+        return false
+    }
+    if l.pending_delete.is_empty() {
+        if !l.pending_actor.is_empty() {
+            return false
+        }
+    } else {
+        if !bloodwave.playlist.user_valid(l.pending_actor.clone()) {
+            return false
+        }
+        let pending = match l.find_playlist(l.pending_delete.clone()) {
+            .Some(p) => p,
+            .None => return false,
+        }
+        if !pending.can_delete(l.pending_actor.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+fn lj_json_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Number { value } => try { .Some(std.num.parse_u64(value.text)?) } catch { e => .None },
+        _ => .None,
+    }
+}
+
+fn lj_json_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+fn lj_json_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+fn lj_json_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(keys.len(), values.len())
+            loop (i: u64 = 0) {
+                if i >= n {
+                    break .None
+                } else if keys.get(i) == key {
+                    break .Some(values.get(i).clone())
+                } else {
+                    continue(i + 1)
+                }
+            }
+        }
+        _ => .None,
+    }
+}
+
+fn lj_is_object(v: std.json.Value) -> bool {
+    match v {
+        .Object { .. } => true,
+        _ => false,
+    }
+}
+
+fn lj_req_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match lj_json_field(v, key) {
+        .Some(x) => lj_json_u64(x),
+        .None => .None,
+    }
+}
+
+fn lj_req_text(v: std.json.Value, key: str) -> Option<str> {
+    match lj_json_field(v, key) {
+        .Some(x) => lj_json_text(x),
+        .None => .None,
+    }
+}
+
+fn lj_req_bool(v: std.json.Value, key: str) -> Option<bool> {
+    match lj_json_field(v, key) {
+        .Some(x) => lj_json_bool(x),
+        .None => .None,
+    }
+}
+
+fn lj_req_list(v: std.json.Value, key: str) -> Option<buf<std.json.Value>> {
+    match lj_json_field(v, key) {
+        .Some(.List { items }) => .Some(items),
+        _ => .None,
+    }
+}
+
+fn lj_valid_catalog_item_value(v: std.json.Value) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    let media = match lj_json_field(v.clone(), "media") { .Some(x) => x, .None => return false }
+    let track = match lj_json_field(v, "track") { .Some(x) => x, .None => return false }
+    bloodwave.playlist.valid_media_value(media) && bloodwave.playlist.valid_track_value(track)
+}
+
+fn lj_valid_device_value(v: std.json.Value) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    let file_id = match lj_req_text(v.clone(), "file_id") { .Some(x) => x, .None => return false }
+    let path = match lj_req_text(v.clone(), "path") { .Some(x) => x, .None => return false }
+    let title = match lj_req_text(v.clone(), "title") { .Some(x) => x, .None => return false }
+    let artist = match lj_req_text(v.clone(), "artist") { .Some(x) => x, .None => return false }
+    let album = match lj_req_text(v.clone(), "album") { .Some(x) => x, .None => return false }
+    let duration_ms = match lj_req_u64(v.clone(), "duration_ms") { .Some(x) => x, .None => return false }
+    let folder = match lj_req_text(v.clone(), "folder") { .Some(x) => x, .None => return false }
+    let size = match lj_req_u64(v.clone(), "size") { .Some(x) => x, .None => return false }
+    let modified = match lj_req_u64(v, "modified") { .Some(x) => x, .None => return false }
+    device_file_valid(DeviceFile { file_id: file_id, path: path, title: title, artist: artist, album: album, duration_ms: duration_ms, folder: folder, size: size, modified: modified })
+}
+
+fn lj_valid_artist_value(v: std.json.Value) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    let artist_id = match lj_req_text(v.clone(), "artist_id") { .Some(x) => x, .None => return false }
+    let name = match lj_req_text(v, "name") { .Some(x) => x, .None => return false }
+    key_valid(artist_id.clone()) && artist_id.len() <= 256 && !name.is_empty() && name.len() <= 512 && !lj_has_control(name, false)
+}
+
+fn lj_valid_album_value(v: std.json.Value) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    let album_id = match lj_req_text(v.clone(), "album_id") { .Some(x) => x, .None => return false }
+    let title = match lj_req_text(v.clone(), "title") { .Some(x) => x, .None => return false }
+    let artist = match lj_req_text(v, "artist") { .Some(x) => x, .None => return false }
+    key_valid(album_id.clone()) && album_id.len() <= 256 && !title.is_empty() && title.len() <= 512 && artist.len() <= 512 && !lj_has_control(title, false) && !lj_has_control(artist, false)
+}
+
+fn lj_valid_podcast_value(v: std.json.Value) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    let podcast_id = match lj_req_text(v.clone(), "podcast_id") { .Some(x) => x, .None => return false }
+    let title = match lj_req_text(v.clone(), "title") { .Some(x) => x, .None => return false }
+    let publisher = match lj_req_text(v.clone(), "publisher") { .Some(x) => x, .None => return false }
+    let episodes = match lj_req_list(v, "episodes") { .Some(x) => x, .None => return false }
+    for i in 0..episodes.len() {
+        if !bloodwave.playlist.valid_track_value(episodes.get(i).clone()) {
+            return false
+        }
+    }
+    lib_podcast_valid(Podcast { podcast_id: podcast_id, title: title, publisher: publisher, episodes: [] })
+}
+
+fn lj_valid_download_value(v: std.json.Value) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    let item = match lj_json_field(v.clone(), "item") { .Some(x) => x, .None => return false }
+    let state = match lj_req_text(v.clone(), "state") { .Some(x) => x, .None => return false }
+    let _bytes = match lj_req_u64(v, "bytes") { .Some(x) => x, .None => return false }
+    if !lj_valid_catalog_item_value(item.clone()) || !download_state_valid(state.clone()) {
+        return false
+    }
+    let media = match lj_json_field(item, "media") { .Some(x) => x, .None => return false }
+    let source = match lj_req_text(media, "source") { .Some(x) => x, .None => return false }
+    source != "local"
+}
+
+fn lj_valid_history_entry_value(v: std.json.Value) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    let entry_id = match lj_req_u64(v.clone(), "entry_id") { .Some(x) => x, .None => return false }
+    if entry_id == 0 {
+        return false
+    }
+    let origin = match lj_req_text(v.clone(), "origin") { .Some(x) => x, .None => return false }
+    if origin.len() > 256 {
+        return false
+    }
+    let media = match lj_json_field(v.clone(), "media") { .Some(x) => x, .None => return false }
+    let track = match lj_json_field(v, "track") { .Some(x) => x, .None => return false }
+    bloodwave.playlist.valid_media_value(media) && bloodwave.playlist.valid_track_value(track)
+}
+
+fn lj_valid_history_value(v: std.json.Value, profile: str) -> bool {
+    if !lj_is_object(v.clone()) {
+        return false
+    }
+    match lj_req_u64(v.clone(), "version") { .Some(x) => if x != bloodwave.home.PLAY_HISTORY_VERSION { return false }, .None => return false }
+    let prof = match lj_req_text(v.clone(), "profile") { .Some(x) => x, .None => return false }
+    if prof != profile {
+        return false
+    }
+    match lj_req_bool(v.clone(), "paused") { .Some(_) => {}, .None => return false }
+    let entries = match lj_req_list(v, "entries") { .Some(x) => x, .None => return false }
+    if entries.len() > bloodwave.home.PLAY_HISTORY_LIMIT {
+        return false
+    }
+    for i in 0..entries.len() {
+        if !lj_valid_history_entry_value(entries.get(i).clone()) {
+            return false
+        }
+    }
+    true
+}
+
+fn lj_valid_str_list(v: std.json.Value, key: str) -> bool {
+    let items = match lj_req_list(v, key) { .Some(x) => x, .None => return false }
+    for i in 0..items.len() {
+        if lj_json_text(items.get(i).clone()).is_none() {
+            return false
+        }
+    }
+    true
+}
+
+fn lj_valid_item_list(v: std.json.Value, key: str) -> bool {
+    let items = match lj_req_list(v, key) { .Some(x) => x, .None => return false }
+    if items.len() > LIBRARY_LIST_LIMIT {
+        return false
+    }
+    for i in 0..items.len() {
+        if !lj_valid_catalog_item_value(items.get(i).clone()) {
+            return false
+        }
+    }
+    true
+}
+
+fn validate_library_value(root: std.json.Value) -> bool {
+    if !lj_is_object(root.clone()) {
+        return false
+    }
+    match lj_req_u64(root.clone(), "version") { .Some(x) => if x != LIBRARY_VERSION { return false }, .None => return false }
+    let profile = match lj_req_text(root.clone(), "profile") { .Some(x) => x, .None => return false }
+    if !bloodwave.playlist.user_valid(profile.clone()) {
+        return false
+    }
+    if !lj_valid_item_list(root.clone(), "catalog") || !lj_valid_item_list(root.clone(), "uploaded") || !lj_valid_item_list(root.clone(), "likes") {
+        return false
+    }
+    let device = match lj_req_list(root.clone(), "device_files") { .Some(x) => x, .None => return false }
+    if device.len() > LIBRARY_DEVICE_LIMIT {
+        return false
+    }
+    for i in 0..device.len() {
+        if !lj_valid_device_value(device.get(i).clone()) {
+            return false
+        }
+    }
+    if !lj_valid_str_list(root.clone(), "dislikes") {
+        return false
+    }
+    let artists = match lj_req_list(root.clone(), "followed_artists") { .Some(x) => x, .None => return false }
+    if artists.len() > LIBRARY_FOLLOW_LIMIT {
+        return false
+    }
+    for i in 0..artists.len() {
+        if !lj_valid_artist_value(artists.get(i).clone()) {
+            return false
+        }
+    }
+    let albums = match lj_req_list(root.clone(), "saved_albums") { .Some(x) => x, .None => return false }
+    if albums.len() > LIBRARY_FOLLOW_LIMIT {
+        return false
+    }
+    for i in 0..albums.len() {
+        if !lj_valid_album_value(albums.get(i).clone()) {
+            return false
+        }
+    }
+    let playlists = match lj_req_list(root.clone(), "playlists") { .Some(x) => x, .None => return false }
+    if playlists.len() > LIBRARY_PLAYLIST_LIMIT {
+        return false
+    }
+    for i in 0..playlists.len() {
+        if !bloodwave.playlist.validate_playlist_value(playlists.get(i).clone()) {
+            return false
+        }
+    }
+    let podcasts = match lj_req_list(root.clone(), "podcasts") { .Some(x) => x, .None => return false }
+    if podcasts.len() > LIBRARY_PODCAST_LIMIT {
+        return false
+    }
+    for i in 0..podcasts.len() {
+        if !lj_valid_podcast_value(podcasts.get(i).clone()) {
+            return false
+        }
+    }
+    let downloads = match lj_req_list(root.clone(), "downloads") { .Some(x) => x, .None => return false }
+    if downloads.len() > LIBRARY_LIST_LIMIT {
+        return false
+    }
+    for i in 0..downloads.len() {
+        if !lj_valid_download_value(downloads.get(i).clone()) {
+            return false
+        }
+    }
+    let history = match lj_json_field(root.clone(), "history") { .Some(x) => x, .None => return false }
+    if !lj_valid_history_value(history, profile) {
+        return false
+    }
+    match lj_req_text(root.clone(), "pending_delete") { .Some(_) => {}, .None => return false }
+    match lj_req_text(root, "pending_actor") { .Some(_) => {}, .None => return false }
+    true
+}
+
+pub fn encode_library(l: Library) -> str {
+    std.json.encode<Library>(l)
+}
+
+pub fn Library.encode(l: Library) -> str {
+    encode_library(l)
+}
+
+pub fn decode_library(text: str) -> Option<Library> {
+    if text.is_empty() || text.len() > LIBRARY_MAX_BYTES {
+        return .None
+    }
+    let root = try { std.json.Value.parse(text)? } catch { e => return .None }
+    if !validate_library_value(root) {
+        return .None
+    }
+    let decoded = try { std.json.decode<Library>(text)? } catch { e => return .None }
+    if !validate_library(decoded.clone()) {
+        return .None
+    }
+    .Some(decoded)
+}
+
+pub fn decode_library_for_profile(profile: str, text: str) -> Option<Library> {
+    if !bloodwave.playlist.user_valid(profile.clone()) {
+        return .None
+    }
+    match decode_library(text) {
+        .Some(l) => if l.profile == profile { .Some(l) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn Library.decode(text: str) -> Option<Library> {
+    decode_library(text)
+}
+
+pub fn Library.decode_for_profile(profile: str, text: str) -> Option<Library> {
+    decode_library_for_profile(profile, text)
+}

@@ -1,0 +1,44 @@
+namespace bloodwave.layout
+
+test "responsive metrics follow the DESIGN.md width table" {
+    let wide = metrics(1440.0, false)
+    assert wide.mode == .Sidebar
+    assert wide.nav_width == 248.0
+    assert wide.margin == 32.0
+    assert wide.content_width == 1128.0
+    assert wide.quick_columns == 3 && wide.card_columns == 5
+    assert !wide.compact
+
+    let wide_queue = metrics(1440.0, true)
+    assert wide_queue.content_width == 776.0
+    assert wide_queue.quick_columns == 2 && wide_queue.card_columns == 4
+
+    let mid = metrics(1200.0, false)
+    assert mid.mode == .Sidebar && mid.margin == 32.0
+    assert mid.content_width == 888.0
+    assert mid.quick_columns == 2
+}
+
+test "tablet rail and mobile tab metrics keep margins and touch layout" {
+    let rail = metrics(768.0, false)
+    assert rail.mode == .Rail
+    assert rail.nav_width == 72.0 && rail.margin == 24.0
+    assert rail.content_width == 648.0
+    assert rail.quick_columns == 2
+
+    let rail_queue = metrics(768.0, true)
+    assert rail_queue.content_width == 296.0 && rail_queue.quick_columns == 1
+
+    let phone = metrics(412.0, false)
+    assert phone.mode == .BottomTabs
+    assert phone.nav_width == 0.0 && phone.margin == 20.0
+    assert phone.content_width == 372.0
+    assert phone.quick_columns == 1 && phone.compact
+
+    let large_phone = metrics(460.0, false)
+    assert large_phone.margin == 20.0 && large_phone.content_width == 420.0
+
+    let small = metrics(320.0, false)
+    assert small.margin == 16.0 && small.content_width == 288.0
+    assert small.quick_columns == 1
+}

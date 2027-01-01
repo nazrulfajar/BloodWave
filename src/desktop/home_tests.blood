@@ -1,0 +1,316 @@
+namespace bloodwave
+
+fn htest_track(id: str, title: str, artist: str, album: str, duration: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track { video_id: id.clone(), title: title.clone(), artist: artist.clone(), album: album.clone(), duration_ms: duration }
+}
+
+fn htest_local(title: str, duration: u64) -> bloodwave.track.Track {
+    bloodwave.track.Track { video_id: "", title: title.clone(), artist: "Local file", album: "", duration_ms: duration }
+}
+
+test "desktop home new user has no example songs or sections" {
+    let s = initial_state()
+    assert s.play_history.is_empty()
+    assert home_history_section(s).is_empty()
+    assert home_quick_section(s).is_empty()
+    assert desktop_home_is_new_user(s)
+    let sections = desktop_home_sections(s)
+    assert bloodwave.home.home_section_count(sections) == 0
+    assert !bloodwave.home.home_has_content(sections)
+    assert bloodwave.home.home_empty_actions() == ["Cari lagu", "Buka file"]
+}
+
+test "desktop play history records started playback only" {
+    let s = initial_state()
+    let a = htest_track("a", "A", "Artist", "", 1000)
+    let b = htest_track("b", "B", "Artist", "", 1000)
+    apply_search_results(mut s, [a.clone()])
+    assert s.play_history.is_empty()
+    let row = search_row_target(s, 0)
+    assert open_track_menu(mut s, row)
+    assert menu_play_next(mut s)
+    assert s.play_history.is_empty()
+    assert open_track_menu(mut s, row)
+    assert menu_add_queue(mut s)
+    assert s.play_history.is_empty()
+    s.player = bloodwave.queue.Player.new([a.clone(), b.clone()])
+    s.player.playing = false
+    assert !record_current_play(mut s)
+    assert s.play_history.is_empty()
+    s.player.playing = true
+    assert record_current_play(mut s)
+    assert s.play_history.len() == 1
+    assert s.play_history.entries[0].track.title == "A"
+    assert record_current_play(mut s)
+    assert s.play_history.len() == 1
+    let second = match s.player.entries.get_cloned(1) { .Some(e) => e.entry_id, .None => 0 }
+    assert s.player.select(second)
+    assert record_current_play(mut s)
+    assert s.play_history.len() == 2
+    assert s.play_history.entries[0].track.title == "B"
+    assert s.play_history.entries[1].track.title == "A"
+}
+
+test "desktop play history dedupes media and survives entry id reuse" {
+    let s = initial_state()
+    s.player = bloodwave.queue.Player.new([htest_track("a", "A", "Artist", "", 1000)])
+    s.player.playing = true
+    assert record_current_play(mut s)
+    s.player = bloodwave.queue.Player.new([htest_track("b", "B", "Artist", "", 1000)])
+    s.player.playing = true
+    assert record_current_play(mut s)
+    assert s.play_history.len() == 2
+    assert s.play_history.entries[0].track.title == "B"
+    assert s.play_history.entries[1].track.title == "A"
+    assert s.play_history.entries[0].entry_id != s.play_history.entries[1].entry_id
+    s.player = bloodwave.queue.Player.new([htest_track("a", "A", "Artist", "", 1000)])
+    s.player.playing = true
+    assert record_current_play(mut s)
+    assert s.play_history.len() == 2
+    assert s.play_history.entries[0].track.title == "A"
+    assert s.play_history.entries[1].track.title == "B"
+    let encoded = bloodwave.home.PlayHistory.encode(s.play_history.clone())
+    assert bloodwave.home.PlayHistory.decode(encoded).is_some()
+}
+
+test "desktop play history pause flag remove clear and limit" {
+    let s = initial_state()
+    s.player = bloodwave.queue.Player.new([htest_track("a", "A", "Artist", "", 1000)])
+    s.player.playing = true
+    assert record_current_play(mut s)
+    assert set_play_history_paused(mut s, true)
+    assert s.play_history.paused && !s.set_save_history
+    s.player = bloodwave.queue.Player.new([htest_track("b", "B", "Artist", "", 1000)])
+    s.player.playing = true
+    assert !record_current_play(mut s)
+    assert s.play_history.len() == 1
+    assert set_play_history_paused(mut s, false)
+    assert s.set_save_history
+    assert record_current_play(mut s)
+    assert s.play_history.len() == 2
+    let newest = s.play_history.entries[0].entry_id
+    assert remove_play_history_entry_only(mut s, newest)
+    assert s.play_history.len() == 1
+    assert s.play_history.entries[0].track.title == "A"
+    assert !remove_play_history_entry_only(mut s, 9999u64)
+    assert clear_play_history_only(mut s)
+    assert s.play_history.is_empty()
+    assert !clear_play_history_only(mut s)
+    for k in 0..105 {
+        s.player = bloodwave.queue.Player.new([htest_track("v${k}", "T${k}", "Artist", "", 1000)])
+        s.player.playing = true
+        assert record_current_play(mut s)
+    }
+    assert s.play_history.len() == 100
+    assert s.play_history.entries[0].track.title == "T104"
+    assert s.play_history.entries[99].track.title == "T5"
+    let ids: Vec<u64> = []
+    for i in 0..s.play_history.entries.len() {
+        ids.push(s.play_history.entries[i].entry_id)
+    }
+    for i in 0..ids.len() {
+        for j in 0..ids.len() {
+            if i != j {
+                assert ids[i] != ids[j]
+            }
+        }
+    }
+}
+
+test "desktop play history json validates per profile and file names" {
+    assert play_history_file_name("guest") == "guest.plays.json"
+    assert play_history_file_name("a b") == "a_b.plays.json"
+    assert play_history_file_name("../evil") == "___evil.plays.json"
+    let h = bloodwave.home.PlayHistory.new("guest")
+    let entry = bloodwave.media.entry_from_track(1, "history", htest_track("a", "A", "Artist", "Album", 185000))
+    assert h.record(entry.clone())
+    h.set_paused(true)
+    let encoded = bloodwave.home.PlayHistory.encode(h.clone())
+    let raw = text_to_bytes(encoded)
+    let decoded = decode_play_history_text("guest", raw.clone())
+    assert decoded.profile == "guest" && decoded.paused
+    assert decoded.len() == 1
+    assert decoded.entries[0].track.title == "A"
+    assert decoded.entries[0].track.duration_ms == 185000
+    let wrong = decode_play_history_text("alice", raw.clone())
+    assert wrong.profile == "alice" && wrong.is_empty() && !wrong.paused
+    let corrupt = decode_play_history_text("guest", text_to_bytes("{broken"))
+    assert corrupt.is_empty()
+    let huge: Vec<u8> = [123, 34, 101]
+    assert decode_play_history_text("guest", huge).is_empty()
+    let none = decode_play_history_text("guest", [])
+    assert none.is_empty()
+    let bad_profile = bloodwave.home.PlayHistory.new("a b")
+    assert bad_profile.profile == "guest"
+}
+
+test "desktop home sections hide independently and filters keep playback" {
+    let s = initial_state()
+    let a = htest_track("a", "A", "Alpha", "First", 1000)
+    let entry = bloodwave.media.entry_from_track(1, "history", a.clone())
+    assert s.play_history.record(entry)
+    assert !home_history_section(s).is_empty()
+    assert home_quick_section(s).is_empty()
+    assert !desktop_home_is_new_user(s)
+    let local = htest_local("C:\\Audio\\local.wav", 2000)
+    let remote = htest_track("r", "Remote", "Beta", "", 3000)
+    s.player = bloodwave.queue.Player.new([local.clone(), remote.clone()])
+    s.player.playing = true
+    s.player.position_ms = 4321
+    s.player.index = 1
+    let quick = home_quick_section(s)
+    assert quick.source_text() == "Antrean saat ini"
+    assert quick.filter_text() == "Semua"
+    assert quick.len() == 2
+    s.mood = "Lokal"
+    let local_quick = home_quick_section(s)
+    assert local_quick.filter_text() == "Lokal"
+    assert local_quick.len() == 1
+    assert local_quick.items[0].track.title == "C:\\Audio\\local.wav"
+    s.mood = "YouTube Music"
+    let remote_quick = home_quick_section(s)
+    assert remote_quick.len() == 1
+    assert remote_quick.items[0].track.title == "Remote"
+    assert s.player.entries.len() == 2 && s.player.index == 1
+    assert s.player.playing && s.player.position_ms == 4321
+    assert clear_play_history_only(mut s)
+    assert home_history_section(s).is_empty()
+    assert !home_quick_section(s).is_empty()
+    s.player.clear_queue()
+    assert home_quick_section(s).is_empty()
+    assert desktop_home_is_new_user(s)
+    s.search_results = [
+        htest_track("s1", "One", "Alpha", "First", 1000),
+        htest_track("s2", "Two", "", "", 1000),
+    ]
+    s.mood = "Album"
+    let search_quick = home_quick_section(s)
+    assert search_quick.source_text() == "YouTube Music"
+    assert search_quick.filter_text() == "Album"
+    assert search_quick.len() == 1 && search_quick.items[0].track.title == "One"
+    assert home_filter_options("queue") == ["Semua", "Lokal", "YouTube Music"]
+    assert home_filter_options("search") == ["Semua", "Lagu", "Album", "Artis"]
+}
+
+test "desktop home row targets identify the correct item and menu action" {
+    let s = initial_state()
+    let a = htest_track("a", "A", "Artist", "", 1000)
+    let b = htest_track("b", "B", "Artist", "", 1000)
+    s.player = bloodwave.queue.Player.new([a.clone(), b.clone()])
+    s.player.playing = true
+    assert record_current_play(mut s)
+    let second = match s.player.entries.get_cloned(1) { .Some(e) => e.entry_id, .None => 0 }
+    assert s.player.select(second)
+    assert record_current_play(mut s)
+    assert s.play_history.entries[0].track.title == "B"
+    let hist = home_history_section(s)
+    assert hist.len() == 2
+    let row0 = home_history_row(s, 0)
+    let row1 = home_history_row(s, 1)
+    assert row0.entry_id == s.play_history.entries[0].entry_id
+    assert row1.entry_id == s.play_history.entries[1].entry_id
+    assert validate_row_target(s, row0)
+    assert open_track_menu(mut s, row0)
+    assert menu_play_next(mut s)
+    assert s.player.entries.len() == 3
+    match s.player.entries.get_cloned(2) {
+        .Some(entry) => assert entry.track.title == "B" && entry.origin == "history",
+        .None => assert false,
+    }
+    assert !validate_row_target(s, row0)
+    assert s.play_history.len() == 2
+    let quick = home_quick_section(s)
+    assert quick.len() == 2
+    let qrow = home_quick_row(s, 1, quick.items[1].media.clone())
+    assert validate_row_target(s, qrow)
+    let bad_quick = RowTarget { list_id: HOME_QUICK_LIST_ID, revision: qrow.revision, entry_id: qrow.entry_id + 1u64, index: 1 }
+    assert !validate_row_target(s, bad_quick)
+    assert open_track_menu(mut s, qrow)
+    assert resolved_track(s, qrow).is_some()
+    match resolved_track(s, qrow) {
+        .Some(track) => assert track.title == "B",
+        .None => assert false,
+    }
+    assert menu_add_queue(mut s)
+    assert s.player.entries.len() == 4
+    match s.player.entries.get_cloned(3) {
+        .Some(entry) => assert entry.track.title == "B" && entry.origin == "home",
+        .None => assert false,
+    }
+    let stale = RowTarget { list_id: HOME_HISTORY_LIST_ID, revision: row1.revision + 1u64, entry_id: row1.entry_id, index: 1 }
+    assert !validate_row_target(s, stale)
+    assert !open_track_menu(mut s, stale)
+}
+
+test "desktop home load more extends history and quick sections without duplicates" {
+    let s = initial_state()
+    for i in 0..30 {
+        let track = htest_track("h${i}", "H${i}", "Artist", "", 1000)
+        let entry = bloodwave.media.entry_from_track(i + 1u64, "history", track)
+        assert s.play_history.record(entry)
+    }
+    s.home_history_limit = 12u64
+    let first = home_history_section(s)
+    assert first.len() == 12 && first.has_more
+    assert home_more_history(mut s)
+    assert s.home_history_limit == 24
+    let second = home_history_section(s)
+    assert second.len() == 24 && second.has_more
+    assert home_more_history(mut s)
+    assert s.home_history_limit == 36
+    let full = home_history_section(s)
+    assert full.len() == 30 && !full.has_more
+    let tracks: Vec<bloodwave.track.Track> = []
+    for i in 0..30 {
+        tracks.push(htest_track("q${i}", "Q${i}", "Artist", "", 1000))
+    }
+    s.player = bloodwave.queue.Player.new(tracks.clone())
+    s.home_quick_limit = 12u64
+    let qfirst = home_quick_section(s)
+    assert qfirst.len() == 12 && qfirst.has_more
+    assert home_more_quick(mut s)
+    let qsecond = home_quick_section(s)
+    assert qsecond.len() == 24 && qsecond.has_more
+    assert home_more_quick(mut s)
+    let qfull = home_quick_section(s)
+    assert qfull.len() == 30 && !qfull.has_more
+    let keys: Vec<str> = []
+    for i in 0..qfull.len() {
+        let key = bloodwave.media.media_key(qfull.items[i].media.clone())
+        assert !keys.contains(key.clone())
+        keys.push(key)
+    }
+    s.home_history_limit = bloodwave.home.PLAY_HISTORY_LIMIT
+    assert !home_more_history(mut s)
+}
+
+fn desktop_home_narrow_probe(s: State, mut v: ui.View<Msg>) {
+    let st = bw_styles(mut v)
+    let width = v.width()
+    v.col("home", ui.Box {}) { mut v =>
+        bw_home_history(mut v, st, s, home_history_section(s), width)
+        bw_home_quick(mut v, st, s, home_quick_section(s), width)
+    }
+}
+
+test "desktop home keeps headings and links visible beside the queue at 768" {
+    let s = initial_state()
+    s.queue_open = true
+    let a = htest_track("a", "A", "Artist", "Album", 1000)
+    assert s.play_history.record(bloodwave.media.entry_from_track(1, "history", a.clone()))
+    s.player = bloodwave.queue.Player.new([a])
+    // The root receives the full scene bounds. Use the remaining content area.
+    let width = bloodwave.layout.metrics(768.0, s.queue_open).content_width
+    let scene = ui.Scene.open<Msg>(512, width, 1200.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desktop_home_narrow_probe)
+    let home = ui.key("home")
+    let Some(title) = scene.rect_of(home.child("listenhead").child("lt")) else { assert false; return }
+    let Some(link) = scene.rect_of(home.child("listenhead").child("lqueue")) else { assert false; return }
+    let Some(clear) = scene.rect_of(home.child("histactions").child("histclear")) else { assert false; return }
+    let Some(quick) = scene.rect_of(home.child("quickhead").child("qt")) else { assert false; return }
+    let Some(search) = scene.rect_of(home.child("quickhead").child("qsearch")) else { assert false; return }
+    assert title.w >= 160.0 && link.x + link.w <= width
+    assert clear.y >= title.y + title.h && clear.x + clear.w <= width
+    assert quick.w >= 160.0 && search.x + search.w <= width
+}
